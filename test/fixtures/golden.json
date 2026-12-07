@@ -1,0 +1,1506 @@
+{
+ "now_ms": 1765000000000,
+ "cases": [
+  {
+   "sender": "VM-HDFCBANK",
+   "body": "Rs 1,499.00 debited from A/c XX4321 on 06-12-26 to VPA swiggy@ybl (UPI Ref 641233981257). Avl Bal INR 21,408.53. Not you? Call 18002586161",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 1499.0,
+    "balance": 21408.53,
+    "account": "XX4321",
+    "merchant": "Swiggy",
+    "category": "food"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-HDFCBANK",
+   "body": "Rs 350.00 sent to VPA auto@ybl from A/c XX4321. UPI Ref 641233982001. Avl Bal INR 21,058.53",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 350.0,
+    "balance": 21058.53,
+    "account": "XX4321",
+    "merchant": "Auto",
+    "category": "transfer"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-HDFCBANK",
+   "body": "483920 is your OTP for HDFC Bank NetBanking login. Valid for 10 mins. Do NOT share with anyone, not even bank staff.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [
+    {
+     "code": "483920",
+     "purpose": "login",
+     "expires_at": 1765000600000
+    }
+   ],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "+919845012345",
+   "body": "Reached home. Will call you after dinner, ma is asking about Sunday lunch",
+   "category": "personal",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-AMAZON",
+   "body": "Your Amazon order #402-3882910-1123456 has been delivered. Rate your experience: amzn.in/d/9fGh2k",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": {
+    "courier": null,
+    "tracking_id": "402-3882910-1123456",
+    "status": "delivered"
+   }
+  },
+  {
+   "sender": "AD-EKART",
+   "body": "Your Flipkart shipment FMPC2041883210 is out for delivery today between 2 PM - 6 PM. Keep OTP 3311 ready for handover.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [
+    {
+     "code": "3311",
+     "purpose": "otp",
+     "expires_at": 1765000600000
+    }
+   ],
+   "transaction": null,
+   "reminder": null,
+   "delivery": {
+    "courier": null,
+    "tracking_id": "FMPC2041883210",
+    "status": "out_for_delivery"
+   }
+  },
+  {
+   "sender": "VM-ICICIBANK",
+   "body": "Rs 250.00 debited from your ICICI Bank A/c XX7742 on 06-Dec-26 to VPA chai_point@okaxis. Avl Bal Rs 48,190.22",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 250.0,
+    "balance": 48190.22,
+    "account": "XX7742",
+    "merchant": "Chai Point",
+    "category": "other"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-BLUEDART",
+   "body": "Shipment 78123456 from Myntra is out for delivery. Our executive will call before arriving. Blue Dart.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": {
+    "courier": "Blue Dart",
+    "tracking_id": "78123456",
+    "status": "out_for_delivery"
+   }
+  },
+  {
+   "sender": "AD-JIO",
+   "body": "Your Jio recharge of Rs 349 is successful. 2.5GB/day + unlimited calls valid till 05-01-2027. Enjoy!",
+   "category": "promotion",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-NETFLIX",
+   "body": "Your Netflix plan renews on 09 Dec. This month's charge: Rs 649. Manage at netflix.com/account",
+   "category": "promotion",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-KOTAKB",
+   "body": "Rs 899.00 spent on your Kotak Debit Card ending 6621 at ZOMATO on 05-Dec-26. Avl Bal Rs 12,004.10",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 899.0,
+    "balance": 12004.1,
+    "account": "XX6621",
+    "merchant": "Zomato",
+    "category": "food"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-ZOMATO",
+   "body": "Order from Third Wave Coffee delivered. Loved it? Rate your order and get 30 Zomato credits.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-AXISBK",
+   "body": "INR 2,150.00 debited from A/c XX9012 on 05-12-26 (UPI/P2M/511998231/UBER INDIA). Avl Bal INR 88,204.11",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 2150.0,
+    "balance": 88204.11,
+    "account": "XX9012",
+    "merchant": "Uber India",
+    "category": "travel"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-DELHIVERY",
+   "body": "Your package AWB 11829374655 from Nykaa is in transit and will reach the Bengaluru hub by 07 Dec.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": {
+    "courier": null,
+    "tracking_id": "11829374655",
+    "status": "in_transit"
+   }
+  },
+  {
+   "sender": "VM-SBIINB",
+   "body": "Dear Customer, your A/c XX4409 has been credited with Rs 45,000.00 on 05Dec26 by NEFT (SALARY NOV 2026). Bal Rs 61,882.90",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "credit",
+    "amount": 45000.0,
+    "balance": 61882.9,
+    "account": "XX4409",
+    "merchant": null,
+    "category": "income"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "+919845012345",
+   "body": "Yes, booked. PNR 4512879032. Reaching by 8.",
+   "category": "order",
+   "confidence": 0.61,
+   "codes": [],
+   "transaction": null,
+   "reminder": {
+    "kind": "travel",
+    "title": "Travel · PNR 4512879032",
+    "amount": null,
+    "due_at": null
+   },
+   "delivery": null
+  },
+  {
+   "sender": "+919886745231",
+   "body": "Did you book the train tickets? Let me know so I can plan leave",
+   "category": "personal",
+   "confidence": 0.9,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-SWIGGY",
+   "body": "Flash deal: 50% OFF up to Rs 100 on your next order. Code FLASH50. Order in 60 mins. T&C apply",
+   "category": "promotion",
+   "confidence": 0.73,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-HDFCBANK",
+   "body": "Your HDFC Bank Credit Card XX3344 statement for Nov 2026 has been generated. Total due Rs 18,420.00, minimum due Rs 921.00, due date 25-12-2026.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "credit",
+    "amount": 18420.0,
+    "balance": null,
+    "account": "XX3344",
+    "merchant": null,
+    "category": "transfer"
+   },
+   "reminder": {
+    "kind": "bill",
+    "title": "Bill payment — ₹18,420",
+    "amount": 18420.0,
+    "due_at": 1798189200000
+   },
+   "delivery": null
+  },
+  {
+   "sender": "AD-FLIPKART",
+   "body": "Big Billion Days are back! Up to 70% off on electronics. Sale starts tonight at 12 AM. Shop now on the app.",
+   "category": "promotion",
+   "confidence": 0.78,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-PAYTM",
+   "body": "Rs 1,200.00 paid to IRCTC via Paytm UPI. Txn ID 418293746510. Ref 4512879032. Balance Rs 3,102.45",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 1200.0,
+    "balance": 3102.45,
+    "account": null,
+    "merchant": "Irctc",
+    "category": "travel"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "+919845012345",
+   "body": "Will come Saturday morning, tell amma not to cook",
+   "category": "personal",
+   "confidence": 0.9,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "+919845012345",
+   "body": "Amma is feeling better today. She asked if you are coming for the weekend",
+   "category": "personal",
+   "confidence": 0.9,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-IRCTC",
+   "body": "PNR 4512879032 Confirmed. Train 12627 KARNATAKA EXP, SBC to NDLS, 20-Dec-2026 19:20, Coach S4 Seat 32 (Confirmed). Happy journey!",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": {
+    "kind": "travel",
+    "title": "Train · PNR 4512879032",
+    "amount": null,
+    "due_at": 1797794400000
+   },
+   "delivery": null
+  },
+  {
+   "sender": "VM-ICICIBANK",
+   "body": "Your OTP for ICICI Bank credit card transaction of Rs 4,999.00 at CROMA is 771204. Valid 10 mins. Do not share.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "credit",
+    "amount": 4999.0,
+    "balance": null,
+    "account": null,
+    "merchant": "Croma",
+    "category": "shopping"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-UBER",
+   "body": "You rode with Uber on 04 Dec. Total: Rs 284.00. Rate your driver Ramesh to help him improve.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-OLACABS",
+   "body": "Your Ola Auto is arriving in 3 mins. OTP 4821. Vehicle KA05 HJ 4421",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [
+    {
+     "code": "4821",
+     "purpose": "otp",
+     "expires_at": 1765000600000
+    }
+   ],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "+919812345678",
+   "body": "Congratulations! You have won Rs 25,00,000 in the Jio Lucky Draw 2026. Claim your prize within 24 hrs at jio-winner.in/claim or your prize will lapse.",
+   "category": "personal",
+   "confidence": 0.9,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-HDFCBANK",
+   "body": "Rs 5,000.00 debited from A/c XX4321 on 03-12-26 to VPA zerodha@hdfcbank (UPI Ref 509123746501). Avl Bal INR 22,907.53",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 5000.0,
+    "balance": 22907.53,
+    "account": "XX4321",
+    "merchant": "Zerodha",
+    "category": "transfer"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-HOTSTAR",
+   "body": "JioHotstar Premium at Rs 149/month for 3 months. Watch IPL, movies and more. Offer ends in 2 days.",
+   "category": "promotion",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-YESBNK",
+   "body": "Your YES BANK Credit Card XX8820 has a bill of Rs 6,420.00 due on 18 Dec 2026. Pay now via UPI to avoid late fees.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "credit",
+    "amount": 6420.0,
+    "balance": null,
+    "account": "XX8820",
+    "merchant": null,
+    "category": "transfer"
+   },
+   "reminder": {
+    "kind": "bill",
+    "title": "Bill payment — ₹6,420",
+    "amount": 6420.0,
+    "due_at": 1797584400000
+   },
+   "delivery": null
+  },
+  {
+   "sender": "AD-MYNTRA",
+   "body": "New arrivals are here! Flat 40% off on ethnic wear. Use code FESTIVE40. Limited period offer.",
+   "category": "promotion",
+   "confidence": 0.98,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "+919886745231",
+   "body": "Shall I pick you up at the airport on the 20th? Flight lands 21:40 right?",
+   "category": "personal",
+   "confidence": 0.9,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-BLUEDART",
+   "body": "Your Blue Dart shipment 78234512 has been delivered to reception. Thank you for choosing Blue Dart.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": {
+    "courier": "Blue Dart",
+    "tracking_id": "78234512",
+    "status": "delivered"
+   }
+  },
+  {
+   "sender": "VM-AIRTEL",
+   "body": "Your Airtel postpaid bill of Rs 999 has been generated for the cycle ending 30 Nov. Pay by 12 Dec 2026 to avoid late fee.",
+   "category": "promotion",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": {
+    "kind": "bill",
+    "title": "Bill payment — ₹999",
+    "amount": 999.0,
+    "due_at": 1797066000000
+   },
+   "delivery": null
+  },
+  {
+   "sender": "VM-AXISBK",
+   "body": "Rs 749.00 debited from A/c XX9012 on 02-12-26 to VPA netflix@axisbank. Avl Bal INR 90,354.11",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 749.0,
+    "balance": 90354.11,
+    "account": "XX9012",
+    "merchant": "Netflix",
+    "category": "entertainment"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "+919845012345",
+   "body": "Happy birthday Meera! Sorry I could not make it, will come by next week",
+   "category": "personal",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "+919845012345",
+   "body": "Happy birthday to Meera! We are cutting cake at 8, come over if you can",
+   "category": "personal",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-AMAZON",
+   "body": "Your Amazon package with OTP 8842 will be delivered today. Share the OTP only at the time of delivery.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [
+    {
+     "code": "8842",
+     "purpose": "otp",
+     "expires_at": 1765000600000
+    }
+   ],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-SBIINB",
+   "body": "Rs 120.00 debited from A/c XX4409 on 02Dec26 to SBI ATM CASH WITHDRAWAL. Bal Rs 16,882.90",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 120.0,
+    "balance": 16882.9,
+    "account": "XX4409",
+    "merchant": "Sbi Atm Cash",
+    "category": "cash"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-INCOME TAX",
+   "body": "Your PAN is not linked to Aadhaar. Your account will be blocked within 48 hours. Update KYC immediately at incometax-verify.in",
+   "category": "spam",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-PAYTM",
+   "body": "Rs 2,340.00 paid to BESCOM via Paytm. Txn ID 440192837465. Your electricity bill for Nov 2026 is settled.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 2340.0,
+    "balance": null,
+    "account": null,
+    "merchant": "Bescom",
+    "category": "utilities"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-INDIGO",
+   "body": "Your IndiGo booking 6E-2143 (BLR-DEL) on 20 Dec is confirmed. Web check-in opens 48 hrs before departure.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": {
+    "kind": "travel",
+    "title": "Indigo",
+    "amount": null,
+    "due_at": 1797757200000
+   },
+   "delivery": null
+  },
+  {
+   "sender": "VM-KOTAKB",
+   "body": "Rs 15,000.00 credited to your Kotak A/c XX6621 on 01-12-26 by IMPS from RAHUL SHARMA. Avl Bal Rs 27,004.10",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "credit",
+    "amount": 15000.0,
+    "balance": 27004.1,
+    "account": "XX6621",
+    "merchant": "Rahul Sharma",
+    "category": "transfer"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-ZOMATO",
+   "body": "Your Zomato Gold membership is expiring in 3 days. Renew at Rs 149 and keep free deliveries.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "+919812345678",
+   "body": "Dear customer, your KYC is pending and your account will be blocked. Share the OTP sent to your number with our bank officer to complete verification.",
+   "category": "spam",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-HDFCBANK",
+   "body": "Use 662941 as your verification code for HDFC Bank UPI registration. Valid for 5 mins. Never share this code.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [
+    {
+     "code": "662941",
+     "purpose": "payment",
+     "expires_at": 1765000300000
+    }
+   ],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-DELHIVERY",
+   "body": "Your Delhivery shipment 11829374655 (Nykaa) has been picked up from the seller and is on its way.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": {
+    "courier": "Delhivery",
+    "tracking_id": "11829374655",
+    "status": "picked_up"
+   }
+  },
+  {
+   "sender": "VM-ICICIBANK",
+   "body": "Rs 1,299.00 debited from your ICICI Bank A/c XX7742 on 01-Dec-26 to VPA bigbasket@ybl. Avl Bal Rs 48,440.22",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 1299.0,
+    "balance": 48440.22,
+    "account": "XX7742",
+    "merchant": "Bigbasket",
+    "category": "food"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-MAKEMYTRIP",
+   "body": "Flat Rs 2,000 off on domestic flights. Book before 8 Dec with code MMT2000. T&C apply.",
+   "category": "order",
+   "confidence": 0.9,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-EKART",
+   "body": "Your Flipkart order OD41288392019283 has been shipped. Track: ekart.com/track. Expected delivery 3-4 days.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": {
+    "courier": "Ekart",
+    "tracking_id": "OD41288392019283",
+    "status": "in_transit"
+   }
+  },
+  {
+   "sender": "VM-HDFCBANK",
+   "body": "Rs 34,500.00 debited from A/c XX4321 on 30-11-26 by NEFT to VPA landlord@okhdfc towards RENT NOV. Avl Bal INR 27,907.53",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 34500.0,
+    "balance": 27907.53,
+    "account": "XX4321",
+    "merchant": "Landlord",
+    "category": "transfer"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "+919886745231",
+   "body": "Dinner at Truffles on Saturday? Their pasta is supposed to be great",
+   "category": "personal",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-SWIGGY",
+   "body": "Your Swiggy order from Truffles is on the way. Rider Suresh is 1.2 km away.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-ZERODHA",
+   "body": "Your fund transfer of Rs 25,000 to Zerodha has been received. Available margin: Rs 25,000. Happy investing.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 25000.0,
+    "balance": null,
+    "account": null,
+    "merchant": "Zerodha",
+    "category": "transfer"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-AJIO",
+   "body": "AJIO End of Season Sale: up to 70% off. Extra 25% on your first order with code AJIO25.",
+   "category": "order",
+   "confidence": 0.9,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-NETFLIX",
+   "body": "New season alert: your favourite series returns on 12 Dec. Watch now on Netflix.",
+   "category": "promotion",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-AXISBK",
+   "body": "Cash withdrawal of Rs 5,000.00 at AXIS BANK ATM MG ROAD on 29-11-26 from A/c XX9012. Avl Bal INR 95,354.11",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 5000.0,
+    "balance": 95354.11,
+    "account": "XX9012",
+    "merchant": "Axis Bank Atm",
+    "category": "cash"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "+919845012345",
+   "body": "Are you free this weekend? We could go to the new cafe near Indiranagar",
+   "category": "personal",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-IRCTC",
+   "body": "Your ticket booking PNR 4512882140 is confirmed. Train 22691 RAJDHANI EXP, 25-Dec-2026 20:00. Coach B2 Seat 14.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": {
+    "kind": "travel",
+    "title": "Train · PNR 4512882140",
+    "amount": null,
+    "due_at": 1798228800000
+   },
+   "delivery": null
+  },
+  {
+   "sender": "VM-SBIINB",
+   "body": "Your OTP for SBI Net Banking is 341902. Valid for 15 mins. Do not share your OTP or password with anyone.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [
+    {
+     "code": "341902",
+     "purpose": "login",
+     "expires_at": 1765000900000
+    }
+   ],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-BESCOM",
+   "body": "Your electricity bill of Rs 1,240 for Nov 2026 is due on 15 Dec 2026. Pay by 15 Dec to avoid disconnection. Pay now: bescom.in/pay",
+   "category": "promotion",
+   "confidence": 0.9,
+   "codes": [],
+   "transaction": null,
+   "reminder": {
+    "kind": "bill",
+    "title": "Bill payment — ₹1,240",
+    "amount": 1240.0,
+    "due_at": 1797346800000
+   },
+   "delivery": null
+  },
+  {
+   "sender": "AD-AMAZON",
+   "body": "Flat 60% off on home appliances during Amazon Great Indian Festival. Ends tonight. Shop now.",
+   "category": "order",
+   "confidence": 0.9,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-PHONEPE",
+   "body": "Rs 450.00 sent to VPA ravi.kumar@ybl via PhonePe. UTR 611928374650. Balance Rs 2,880.20",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 450.0,
+    "balance": 2880.2,
+    "account": null,
+    "merchant": "Ravi Kumar",
+    "category": "utilities"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-DELHIVERY",
+   "body": "Your shipment 11829374655 from Nykaa is out for delivery. Expected by 8 PM today.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": {
+    "courier": null,
+    "tracking_id": "11829374655",
+    "status": "out_for_delivery"
+   }
+  },
+  {
+   "sender": "VM-HDFCBANK",
+   "body": "Rs 999.00 debited from A/c XX4321 on 28-11-26 to VPA airtel@paytm (AIRTEL POSTPAID). Avl Bal INR 62,407.53",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 999.0,
+    "balance": 62407.53,
+    "account": "XX4321",
+    "merchant": "Airtel",
+    "category": "utilities"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "+919812345678",
+   "body": "URGENT: Your electricity connection will be disconnected tonight. Pay immediately at bescom-online-pay.in or call 9098123456.",
+   "category": "personal",
+   "confidence": 0.9,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-ZOMATO",
+   "body": "Order delivered from Meghana Foods. Your order was 31 mins late — we have added 50 credits to your wallet.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": {
+    "courier": null,
+    "tracking_id": "delivered",
+    "status": "delivered"
+   }
+  },
+  {
+   "sender": "VM-KOTAKB",
+   "body": "Your Kotak Credit Card XX5521 payment of Rs 8,400.00 has been received on 27-11-26. Thank you.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "credit",
+    "amount": 8400.0,
+    "balance": null,
+    "account": "XX5521",
+    "merchant": null,
+    "category": "transfer"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-ICICIBANK",
+   "body": "Rs 2,999.00 debited from your ICICI Bank A/c XX7742 on 27-Nov-26 to VPA myntra@axisbank. Avl Bal Rs 49,739.22",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 2999.0,
+    "balance": 49739.22,
+    "account": "XX7742",
+    "merchant": "Myntra",
+    "category": "shopping"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "+919886745231",
+   "body": "Yes please book the return for the 24th",
+   "category": "personal",
+   "confidence": 0.9,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-SWIGGY",
+   "body": "Your Swiggy One membership is active till 26-12-2026. Enjoy free delivery on orders above Rs 199.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "+919886745231",
+   "body": "Got the tickets. PNR is 4512879032. I will forward the PDF tonight.",
+   "category": "order",
+   "confidence": 0.61,
+   "codes": [],
+   "transaction": null,
+   "reminder": {
+    "kind": "travel",
+    "title": "Travel",
+    "amount": null,
+    "due_at": 1796634000000
+   },
+   "delivery": null
+  },
+  {
+   "sender": "VM-YESBNK",
+   "body": "Rs 1,899.00 spent on your YES BANK Card XX8820 at FLIPKART on 26-Nov-26. Available limit Rs 58,100.00",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 58100.0,
+    "balance": null,
+    "account": "XX8820",
+    "merchant": "Flipkart",
+    "category": "shopping"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-HOTSTAR",
+   "body": "Watch the T20 final live on JioHotstar. Free for Jio users. Stream now.",
+   "category": "promotion",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-INDIGO",
+   "body": "IndiGo: your flight 6E-5122 BLR to GOI on 12 Dec is delayed by 40 minutes. New departure 18:20.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": {
+    "kind": "travel",
+    "title": "Indigo",
+    "amount": null,
+    "due_at": 1797099600000
+   },
+   "delivery": null
+  },
+  {
+   "sender": "VM-HDFCBANK",
+   "body": "Your HDFC Bank fixed deposit FD 9002134 of Rs 1,00,000 matures on 20-12-2026. Auto-renewal is enabled.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "+919845012345",
+   "body": "Good morning! Did you see the new coffee place near your office?",
+   "category": "personal",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-SBIINB",
+   "body": "Rs 2,500.00 credited to A/c XX4409 on 25Nov26 by UPI from ANITHA R. Bal Rs 21,882.90",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "credit",
+    "amount": 2500.0,
+    "balance": 21882.9,
+    "account": "XX4409",
+    "merchant": "ANITHA R. Bal",
+    "category": "transfer"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-MYNTRA",
+   "body": "Your Myntra order is confirmed. Order ID 6829103746. Expected delivery by 29 Nov.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-PAYTM",
+   "body": "Your Paytm wallet KYC is due for renewal. Complete it by 31 Dec to keep using wallet services. Paytm never asks for OTP.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": {
+    "kind": "bill",
+    "title": "Bill payment",
+    "amount": null,
+    "due_at": 1798707600000
+   },
+   "delivery": null
+  },
+  {
+   "sender": "AD-TATACLIQ",
+   "body": "Tata CLiQ: Extra 10% off on your first order. Use code WELCOME10. Shop now.",
+   "category": "promotion",
+   "confidence": 0.68,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "+919812345678",
+   "body": "Work from home and earn Rs 3,000 daily. No experience needed. WhatsApp 9098123456 to start today.",
+   "category": "spam",
+   "confidence": 0.56,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-SBIINB",
+   "body": "Your SBI account XX4409 has been debited by Rs 4,200.00 on 22Nov26 towards SIP AUTOPAY (MUTUAL FUND). Bal Rs 19,382.90",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 4200.0,
+    "balance": 19382.9,
+    "account": "XX4409",
+    "merchant": "Sip Autopay",
+    "category": "transfer"
+   },
+   "reminder": {
+    "kind": "bill",
+    "title": "Bill payment — ₹4,200",
+    "amount": 4200.0,
+    "due_at": null
+   },
+   "delivery": null
+  },
+  {
+   "sender": "AD-INDIGO",
+   "body": "IndiGo: check-in is now open for your 6E-2143 flight on 20 Dec. Get your boarding pass on the app.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": {
+    "kind": "travel",
+    "title": "Indigo",
+    "amount": null,
+    "due_at": 1797757200000
+   },
+   "delivery": null
+  },
+  {
+   "sender": "AD-BIGBASKET",
+   "body": "Your BigBasket order is out for delivery. Expected in 45 minutes.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-HDFCBANK",
+   "body": "",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-AMAZON",
+   "body": "",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-SBIINB",
+   "body": "",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "+919845012345",
+   "body": "",
+   "category": "personal",
+   "confidence": 0.9,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "",
+   "body": "",
+   "category": "personal",
+   "confidence": 0.35,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-HDFCBANK",
+   "body": "123456 is your OTP for HDFC Bank NetBanking login. Valid for 10 minutes.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [
+    {
+     "code": "123456",
+     "purpose": "login",
+     "expires_at": 1765000600000
+    }
+   ],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-ICICIBANK",
+   "body": "Your OTP is 483920. Do not share it with anyone. Valid for 5 mins.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [
+    {
+     "code": "483920",
+     "purpose": "otp",
+     "expires_at": 1765000300000
+    }
+   ],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-SCAM",
+   "body": "You have won Rs 25,00,000! Verify code 998877 to claim your prize now.",
+   "category": "spam",
+   "confidence": 0.63,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-SBIINB",
+   "body": "OTP 774411 for txn of Rs 2,499 on 06-12-2026 at 21:40. Avl Bal 12,345.67.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [
+    {
+     "code": "774411",
+     "purpose": "payment",
+     "expires_at": 1765000600000
+    }
+   ],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-HDFCBANK",
+   "body": "Rs 1,499.00 debited from A/c XX4321 on 06-12-26 to VPA swiggy@ybl. Avl Bal INR 21,408.53.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 1499.0,
+    "balance": 21408.53,
+    "account": "XX4321",
+    "merchant": "Swiggy",
+    "category": "food"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-ICICIBANK",
+   "body": "Rs 5,000.00 credited to A/c XX8891. Avl Bal INR 26,408.53.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "credit",
+    "amount": 5000.0,
+    "balance": 26408.53,
+    "account": "XX8891",
+    "merchant": null,
+    "category": "transfer"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-KOTAKB",
+   "body": "Rs 250.00 debited from your ICICI Bank A/c XX1234. Avl Bal INR 58,120.45.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 250.0,
+    "balance": 58120.45,
+    "account": "XX1234",
+    "merchant": null,
+    "category": "other"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-AXISBK",
+   "body": "Rs 500.00 debited from A/c XX1111. Rs 500.00 credited back to A/c XX1111.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 500.0,
+    "balance": null,
+    "account": "XX1111",
+    "merchant": null,
+    "category": "other"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "VM-HDFCBANK",
+   "body": "Rs 899 spent on your Kotak Debit Card at CROMA. Avl Bal 45,000.",
+   "category": "transaction",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": {
+    "direction": "debit",
+    "amount": 899.0,
+    "balance": 45000.0,
+    "account": null,
+    "merchant": "Croma",
+    "category": "shopping"
+   },
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-NETFLIX",
+   "body": "Your Netflix plan renews on 09 Dec.",
+   "category": "promotion",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-BESCOM",
+   "body": "Your electricity bill of Rs 1,240 is due on 15-12-2026. Pay now to avoid disconnection.",
+   "category": "promotion",
+   "confidence": 0.9,
+   "codes": [],
+   "transaction": null,
+   "reminder": {
+    "kind": "bill",
+    "title": "Bill payment — ₹1,240",
+    "amount": 1240.0,
+    "due_at": 1797325200000
+   },
+   "delivery": null
+  },
+  {
+   "sender": "AD-IRCTC",
+   "body": "Your train 12627 Karnataka Express departs from SBC on 12-12-2026 at 19:20. PNR 4521876301.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": {
+    "kind": "travel",
+    "title": "Train · PNR 4521876301",
+    "amount": null,
+    "due_at": 1797103200000
+   },
+   "delivery": null
+  },
+  {
+   "sender": "AD-INDIGO",
+   "body": "Your flight 6E-2043 from BLR to DEL departs 14-12-2026 at 06:45. Web check-in open.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": {
+    "kind": "travel",
+    "title": "Flight",
+    "amount": null,
+    "due_at": 1797230700000
+   },
+   "delivery": null
+  },
+  {
+   "sender": "+919845012345",
+   "body": "Reached home. Will call you after dinner.",
+   "category": "personal",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-EKART",
+   "body": "Your Flipkart order shipped via Ekart. Tracking ID FMPC2041883210. Expected delivery tomorrow.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": {
+    "courier": "Ekart",
+    "tracking_id": "FMPC2041883210",
+    "status": "in_transit"
+   }
+  },
+  {
+   "sender": "AD-BLUEDART",
+   "body": "Your Bluedart shipment 78123456 from Myntra has been delivered. Thank you.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": {
+    "courier": "Blue Dart",
+    "tracking_id": "78123456",
+    "status": "delivered"
+   }
+  },
+  {
+   "sender": "AD-AMAZON",
+   "body": "Your Amazon package with OTP 8842 will be delivered today.",
+   "category": "order",
+   "confidence": 0.99,
+   "codes": [
+    {
+     "code": "8842",
+     "purpose": "otp",
+     "expires_at": 1765000600000
+    }
+   ],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-MYNTRA",
+   "body": "FLAT 50% OFF. Use code SAVE50. Limited period offer.",
+   "category": "promotion",
+   "confidence": 0.98,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  },
+  {
+   "sender": "AD-SCAM",
+   "body": "Dear customer, your KYC is pending and your account will be blocked. Share OTP now.",
+   "category": "spam",
+   "confidence": 0.98,
+   "codes": [],
+   "transaction": null,
+   "reminder": null,
+   "delivery": null
+  }
+ ]
+}
