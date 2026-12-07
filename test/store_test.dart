@@ -430,6 +430,23 @@ void main() {
     });
   });
 
+  group('counts', () {
+    test('category counts describe the searched view, not the whole inbox', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, 'Rs 100 debited at SWIGGY', at: now, id: 'a');
+      await add(store, 'Rs 200 debited at ZOMATO', at: now - 1000, id: 'b');
+      await add(store, 'Your OTP is 123456', at: now - 2000, id: 'c');
+
+      final Map<String, int> all = await store.countsByCategory();
+      expect(all.values.reduce((int a, int b) => a + b), 3);
+
+      final Map<String, int> searched = await store.countsByCategory(search: 'swiggy');
+      expect(searched.values.reduce((int a, int b) => a + b), 1,
+          reason: 'the pills must not claim 3 while the list shows 1');
+    });
+  });
+
   group('device bookkeeping', () {
     test('the watermark ignores demo rows and reports device rows only', () async {
       final Store store = await freshStore();

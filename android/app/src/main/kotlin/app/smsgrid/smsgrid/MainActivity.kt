@@ -95,11 +95,19 @@ class MainActivity : FlutterActivity() {
         ReminderScheduler.ensureChannel(this)
     }
 
+    /**
+     * Count the messages [readInbox] would return.
+     *
+     * The empty-body filter has to be in the selection, not just in the read loop,
+     * or the count reports rows that the importer silently drops and the "on
+     * device" figure never matches what is actually sorted.
+     */
     private fun countInbox(): Int {
         contentResolver.query(
             Uri.parse("content://sms/inbox"),
             arrayOf("_id"),
-            null, null, null
+            "body IS NOT NULL AND body != ''",
+            null, null
         ).use { cursor ->
             return cursor?.count ?: 0
         }

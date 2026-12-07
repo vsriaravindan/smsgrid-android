@@ -791,9 +791,17 @@ class Store {
     return (rows.first['n'] as int?) ?? 0;
   }
 
-  Future<Map<String, int>> countsByCategory() async {
+  /// Per-category counts for the filter pills.
+  ///
+  /// [search] is threaded through so the counts describe the list the user is
+  /// actually looking at; without it a search for one bank still showed "33
+  /// transactions" above a list of two.
+  Future<Map<String, int>> countsByCategory({String? search}) async {
+    final _Filter filter = _Filter(search: search);
     final List<Map<String, Object?>> rows = await _db.rawQuery(
-      'SELECT category, COUNT(*) AS n FROM messages WHERE deleted = 0 GROUP BY category',
+      'SELECT category, COUNT(*) AS n FROM messages '
+      'WHERE ${filter.where('messages')} GROUP BY category',
+      filter.args,
     );
     final Map<String, int> counts = <String, int>{for (final String c in kCategories) c: 0};
     for (final Map<String, Object?> row in rows) {

@@ -105,7 +105,8 @@ class _InboxScreenState extends State<InboxScreen> {
         starred: starred,
         search: query,
       );
-      final Map<String, int> counts = await widget.state.store.countsByCategory();
+      final Map<String, int> counts =
+          await widget.state.store.countsByCategory(search: query);
       final int critical = await widget.state.store.criticalCount();
       if (!mounted) return;
       setState(() {

@@ -32,6 +32,10 @@ A correctness pass over the sync engine, found by auditing 1.1.0 rather than by 
 - **The extractor stopped recompiling regexes per message** — 18 compilations per SMS on the
   delivery path.
 - **Schema v3** adds the index the live ranked list actually needs.
+- **The "on device" count matches what is imported.** The native count included rows with empty
+  bodies, which the importer skips.
+- **Category pills count the searched view**, not the whole inbox.
+- **CI** runs `flutter analyze` and `flutter test` on every push.
 
 ## What changed in 1.1
 
@@ -112,7 +116,7 @@ export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 
 flutter pub get
 flutter analyze          # clean
-flutter test             # 289 tests
+flutter test             # 290 tests
 flutter build apk --release
 # build/app/outputs/flutter-apk/app-release.apk
 ```
@@ -136,7 +140,7 @@ judging anything.
 | --- | --- | --- |
 | Golden corpus | 223 | 110 category+confidence cases, 110 extraction cases, a coverage check, and 2 rule-table cases. |
 | Sort | 16 | Tier rules, total ordering, and Dart-vs-SQL agreement over every seeded message. |
-| Store | 29 | Real SQLite: idempotent ingest, batching, pagination, `LIKE` escaping, reminder dedupe, payment auto-resolution, mute, the device watermark, reconciliation, migration from v1 to v3. |
+| Store | 30 | Real SQLite: idempotent ingest, batching, pagination, `LIKE` escaping, reminder dedupe, payment auto-resolution, mute, the device watermark, reconciliation, migration from v1 to v3. |
 | Reminders | 12 | What must *not* become a reminder, and what must. |
 | Sync | 9 | The whole sweep through a fake platform bridge: window, batching, reconcile, truncation guard, error recovery. |
 
