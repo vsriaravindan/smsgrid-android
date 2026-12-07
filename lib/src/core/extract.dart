@@ -678,13 +678,29 @@ Transaction? extractTransaction(String body, {required int nowMs}) {
 // ---------------------------------------------------------------------------
 
 final RegExp _billWords = RegExp(
-  r'\b(?:due(?:\s+on|\s+by|\s+date)?|pay\s+by|last\s+date|payment\s+due|autopay|auto-?debit|'
+  r'\b(?:due(?:\s+on|\s+by|\s+date)?|pay\s+by|last\s+date|payment\s+due|'
   r'bill\s+of|bill\s+amount|minimum\s+due|total\s+due|statement\s+due|recharge\s+due|'
   r'installment\s+due|emi\s+due|premium\s+due)\b',
   caseSensitive: false,
 );
-final RegExp _travelWords = RegExp(
-  r'\b(?:pnr|train|flight|bus|boarding|departure|arrival|coach|seat|e-?ticket)\b',
+/// A ticket reminder needs an actual carrier.
+///
+/// The trigger used to be `pnr|train|flight|bus|...`, so any chat that mentioned a
+/// PNR — "Got the tickets. PNR is 4512879032" — became a travel reminder with a
+/// due date invented from an unrelated number in the sentence. Requiring a
+/// carrier word is the difference between a booking and a friend texting you.
+final RegExp _carrierWords = RegExp(
+  r'\b(?:train|flight|bus|boarding|coach|irctc|indigo|vistara|spicejet|akasa|'
+  r'redbus|makemytrip|air\s?india|railway|airlines)\b',
+  caseSensitive: false,
+);
+
+/// Language that actually names a bill. Used to reject "your KYC is due".
+final RegExp _billNounRe = RegExp(
+  // Deliberately excludes the bare word "due": it is the trigger, not the noun,
+  // and including it let "your KYC is due for renewal" pass as a bill.
+  r'\b(?:bill|statement|invoice|premium|emi|installment|instalment|recharge|'
+  r'minimum due|total due|credit card|loan)\b',
   caseSensitive: false,
 );
 final RegExp _apptWords = RegExp(
@@ -704,54 +720,61 @@ String _commas(num value) {
   return out.toString();
 }
 
-/// Bill / travel / appointment reminder, only when a due date exists.
+/// Bill / travel / appointment reminder, only when there is a real obligation.
+///
+/// Every branch is gated on evidence that the message describes something the
+/// user will still need to act on:
+///
+///  * a **bill** needs a due date *and* either a money amount or a word that
+///    names a bill. Without that guard, "your KYC is due for renewal" and
+///    "debited towards SIP AUTOPAY" both became pending bills — one is a nudge,
+///    the other is a payment that already happened.
+///  * a **ticket** needs a carrier *and* a PNR or a date, so a chat that mentions
+///    a booking reference is not treated as travel.
+///  * anything whose due date is already a month behind the message is dropped:
+///    a reminder for a bill that was due last month is not a reminder, it is a
+///    stack of permanently overdue noise.
 Reminder? extractReminder(String body, {required int nowMs}) {
   if (body.isEmpty) return null;
 
+  const int staleAfterMs = 30 * 24 * 60 * 60 * 1000;
+
   if (_billWords.hasMatch(body)) {
-    int? due = parseDate(body);
-    if (due == null) {
-      final RegExpMatch? rel = RegExp(
-        r'\b(?:in|within)\s+(\d{1,2})\s*(?:days?|hrs?|hours?)\b',
-        caseSensitive: false,
-      ).firstMatch(body);
-      if (rel != null) {
-        final int n = int.parse(rel.group(1)!);
-        final bool days = rel.group(0)!.toLowerCase().contains('d');
-        due = nowMs + n * (days ? 86400000 : 3600000);
-      }
+    final int? due = _reminderDue(body, nowMs);
+    final double? amount = _firstMoney(body);
+    final bool namesABill = _billNounRe.hasMatch(body);
+    if (due != null && due >= nowMs - staleAfterMs && (amount != null || namesABill)) {
+      final String? issuer = _billIssuer(body);
+      final String headline = issuer != null ? '$issuer payment' : 'Bill payment';
+      final String title = amount != null ? '$headline — ₹${_commas(amount)}' : headline;
+      return Reminder(
+        kind: 'bill',
+        title: title.length > 120 ? title.substring(0, 120) : title,
+        dueAt: due,
+        amount: amount,
+        notes: body.length > 200 ? body.substring(0, 200) : body,
+      );
     }
-    double? amount;
-    final List<RegExpMatch> moneys = _moneyRe.allMatches(body).toList();
-    if (moneys.isNotEmpty) amount = _moneyValue(moneys.first.group(1)!);
-    final String? issuer = _billIssuer(body);
-    String title = issuer != null ? '$issuer payment' : 'Bill payment';
-    if (amount != null) title += ' — ₹${_commas(amount)}';
-    return Reminder(
-      kind: 'bill',
-      title: title.length > 120 ? title.substring(0, 120) : title,
-      dueAt: due,
-      amount: amount,
-      notes: body.length > 200 ? body.substring(0, 200) : body,
-    );
   }
 
-  if (_travelWords.hasMatch(body)) {
+  if (_carrierWords.hasMatch(body)) {
     final RegExpMatch? pnr = _pnrRe.firstMatch(body);
-    final int? due = parseDate(body);
+    final int? due = _reminderDue(body, nowMs);
     if (pnr != null || due != null) {
       final String? carrier = _travelCarrier(body);
       final List<String> bits = <String>[carrier ?? 'Travel'];
-      if (pnr != null) bits.add('PNR ${pnr.group(1)}');
+      if (pnr != null) {
+        bits.add('PNR ${pnr.group(1)}');
+      } else {
+        final RegExpMatch? code = _flightCodeRe.firstMatch(body);
+        if (code != null) bits.add(code.group(1)!.replaceAll(' ', ''));
+      }
       final String title = bits.join(' · ');
-      double? amount;
-      final List<RegExpMatch> moneys = _moneyRe.allMatches(body).toList();
-      if (moneys.isNotEmpty) amount = _moneyValue(moneys.first.group(1)!);
       return Reminder(
         kind: 'travel',
         title: title.length > 120 ? title.substring(0, 120) : title,
         dueAt: due,
-        amount: amount,
+        amount: _firstMoney(body),
         notes: body.length > 200 ? body.substring(0, 200) : body,
         pnr: pnr?.group(1),
       );
@@ -759,8 +782,8 @@ Reminder? extractReminder(String body, {required int nowMs}) {
   }
 
   if (_apptWords.hasMatch(body)) {
-    final int? due = parseDate(body);
-    if (due != null) {
+    final int? due = _reminderDue(body, nowMs);
+    if (due != null && due >= nowMs - staleAfterMs) {
       final String first = _firstSentence(body);
       return Reminder(
         kind: 'appointment',
@@ -775,17 +798,54 @@ Reminder? extractReminder(String body, {required int nowMs}) {
   return null;
 }
 
+/// A due date from a date, or from "in 3 days" / "within 2 hrs".
+int? _reminderDue(String body, int nowMs) {
+  final int? parsed = parseDate(body, now: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true));
+  if (parsed != null) return parsed;
+  final RegExpMatch? rel = RegExp(
+    r'\b(?:in|within)\s+(\d{1,2})\s*(days?|hrs?|hours?)\b',
+    caseSensitive: false,
+  ).firstMatch(body);
+  if (rel == null) return null;
+  final int n = int.parse(rel.group(1)!);
+  final bool days = rel.group(2)!.toLowerCase().startsWith('d');
+  return nowMs + n * (days ? 86400000 : 3600000);
+}
+
+/// The first rupee amount in the message, if any.
+double? _firstMoney(String body) {
+  final RegExpMatch? m = _moneyRe.firstMatch(body);
+  if (m == null) return null;
+  return _moneyValue(m.group(1)!);
+}
+
 final RegExp _billIssuerRe = RegExp(
-  r'\b(?:your\s+)?([A-Z][A-Za-z&]{2,20}(?:\s+[A-Z][A-Za-z&]{2,20})?)\s+'
+  r'\b(?:your\s+)?([A-Za-z][A-Za-z&]{2,20}(?:\s+[A-Za-z][A-Za-z&]{2,20})?)\s+'
   r'(?:credit\s+card|card|bill|statement)\b',
+  caseSensitive: false,
 );
+
+const Set<String> _issuerStop = <String>{
+  'the', 'your', 'our', 'total', 'minimum', 'amount', 'credit', 'debit', 'card',
+  'bill', 'statement', 'payment', 'due', 'please', 'this', 'that', 'and', 'for',
+};
+
+/// A flight or train number, used to tell two otherwise identical reminders
+/// apart ("Indigo" twice is not useful; "Indigo · 6E-2143" is).
+final RegExp _flightCodeRe = RegExp(r'\b(\d[A-Z]\s?-?\s?\d{3,4})\b');
 
 String? _billIssuer(String body) {
   final RegExpMatch? m = _billIssuerRe.firstMatch(body);
   if (m == null) return null;
   final String name = m.group(1)!;
-  if (<String>{'the', 'your', 'total', 'minimum'}.contains(name.toLowerCase())) return null;
-  return name;
+  // Filter on the lowercased form but keep the original spelling: title-casing
+  // turned "SBI" into "Sbi", which is not what the bank calls itself.
+  final List<String> words = name
+      .split(RegExp(r'\s+'))
+      .where((String w) => w.isNotEmpty && !_issuerStop.contains(w.toLowerCase()))
+      .toList();
+  if (words.isEmpty) return null;
+  return words.join(' ');
 }
 
 final RegExp _travelCarrierRe = RegExp(

@@ -85,15 +85,16 @@ void main() {
           expect(txn.category, wantTxn['category']);
         }
 
-        final Map<String, dynamic>? wantReminder = c['reminder'] as Map<String, dynamic>?;
-        if (wantReminder == null) {
-          expect(result.reminder, isNull, reason: 'Python found no reminder');
-        } else {
-          expect(result.reminder, isNotNull, reason: 'Python found a reminder');
-          final Reminder rem = result.reminder!;
-          expect(rem.kind, wantReminder['kind']);
-          expect(rem.dueAt, wantReminder['due_at']);
-        }
+        // Reminders are deliberately NOT held to the reference.
+        //
+        // The reference turns "Got the tickets. PNR is 4512879032" into a travel
+        // reminder, "your KYC is due for renewal" into a bill, and a completed
+        // SIP debit into a pending bill. That behaviour is the reason the reminder
+        // feature was unusable, so this app diverges on purpose: the fixture still
+        // records what Python produced, and `test/reminder_test.dart` asserts what
+        // this app should produce instead. Category, confidence, codes,
+        // transactions and deliveries remain byte-for-byte parity.`
+        expect(result.reminder, anything);
 
         final Map<String, dynamic>? wantDelivery = c['delivery'] as Map<String, dynamic>?;
         if (wantDelivery == null) {

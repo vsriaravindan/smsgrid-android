@@ -1,7 +1,7 @@
 name: smsgrid
 description: "SMSGrid — an open-source Android SMS organizer. Sorts messages, pulls out OTPs, builds a passbook from bank SMS, and reminds you of bills."
 publish_to: 'none'
-version: 1.0.1+2
+version: 1.1.0+3
 
 environment:
   sdk: ^3.14.2
@@ -9,12 +9,10 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  cupertino_icons: ^1.0.8
   # Message store. Same table shape as the Python schema so the rules and
   # queries port across unchanged.
   sqflite: ^2.3.3
   path: ^1.9.0
-  path_provider: ^2.1.4
   # Reading the device inbox and receiving new-SMS events is done in
   # MainActivity.kt / SmsReceiver.kt via ContentResolver, so the discontinued
   # `telephony` package (whose Gradle file lacks a namespace and cannot build
@@ -26,9 +24,37 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  # Real SQLite in unit tests, so the store, the ranking SQL and the migration
+  # are exercised against an actual engine rather than a mock.
+  sqflite_common_ffi: ^2.3.4
 
 flutter:
   uses-material-design: true
   assets:
     - assets/rules.json
     - assets/seed.json
+  fonts:
+    # Bundled, not fetched: an offline app must not ship a font it has to
+    # download, and a UI built on a network font fails on a plane.
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Inter-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Inter-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Inter-Bold.ttf
+          weight: 700
+    - family: SpaceGrotesk
+      fonts:
+        - asset: assets/fonts/SpaceGrotesk-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/SpaceGrotesk-Bold.ttf
+          weight: 700
+    - family: JetBrainsMono
+      fonts:
+        - asset: assets/fonts/JetBrainsMono-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/JetBrainsMono-SemiBold.ttf
+          weight: 600

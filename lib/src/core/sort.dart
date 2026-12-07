@@ -1,0 +1,218 @@
+/// The inbox ordering algorithm.
+///
+/// An SMS inbox has two kinds of order and they are not the same thing:
+///
+///  * **Chronological** — newest first. Correct for a log, useless as a
+///    to-do list: a live OTP from four minutes ago sits below forty marketing
+///    blasts from this morning.
+///  * **Ranked** — what needs the user *now*, first. This file is that order.
+///
+/// The order is a small number of named tiers, not a floating-point score.
+/// A score is smooth and unexplainable; a tier is something the UI can put a
+/// heading on and the user can disagree with. Everything inside a tier is
+/// strictly newest-first, and the last tie-break is the row id, so the order is
+/// a *total* order: the same inbox always renders identically, no matter what
+/// the query planner does.
+///
+/// [rankTier] and [rankSql] are the same rule expressed twice — once in Dart so
+/// it can be tested and explained, once in SQL so the database can index it.
+/// `test/sort_test.dart` asserts they agree on every seeded message; if they
+/// ever drift, that test fails rather than the inbox quietly reordering itself.
+library;
+
+/// Tier numbers, in display order. Lower sorts first.
+///
+/// The values are persisted in `messages.rank_tier`, so they are part of the
+/// database contract: do not renumber them without a migration.
+class RankTier {
+  const RankTier._();
+
+  /// The user pinned it. Pinned beats everything, including urgency, because
+  /// pinning is an explicit statement about what matters.
+  static const int pinned = 0;
+
+  /// Needs action today: a live OTP, a bill due within [kCriticalHorizon],
+  /// or a parcel arriving today.
+  static const int critical = 1;
+
+  /// Unread and ordinary.
+  static const int unread = 2;
+
+  /// Read and ordinary.
+  static const int normal = 3;
+
+  /// Read marketing and read spam, older than [kNoiseAfter]. Still reachable,
+  /// never competing for attention.
+  static const int noise = 4;
+
+  /// Number of tiers, for tests and for sizing UI section lists.
+  static const int count = 5;
+
+  static const List<int> all = <int>[pinned, critical, unread, normal, noise];
+}
+
+/// How far ahead a due date counts as "needs action today".
+const int kCriticalHorizonMs = 24 * 60 * 60 * 1000;
+
+/// How old a read promotional or spam message has to be before it sinks.
+const int kNoiseAfterMs = 7 * 24 * 60 * 60 * 1000;
+
+const Map<int, String> kTierLabel = <int, String>{
+  RankTier.pinned: 'Pinned',
+  RankTier.critical: 'Needs you today',
+  RankTier.unread: 'Unread',
+  RankTier.normal: 'Earlier',
+  RankTier.noise: 'Quiet',
+};
+
+const Map<int, String> kTierDescription = <int, String>{
+  RankTier.pinned: 'Starred by you — always at the top.',
+  RankTier.critical: 'A live code, a bill due within a day, or a parcel arriving today.',
+  RankTier.unread: 'Not read yet.',
+  RankTier.normal: 'Read, nothing outstanding.',
+  RankTier.noise: 'Read promotions and spam older than a week.',
+};
+
+/// Everything the ranking is allowed to look at.
+///
+/// Deliberately small: a ranking that reads a dozen inputs is a ranking nobody
+/// can reason about. Note what is *absent* — sender name, message length, and
+/// the classifier's confidence. None of them say anything about whether the
+/// user needs to act, and letting them in is how a sort order becomes folklore.
+class RankSignals {
+  const RankSignals({
+    required this.id,
+    required this.receivedAt,
+    required this.read,
+    required this.starred,
+    required this.category,
+    this.codeExpiresAt,
+    this.codeUsed = false,
+    this.reminderDueAt,
+    this.reminderPending = false,
+    this.parcelOutForDelivery = false,
+  });
+
+  final int id;
+  final int receivedAt;
+  final bool read;
+  final bool starred;
+  final String category;
+
+  /// Expiry of the newest extracted code on this message, if any.
+  final int? codeExpiresAt;
+
+  /// True once every code on the message is used. A used code is not urgent.
+  final bool codeUsed;
+
+  /// Due date of the earliest *pending* reminder attached to this message.
+  final int? reminderDueAt;
+  final bool reminderPending;
+
+  /// A courier says it is arriving today.
+  final bool parcelOutForDelivery;
+
+  bool get isMarketing => category == 'promotion' || category == 'spam';
+}
+
+/// True when a message carries a code the user could still type in.
+bool hasLiveCode(RankSignals s, int nowMs) {
+  final int? expires = s.codeExpiresAt;
+  if (expires == null || s.codeUsed) return false;
+  return expires > nowMs;
+}
+
+/// True when something on this message wants attention within [horizonMs].
+bool isCritical(RankSignals s, int nowMs) {
+  if (hasLiveCode(s, nowMs)) return true;
+  final int? due = s.reminderDueAt;
+  if (s.reminderPending && due != null && due <= nowMs + kCriticalHorizonMs) {
+    return true;
+  }
+  return s.parcelOutForDelivery;
+}
+
+/// The tier this message belongs to right now.
+///
+/// Order of the checks *is* the policy, and it is read top to bottom:
+/// pinned, then what needs action, then what is unread, then what is merely
+/// old marketing.
+int rankTier(RankSignals s, int nowMs) {
+  if (s.starred) return RankTier.pinned;
+  if (isCritical(s, nowMs)) return RankTier.critical;
+  if (!s.read) return RankTier.unread;
+  if (s.isMarketing && s.receivedAt < nowMs - kNoiseAfterMs) return RankTier.noise;
+  return RankTier.normal;
+}
+
+/// A human sentence for why this message is where it is.
+String explainRank(RankSignals s, int nowMs) {
+  final int tier = rankTier(s, nowMs);
+  switch (tier) {
+    case RankTier.pinned:
+      return 'You starred this, so it stays at the top.';
+    case RankTier.critical:
+      if (hasLiveCode(s, nowMs)) return 'The one-time code on this message is still valid.';
+      if (s.parcelOutForDelivery) return 'The courier says this parcel arrives today.';
+      final int? due = s.reminderDueAt;
+      if (due == null) return kTierDescription[tier]!;
+      if (due <= nowMs) return 'The due date on this passed — mark it done or snooze it.';
+      return 'Due within a day.';
+    case RankTier.unread:
+      return 'Unread, nothing outstanding.';
+    case RankTier.noise:
+      return 'Read marketing older than a week — parked at the bottom.';
+    default:
+      return 'Read, nothing outstanding.';
+  }
+}
+
+/// Total order comparison. Ties inside a tier fall back to recency and then id.
+///
+/// Returning 0 only for identical `(tier, receivedAt, id)` is what makes the
+/// list stable across reloads; a comparator that returns 0 for genuinely
+/// different rows is how a list appears to shuffle itself.
+int compareRank(RankSignals a, RankSignals b, int nowMs) {
+  final int ta = rankTier(a, nowMs);
+  final int tb = rankTier(b, nowMs);
+  if (ta != tb) return ta.compareTo(tb);
+  if (a.receivedAt != b.receivedAt) return b.receivedAt.compareTo(a.receivedAt);
+  return b.id.compareTo(a.id);
+}
+
+/// The same rule as [rankTier], expressed for SQLite, so the ranking can be a
+/// stored column instead of a per-query sort.
+///
+/// The expression yields the tier for a row of `messages` and binds three
+/// parameters, all of them the same clock: sqflite binds `?` positionally, so a
+/// value used in three places is supplied three times. The horizon and the noise
+/// age are interpolated as integers because they are compile-time constants, not
+/// user input.
+///
+/// `test/sort_test.dart` evaluates this SQL and [rankTier] over the same rows and
+/// fails if the two disagree. That test is the only thing keeping the two
+/// encodings honest, so it runs against every seeded message rather than a
+/// hand-picked handful.
+String get rankSql {
+  return '''
+  CASE
+    WHEN messages.starred = 1 THEN ${RankTier.pinned}
+    WHEN EXISTS (
+      SELECT 1 FROM codes c
+       WHERE c.message_id = messages.id AND c.used = 0 AND c.expires_at > ?
+    ) THEN ${RankTier.critical}
+    WHEN EXISTS (
+      SELECT 1 FROM reminders r
+       WHERE r.message_id = messages.id AND r.status = 'pending'
+         AND r.due_at IS NOT NULL AND r.due_at <= ? + $kCriticalHorizonMs
+    ) THEN ${RankTier.critical}
+    WHEN EXISTS (
+      SELECT 1 FROM deliveries d
+       WHERE d.message_id = messages.id AND d.status = 'out_for_delivery'
+    ) THEN ${RankTier.critical}
+    WHEN messages.read = 0 THEN ${RankTier.unread}
+    WHEN messages.category IN ('promotion', 'spam')
+     AND messages.received_at < ? - $kNoiseAfterMs THEN ${RankTier.noise}
+    ELSE ${RankTier.normal}
+  END''';
+}

@@ -1,0 +1,130 @@
+/// Formatting helpers shared by every screen.
+///
+/// Kept apart from the widgets so the render harness and the unit tests can use
+/// them without pulling in a BuildContext.
+library;
+
+import 'package:intl/intl.dart';
+
+final NumberFormat _inr = NumberFormat.currency(
+  locale: 'en_IN',
+  symbol: '₹',
+  decimalDigits: 0,
+);
+
+final NumberFormat _inrPaise = NumberFormat.currency(
+  locale: 'en_IN',
+  symbol: '₹',
+  decimalDigits: 2,
+);
+
+final NumberFormat _compact = NumberFormat.compact(locale: 'en_IN');
+
+/// Compact rupee amount: whole rupees unless the value carries paise.
+String money(num value, {bool forcePaise = false}) {
+  if (value == value.roundToDouble() && !forcePaise) {
+    return _inr.format(value).replaceAll('.00', '');
+  }
+  return _inrPaise.format(value);
+}
+
+/// "₹1.2L" — for tiles where the exact rupee is noise.
+String moneyCompact(num value) => '₹${_compact.format(value)}';
+
+String signedMoney(num value) {
+  final String prefix = value >= 0 ? '+' : '−';
+  return '$prefix${money(value.abs())}';
+}
+
+/// "3 hours ago", "in 2 days", "Yesterday".
+String relativeTime(int epochMs, {int? nowMs}) {
+  final DateTime then = DateTime.fromMillisecondsSinceEpoch(epochMs);
+  final DateTime now =
+      DateTime.fromMillisecondsSinceEpoch(nowMs ?? DateTime.now().millisecondsSinceEpoch);
+  final Duration diff = now.difference(then);
+  final bool past = !diff.isNegative;
+  final Duration magnitude = diff.abs();
+
+  if (magnitude.inMinutes < 1) return 'just now';
+  if (magnitude.inMinutes < 60) {
+    final int m = magnitude.inMinutes;
+    return past ? '${m}m ago' : 'in ${m}m';
+  }
+  if (magnitude.inHours < 24) {
+    final int h = magnitude.inHours;
+    return past ? '${h}h ago' : 'in ${h}h';
+  }
+  if (magnitude.inDays == 1) return past ? 'Yesterday' : 'Tomorrow';
+  if (magnitude.inDays < 7) {
+    final int d = magnitude.inDays;
+    return past ? '${d}d ago' : 'in ${d}d';
+  }
+  return DateFormat('d MMM').format(then);
+}
+
+/// What a message list should show on the right: the clock for today, the day
+/// otherwise. A row that says "Today" with no time is a row that hides the one
+/// thing the user is scanning for.
+String stampLabel(int epochMs, {int? nowMs}) {
+  final DateTime at = DateTime.fromMillisecondsSinceEpoch(epochMs);
+  final DateTime now =
+      DateTime.fromMillisecondsSinceEpoch(nowMs ?? DateTime.now().millisecondsSinceEpoch);
+  final bool sameDay = at.year == now.year && at.month == now.month && at.day == now.day;
+  if (sameDay) return DateFormat.jm().format(at);
+  if (now.difference(at).inDays < 7) return DateFormat.E().format(at);
+  return DateFormat('d MMM').format(at);
+}
+
+/// Absolute date for detail rows and expiry stamps.
+String absoluteTime(int epochMs) =>
+    DateFormat('d MMM yyyy, h:mm a').format(DateTime.fromMillisecondsSinceEpoch(epochMs));
+
+/// Clock only, for countdowns.
+String clockTime(int epochMs) =>
+    DateFormat.jm().format(DateTime.fromMillisecondsSinceEpoch(epochMs));
+
+/// Section heading for a day bucket.
+String dayLabel(int epochMs, {int? nowMs}) {
+  final DateTime d = DateTime.fromMillisecondsSinceEpoch(epochMs);
+  final DateTime now =
+      DateTime.fromMillisecondsSinceEpoch(nowMs ?? DateTime.now().millisecondsSinceEpoch);
+  final DateTime today = DateTime(now.year, now.month, now.day);
+  final DateTime that = DateTime(d.year, d.month, d.day);
+  final int delta = today.difference(that).inDays;
+  if (delta == 0) return 'Today';
+  if (delta == 1) return 'Yesterday';
+  if (delta < 7) return DateFormat.EEEE().format(d);
+  return DateFormat('d MMMM').format(d);
+}
+
+/// "in 3 days", "today", "2 days overdue" — the phrase a due date needs.
+String dueLabel(int dueMs, {int? nowMs}) {
+  final int now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+  final int deltaMs = dueMs - now;
+  final int days = (deltaMs / 86400000).round();
+  if (deltaMs < 0) {
+    final int over = (-deltaMs / 86400000).ceil();
+    if (over <= 1) return 'Overdue';
+    return '$over days overdue';
+  }
+  if (days == 0) return 'Due today · ${clockTime(dueMs)}';
+  if (days == 1) return 'Due tomorrow';
+  if (days < 30) return 'In $days days';
+  return DateFormat('d MMM').format(DateTime.fromMillisecondsSinceEpoch(dueMs));
+}
+
+/// Countdown for a one-time code: "8:42".
+String countdown(int remainingMs) {
+  if (remainingMs <= 0) return '0:00';
+  final int total = (remainingMs / 1000).floor();
+  final int minutes = total ~/ 60;
+  final int seconds = total % 60;
+  return '$minutes:${seconds.toString().padLeft(2, '0')}';
+}
+
+/// Title-cases a DLT header: "VM-HDFCBANK" → "Hdfcbank".
+String titleCase(String value) {
+  if (value.isEmpty) return value;
+  final String lower = value.toLowerCase();
+  return lower[0].toUpperCase() + lower.substring(1);
+}

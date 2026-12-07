@@ -1,0 +1,591 @@
+/// Settings, including the sorting-rule console.
+library;
+
+// ignore_for_file: deprecated_member_use
+// `package:flutter/material.dart` is deprecated in favour of a successor
+// package that is newer than this app's dependency floor. Migrating is a
+// separate change from this one; suppressing it locally keeps `analyze`
+// honest about everything else.
+import 'package:flutter/material.dart';
+
+import '../app_state.dart';
+import '../core/rules.dart' as core;
+import 'design.dart';
+import 'shell.dart';
+
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({super.key, required this.state});
+
+  final AppState state;
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  List<Map<String, Object?>> _rules = <Map<String, Object?>>[];
+
+  final TextEditingController _pattern = TextEditingController();
+  final TextEditingController _weight = TextEditingController(text: '9');
+  final TextEditingController _testSender = TextEditingController(text: 'VM-HDFCBANK');
+  final TextEditingController _testBody = TextEditingController(
+    text: 'Rs 1,250.00 debited from A/c XX4321. Avl Bal INR 12,345.67.',
+  );
+  String _kind = 'sender';
+  String _category = 'transaction';
+  core.Classification? _testResult;
+  bool _showRules = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRules();
+  }
+
+  @override
+  void dispose() {
+    _pattern.dispose();
+    _weight.dispose();
+    _testSender.dispose();
+    _testBody.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadRules() async {
+    final List<Map<String, Object?>> rows = await widget.state.store.userRuleRows();
+    if (!mounted) return;
+    setState(() => _rules = rows);
+  }
+
+  Future<void> _addRule() async {
+    final String pattern = _pattern.text.trim();
+    if (pattern.isEmpty) return;
+    try {
+      RegExp(pattern);
+    } on FormatException {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('That is not a valid regular expression')),
+      );
+      return;
+    }
+    await widget.state.store.addUserRule(core.UserRule(
+      kind: _kind,
+      pattern: pattern,
+      category: _category,
+      weight: double.tryParse(_weight.text.trim()),
+    ));
+    _pattern.clear();
+    await _loadRules();
+    final int resorted = await widget.state.reclassifyAll();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Rule saved · $resorted messages re-sorted')),
+    );
+  }
+
+  void _runTest() {
+    setState(() {
+      _testResult = widget.state.engine.classify(
+        _testSender.text,
+        _testBody.text,
+        userRules: <core.UserRule>[
+          for (final Map<String, Object?> row in _rules)
+            if (core.UserRule.fromMap(row) != null) core.UserRule.fromMap(row)!,
+        ],
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Skin skin = SkinScope.of(context);
+    final AppState state = widget.state;
+
+    return PageFrame(
+      child: Column(
+        children: <Widget>[
+          const ScreenHeader(title: 'Settings', caption: 'Everything stays on this phone'),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+              children: <Widget>[
+                const SectionHeader(title: 'Appearance'),
+                Glass(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text('Theme', style: Typo.body(skin.textDim, size: 12.5)),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: <Widget>[
+                          for (final AppThemeMode mode in AppThemeMode.values)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 7),
+                              child: FilterPill(
+                                label: switch (mode) {
+                                  AppThemeMode.system => 'System',
+                                  AppThemeMode.light => 'Light',
+                                  AppThemeMode.dark => 'Dark',
+                                },
+                                selected: state.themeMode == mode,
+                                onTap: () => state.setThemeMode(mode),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const SectionHeader(
+                  title: 'Ordering',
+                  caption: 'How the inbox decides what goes first.',
+                ),
+                Glass(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    children: <Widget>[
+                      _ChoiceRow(
+                        title: 'Smart order',
+                        subtitle: 'Pinned first, then what needs you today, then unread, then the rest.',
+                        selected: state.sortMode == SortMode.smart,
+                        onTap: () => state.setSortMode(SortMode.smart),
+                        skin: skin,
+                      ),
+                      const SizedBox(height: 8),
+                      _ChoiceRow(
+                        title: 'Newest first',
+                        subtitle: 'Plain reverse chronology, like the stock SMS app.',
+                        selected: state.sortMode == SortMode.newest,
+                        onTap: () => state.setSortMode(SortMode.newest),
+                        skin: skin,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const SectionHeader(title: 'Reminders'),
+                Glass(
+                  padding: const EdgeInsets.all(4),
+                  child: SwitchListTile(
+                    value: state.notificationsEnabled,
+                    onChanged: (bool value) => state.setNotificationsEnabled(value),
+                    activeThumbColor: skin.dark ? const Color(0xFF04131A) : Colors.white,
+                    activeTrackColor: skin.accent,
+                    title: Text('Notify me when a bill is due',
+                        style: Typo.body(skin.text, size: 13.5, weight: FontWeight.w500)),
+                    subtitle: Text(
+                      'A notification a day before each due date. Rescheduled after a reboot.',
+                      style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const SectionHeader(title: 'Your data'),
+                Glass(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: StatTile(
+                              value: '${state.localCount}',
+                              label: 'sorted here',
+                              icon: Icons.sd_storage_rounded,
+                            ),
+                          ),
+                          Expanded(
+                            child: StatTile(
+                              value: '${state.deviceCount}',
+                              label: 'in device inbox',
+                              color: skin.textDim,
+                              icon: Icons.smartphone_rounded,
+                            ),
+                          ),
+                          Expanded(
+                            child: StatTile(
+                              value: '${state.unreadCount}',
+                              label: 'unread',
+                              color: skin.accent2,
+                              icon: Icons.mark_email_unread_rounded,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          onPressed: () async {
+                            final int removed = await state.removeDemoData();
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(removed == 0
+                                    ? 'No demo messages to remove'
+                                    : 'Removed $removed demo messages'),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.cleaning_services_outlined, size: 15),
+                          label: Text('Remove demo data',
+                              style: Typo.body(skin.textFaint, size: 11.5)),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: state.busy
+                                  ? null
+                                  : () async {
+                                      await state.syncInbox(full: true);
+                                      if (!context.mounted) return;
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                              'Imported ${state.lastImported} new message(s)'),
+                                        ),
+                                      );
+                                    },
+                              icon: const Icon(Icons.download_rounded, size: 16),
+                              label: const Text('Import'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () async {
+                                await state.loadDemoMessages();
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Demo inbox loaded')),
+                                );
+                              },
+                              icon: const Icon(Icons.science_outlined, size: 16),
+                              label: const Text('Demo data'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+                SectionHeader(
+                  title: 'Sorting rules',
+                  caption: '${widget.state.engine.senderRuleCount} sender, '
+                      '${widget.state.engine.bodyRuleCount} body, '
+                      '${widget.state.engine.negationCount} negation patterns ship with the app.',
+                  trailing: TextButton(
+                    onPressed: () => setState(() => _showRules = !_showRules),
+                    child: Text(_showRules ? 'Hide' : 'Open'),
+                  ),
+                ),
+                if (_showRules) ...<Widget>[
+                  Glass(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          'Your rules run before the shipped table and win outright. Adding one re-sorts everything you have not corrected by hand.',
+                          style: Typo.body(skin.textDim, size: 12.5, height: 1.45),
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: DropdownButtonFormField<String>(
+                                initialValue: _kind,
+                                decoration: const InputDecoration(labelText: 'Match on'),
+                                dropdownColor: skin.surfaceAlt,
+                                items: const <DropdownMenuItem<String>>[
+                                  DropdownMenuItem(value: 'sender', child: Text('Sender')),
+                                  DropdownMenuItem(value: 'body', child: Text('Message body')),
+                                ],
+                                onChanged: (String? v) => setState(() => _kind = v ?? 'sender'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: DropdownButtonFormField<String>(
+                                initialValue: _category,
+                                decoration: const InputDecoration(labelText: 'Move to'),
+                                dropdownColor: skin.surfaceAlt,
+                                items: <DropdownMenuItem<String>>[
+                                  for (final String c in kCategoryOrder)
+                                    DropdownMenuItem(value: c, child: Text(categoryLabel(c))),
+                                ],
+                                onChanged: (String? v) =>
+                                    setState(() => _category = v ?? 'transaction'),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: _pattern,
+                          style: Typo.code(skin.text, size: 13, weight: FontWeight.w400),
+                          decoration: const InputDecoration(
+                            labelText: 'Pattern (regular expression)',
+                            hintText: r'^VM-HDFCBAN',
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: <Widget>[
+                            SizedBox(
+                              width: 92,
+                              child: TextField(
+                                controller: _weight,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(labelText: 'Weight'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: FilledButton(
+                                onPressed: _addRule,
+                                child: const Text('Add rule'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_rules.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 10),
+                    Glass(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Column(
+                        children: <Widget>[
+                          for (int i = 0; i < _rules.length; i++)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                              child: Row(
+                                children: <Widget>[
+                                  Icon(
+                                    _rules[i]['kind'] == 'sender'
+                                        ? Icons.alternate_email_rounded
+                                        : Icons.text_fields_rounded,
+                                    size: 15,
+                                    color: skin.textFaint,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      '${_rules[i]['pattern']}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Typo.code(skin.text, size: 11.5, weight: FontWeight.w400),
+                                    ),
+                                  ),
+                                  Text(
+                                    categoryLabel('${_rules[i]['category']}'),
+                                    style: Typo.body(
+                                      skin.categoryColor('${_rules[i]['category']}'),
+                                      size: 10.5,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    icon: Icon(Icons.close_rounded, size: 15, color: skin.textFaint),
+                                    onPressed: () async {
+                                      await widget.state.store
+                                          .deleteUserRule((_rules[i]['id']! as num).toInt());
+                                      await _loadRules();
+                                      await widget.state.reclassifyAll();
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Glass(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text('Try it', style: Typo.body(skin.text, size: 13, weight: FontWeight.w600)),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: _testSender,
+                          style: Typo.code(skin.text, size: 12.5, weight: FontWeight.w400),
+                          decoration: const InputDecoration(labelText: 'Sender'),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _testBody,
+                          maxLines: 3,
+                          style: Typo.body(skin.text, size: 12.5),
+                          decoration: const InputDecoration(labelText: 'Message'),
+                        ),
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton(onPressed: _runTest, child: const Text('Classify')),
+                        ),
+                        if (_testResult != null) ...<Widget>[
+                          const SizedBox(height: 12),
+                          Row(
+                            children: <Widget>[
+                              CategoryChip(_testResult!.category),
+                              const SizedBox(width: 8),
+                              Text(
+                                '${(_testResult!.confidence * 100).round()}% confident',
+                                style: Typo.body(skin.textDim, size: 11.5),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            _testResult!.reason,
+                            style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 18),
+                const SectionHeader(title: 'Danger zone'),
+                Glass(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text('Erase local data',
+                                style: Typo.body(skin.text, size: 13.5, weight: FontWeight.w600)),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Removes every sorted message and parsed entity. Your SMS app keeps its copies.',
+                              style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: skin.danger,
+                          side: BorderSide(color: skin.danger.withValues(alpha: 0.5)),
+                        ),
+                        onPressed: () async {
+                          final bool? ok = await showDialog<bool>(
+                            context: context,
+                            builder: (BuildContext ctx) => AlertDialog(
+                              title: const Text('Erase everything?'),
+                              content: const Text(
+                                'This deletes the local copy and the rules you taught. Your messages stay in the phone\'s own SMS app.',
+                              ),
+                              actions: <Widget>[
+                                TextButton(
+                                  onPressed: () => Navigator.pop(ctx, false),
+                                  child: const Text('Cancel'),
+                                ),
+                                FilledButton(
+                                  onPressed: () => Navigator.pop(ctx, true),
+                                  child: const Text('Erase'),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (ok != true) return;
+                          await widget.state.store.clearAll(includeRules: true);
+                          await _loadRules();
+                          await widget.state.refreshCounts();
+                        },
+                        child: const Text('Erase'),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Glass(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    children: <Widget>[
+                      Icon(Icons.grid_view_rounded, size: 18, color: skin.accent),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'SMSGrid 1.1.0 · MIT · a rebuild of Microsoft SMS Organizer, which retires 17 January 2027.',
+                          style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ChoiceRow extends StatelessWidget {
+  const _ChoiceRow({
+    required this.title,
+    required this.subtitle,
+    required this.selected,
+    required this.onTap,
+    required this.skin,
+  });
+
+  final String title;
+  final String subtitle;
+  final bool selected;
+  final VoidCallback onTap;
+  final Skin skin;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          color: selected ? skin.accent.withValues(alpha: 0.08) : Colors.transparent,
+          border: Border.all(color: selected ? skin.accent.withValues(alpha: 0.4) : skin.line),
+        ),
+        child: Row(
+          children: <Widget>[
+            Icon(
+              selected ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded,
+              size: 17,
+              color: selected ? skin.accent : skin.textFaint,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(title, style: Typo.body(skin.text, size: 13, weight: FontWeight.w600)),
+                  const SizedBox(height: 2),
+                  Text(subtitle, style: Typo.body(skin.textFaint, size: 11.5, height: 1.35)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

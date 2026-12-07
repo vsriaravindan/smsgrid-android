@@ -7,22 +7,25 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 /**
- * Hosts the Flutter UI and exposes exactly one native capability: reading the
- * device SMS inbox.
+ * Hosts the Flutter UI and exposes exactly two native capabilities:
+ *
+ *  * reading the device SMS inbox (and draining what [SmsReceiver] buffered), and
+ *  * arming reminder alarms through [ReminderScheduler].
  *
  * Classification, extraction and storage all live in Dart, so this class stays
- * deliberately thin — a query, a cursor walk, and a list of maps. That keeps the
- * platform-specific surface small enough to audit, which matters for an app
- * whose entire permission request is "read my text messages".
+ * deliberately thin — a query, a cursor walk, a list of maps. That keeps the
+ * platform surface small enough to audit, which matters for an app whose entire
+ * permission request is "read my text messages".
  */
 class MainActivity : FlutterActivity() {
 
-    private val channelName = "app.smsgrid/sms"
+    private val smsChannel = "app.smsgrid/sms"
+    private val notificationChannel = "app.smsgrid/notifications"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, smsChannel)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "readInbox" -> {
@@ -36,6 +39,13 @@ class MainActivity : FlutterActivity() {
                             result.error("read_failed", error.message, null)
                         }
                     }
+
+                    // Messages that arrived while this process was alive were
+                    // buffered by SmsReceiver; this is the only exit for that
+                    // buffer. Without it the receiver collected messages nobody
+                    // ever read.
+                    "drainPending" -> result.success(SmsBridge.drain())
+
                     "countInbox" -> {
                         try {
                             result.success(countInbox())
@@ -45,9 +55,44 @@ class MainActivity : FlutterActivity() {
                             result.error("count_failed", error.message, null)
                         }
                     }
+
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, notificationChannel)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "sync" -> {
+                        val raw = call.argument<List<Map<String, Any?>>>("alarms").orEmpty()
+                        val alarms = raw.mapNotNull { item ->
+                            val id = (item["id"] as? Number)?.toInt() ?: return@mapNotNull null
+                            val at = (item["at"] as? Number)?.toLong() ?: return@mapNotNull null
+                            ReminderAlarm(
+                                id = id,
+                                at = at,
+                                title = item["title"] as? String ?: "Reminder",
+                                body = item["body"] as? String ?: "",
+                            )
+                        }
+                        try {
+                            ReminderScheduler.sync(this, alarms)
+                            result.success(null)
+                        } catch (error: Exception) {
+                            result.error("sync_failed", error.message, null)
+                        }
+                    }
+
+                    "cancelAll" -> {
+                        ReminderScheduler.cancelAll(this)
+                        result.success(null)
+                    }
+
+                    else -> result.notImplemented()
+                }
+            }
+
+        ReminderScheduler.ensureChannel(this)
     }
 
     private fun countInbox(): Int {
@@ -65,34 +110,42 @@ class MainActivity : FlutterActivity() {
         val projection = arrayOf("_id", "address", "body", "date", "read")
         val selection = if (since != null) "date > ?" else null
         val selectionArgs = if (since != null) arrayOf(since.toString()) else null
-        val order = "date DESC LIMIT $limit"
+        // The limit belongs in the URI query parameters, not glued onto the sort
+        // order string — sortOrder is passed through to SQLite verbatim, and
+        // building SQL by concatenation is how a limit becomes an injection point.
+        val order = "date DESC"
 
         val out = ArrayList<Map<String, Any?>>()
-        val cursor: Cursor? = contentResolver.query(
-            Uri.parse("content://sms/inbox"),
-            projection, selection, selectionArgs, order
-        )
-        cursor?.use {
-            val idIndex = it.getColumnIndexOrThrow("_id")
-            val addressIndex = it.getColumnIndexOrThrow("address")
-            val bodyIndex = it.getColumnIndexOrThrow("body")
-            val dateIndex = it.getColumnIndexOrThrow("date")
-            val readIndex = it.getColumnIndexOrThrow("read")
+        var cursor: Cursor? = null
+        try {
+            cursor = contentResolver.query(
+                Uri.parse("content://sms/inbox"),
+                projection, selection, selectionArgs, order
+            )
+            if (cursor == null) return out
 
-            while (it.moveToNext()) {
-                val address = it.getString(addressIndex) ?: ""
-                val body = it.getString(bodyIndex) ?: ""
+            val idIndex = cursor.getColumnIndexOrThrow("_id")
+            val addressIndex = cursor.getColumnIndexOrThrow("address")
+            val bodyIndex = cursor.getColumnIndexOrThrow("body")
+            val dateIndex = cursor.getColumnIndexOrThrow("date")
+            val readIndex = cursor.getColumnIndexOrThrow("read")
+
+            while (cursor.moveToNext() && out.size < limit) {
+                val address = cursor.getString(addressIndex) ?: ""
+                val body = cursor.getString(bodyIndex) ?: ""
                 if (body.isEmpty()) continue
                 out.add(
                     mapOf(
-                        "id" to it.getLong(idIndex).toString(),
+                        "id" to cursor.getLong(idIndex).toString(),
                         "address" to address,
                         "body" to body,
-                        "date" to it.getLong(dateIndex),
-                        "read" to (it.getInt(readIndex) == 1)
+                        "date" to cursor.getLong(dateIndex),
+                        "read" to (cursor.getInt(readIndex) == 1),
                     )
                 )
             }
+        } finally {
+            cursor?.close()
         }
         return out
     }

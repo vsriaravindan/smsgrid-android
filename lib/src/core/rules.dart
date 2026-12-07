@@ -176,6 +176,9 @@ class Classification {
 
 /// The compiled rule table. Build once with [RulesEngine.fromJson] and reuse.
 class RulesEngine {
+  // The initialising-formal lint wants `this._senders`, which a private field
+  // cannot be as a named parameter on a public constructor.
+  // ignore_for_file: prefer_initializing_formals
   RulesEngine._({
     required List<Rule> senders,
     required List<Rule> body,
@@ -183,9 +186,6 @@ class RulesEngine {
     required this.version,
   }) : _senders = senders, _body = body, _negations = negations;
 
-  // Kept as private fields with named constructor params (readability at the
-  // single call site beats the initializing-formal lint here).
-  // ignore: prefer_initializing_formals
   final List<Rule> _senders;
   final List<Rule> _body;
   final List<Rule> _negations;
@@ -238,6 +238,28 @@ class RulesEngine {
   List<Rule> get bodyRules => List<Rule>.unmodifiable(_body);
   List<Rule> get negations => List<Rule>.unmodifiable(_negations);
 
+  /// Compiled user-rule patterns, keyed by source.
+  ///
+  /// A sweep classifies every message in the inbox, and the user-rule list is
+  /// re-read once per sweep, so compiling each pattern inside [classify] cost
+  /// `messages × user rules` regex compilations per sync. Compiling is the
+  /// expensive part; matching is not. A pattern's compiled form never changes,
+  /// so the cache never needs invalidating — deleting a rule just leaves an
+  /// unused entry behind.
+  final Map<String, RegExp?> _userPatternCache = <String, RegExp?>{};
+
+  RegExp? _userPattern(String source) {
+    if (_userPatternCache.containsKey(source)) return _userPatternCache[source];
+    RegExp? compiled;
+    try {
+      compiled = RegExp(source, caseSensitive: false);
+    } on FormatException {
+      compiled = null;
+    }
+    _userPatternCache[source] = compiled;
+    return compiled;
+  }
+
   /// Classify one message. Never throws; empty input → personal @ 0.35.
   Classification classify(
     String senderText,
@@ -253,22 +275,24 @@ class RulesEngine {
     final List<Evidence> evidence = <Evidence>[];
     final List<String> reasons = <String>[];
     final List<Rule> userMatches = <Rule>[];
+    String? userWinner;
 
     // ---- layer 0: user rules (highest authority) ------------------------
     for (final UserRule raw in userRules) {
-      final RegExp regExp;
-      try {
-        regExp = RegExp(raw.pattern, caseSensitive: false);
-      } on FormatException {
-        continue;
-      }
+      final RegExp? regExp = _userPattern(raw.pattern);
+      if (regExp == null) continue;
       final String target = raw.kind == 'sender' ? sender : body;
       final RegExpMatch? match = regExp.firstMatch(target);
       if (match == null) continue;
 
-      final double weight = (raw.weight ?? 0) != 0 ? raw.weight! : _kUserRuleWeight;
-      scores[raw.category] =
-          (scores[raw.category] ?? 0.0) + weight + (raw.kind == 'sender' ? _kSenderBonus : 0.0);
+      // A non-positive weight is nonsense (it would subtract from the category
+      // it is supposed to select), so it falls back to the default rather than
+      // producing a 94%-confident verdict for whichever category happens to sort
+      // first in the tie order.
+      final double declared = raw.weight ?? 0;
+      final double weight = declared > 0 ? declared : _kUserRuleWeight;
+      final double bonus = raw.kind == 'sender' ? _kSenderBonus : 0.0;
+      scores[raw.category] = (scores[raw.category] ?? 0.0) + weight + bonus;
       final Rule rule = Rule(
         pattern: regExp,
         category: raw.category,
@@ -280,30 +304,52 @@ class RulesEngine {
         category: raw.category,
         kind: 'user_${raw.kind}',
         pattern: raw.pattern,
-        weight: _round(weight, 2),
+        weight: _round(weight + bonus, 2),
         match: match.group(0)!.substring(0, _cap(match.group(0)!.length, 80)),
       ));
       reasons.add('User rule /${raw.pattern}/ → ${raw.category}');
+      // The caller supplies rules most-recent-first, so the first match is the
+      // user's latest opinion. Ranking the matched categories by kTieOrder
+      // instead meant a correction *back* to Personal could never win a tie.
+      userWinner ??= raw.category;
     }
 
     // ---- layer 1: sender identity ---------------------------------------
+    //
+    // Every matching sender rule is considered and the heaviest wins, rather than
+    // taking the first in file order. The table is ordered specific-to-generic
+    // and its last entries are structural catch-alls (`^[A-Z]{2}-[A-Z0-9]{4,8}$`
+    // → promotion, weight 2.0); with first-match-wins, whether a bank's OTP was
+    // read as a transaction or as marketing depended on where a line sat in a
+    // JSON file, and any header variant outside the hand-written list silently
+    // fell through to the catch-all. Weight is the table's own statement of
+    // specificity, so it is what should decide.
     String? senderCategory;
+    Rule? senderRule;
+    RegExpMatch? senderMatch;
     for (final Rule rule in _senders) {
       final RegExpMatch? match = rule.pattern.firstMatch(sender);
       if (match == null) continue;
-      scores[rule.category] = (scores[rule.category] ?? 0.0) + rule.weight + _kSenderBonus;
+      if (senderRule == null || rule.weight > senderRule.weight) {
+        senderRule = rule;
+        senderMatch = match;
+        senderCategory = rule.category;
+      }
+    }
+    final String? senderName = senderCategory;
+    if (senderRule != null && senderMatch != null && senderName != null) {
+      scores[senderName] = (scores[senderName] ?? 0.0) + senderRule.weight + _kSenderBonus;
+      final String matched = senderMatch.group(0)!;
       evidence.add(Evidence(
-        category: rule.category,
+        category: senderName,
         kind: 'sender',
-        pattern: rule.patternSource,
-        weight: _round(rule.weight, 2),
-        match: match.group(0)!.substring(0, _cap(match.group(0)!.length, 80)),
+        pattern: senderRule.patternSource,
+        weight: _round(senderRule.weight + _kSenderBonus, 2),
+        match: matched.substring(0, _cap(matched.length, 80)),
       ));
       reasons.add(
-        'Sender $sender matches a ${rule.category} header (${rule.name ?? rule.category})',
+        'Sender $sender matches a $senderName header (${senderRule.name ?? senderName})',
       );
-      senderCategory ??= rule.category;
-      break; // first (most specific) sender rule wins
     }
 
     // ---- layer 2: body evidence -----------------------------------------
@@ -342,10 +388,8 @@ class RulesEngine {
     final double confidence;
     final String reason;
 
-    if (userMatches.isNotEmpty) {
-      winner = _winner(<String, double>{
-        for (final Rule rule in userMatches) rule.category: rule.weight,
-      });
+    if (userMatches.isNotEmpty && userWinner != null) {
+      winner = userWinner;
       if ((scores[winner] ?? 0.0) <= 0) scores[winner] = _kUserRuleWeight;
       confidence = _kUserRuleConfidence;
       reason = reasons.take(3).join('; ');
@@ -390,6 +434,7 @@ class RulesEngine {
         bestScore = score;
       }
     }
-    return best ?? 'personal';
+    if (best == null || bestScore <= 0) return 'personal';
+    return best;
   }
 }

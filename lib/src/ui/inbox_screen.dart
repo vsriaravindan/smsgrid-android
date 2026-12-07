@@ -1,68 +1,118 @@
-/// Inbox: category-filtered message list with search, plus the conversation view.
+/// Inbox: the ranked message list, and the message detail view.
+///
+/// The list has two orders and the user picks one. `smart` groups by the tiers
+/// from `core/sort.dart` — pinned, needs you today, unread, earlier, quiet — so
+/// the top of the screen is a to-do list. `newest` is strict reverse chronology
+/// for when the user wants the log. Both are total orders, so nothing shuffles
+/// between reloads.
 library;
 
+import 'dart:async';
+
+// ignore_for_file: deprecated_member_use
+// `package:flutter/material.dart` is deprecated in favour of a successor
+// package that is newer than this app's dependency floor. Migrating is a
+// separate change from this one; suppressing it locally keeps `analyze`
+// honest about everything else.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app_state.dart';
 import '../core/rules.dart';
-import '../ui/theme.dart';
-import '../ui/widgets.dart';
+import '../core/sort.dart' as sort;
+import '../data/store.dart';
+import 'design.dart';
+import 'format.dart';
+import 'shell.dart';
 
 class InboxScreen extends StatefulWidget {
-  const InboxScreen({
-    super.key,
-    required this.state,
-    required this.category,
-    required this.onRefresh,
-  });
+  const InboxScreen({super.key, required this.state});
 
   final AppState state;
-  final String category;
-  final Future<void> Function() onRefresh;
 
   @override
   State<InboxScreen> createState() => _InboxScreenState();
 }
 
 class _InboxScreenState extends State<InboxScreen> {
-  List<Map<String, Object?>> _messages = <Map<String, Object?>>[];
-  Map<String, int> _counts = <String, int>{};
-  bool _loading = true;
   final TextEditingController _search = TextEditingController();
+  final ScrollController _scroll = ScrollController();
+
+  List<Map<String, Object?>> _rows = <Map<String, Object?>>[];
+  Map<String, int> _counts = <String, int>{};
+  int _total = 0;
+  int _offset = 0;
+  int _critical = 0;
+  bool _loading = true;
+  bool _loadingMore = false;
+  String _category = 'all';
   String _query = '';
+  Timer? _debounce;
+  bool _searchOpen = false;
+
+  bool get _smart => widget.state.sortMode == SortMode.smart;
 
   @override
   void initState() {
     super.initState();
+    _scroll.addListener(_onScroll);
+    widget.state.addListener(_onStateChanged);
     _load();
   }
 
   @override
-  void didUpdateWidget(InboxScreen oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.category != widget.category) _load();
-  }
-
-  @override
   void dispose() {
+    _debounce?.cancel();
+    _scroll.removeListener(_onScroll);
+    _scroll.dispose();
+    widget.state.removeListener(_onStateChanged);
     _search.dispose();
     super.dispose();
   }
 
+  void _onStateChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final double remaining = _scroll.position.maxScrollExtent - _scroll.position.pixels;
+    if (remaining < 480 && !_loadingMore && _rows.length < _total) {
+      _loadMore();
+    }
+  }
+
+  int get _pageSize => kDefaultPageSize;
+
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
+      final String? category = _category == 'starred' ? null : _category;
+      final bool? starred = _category == 'starred' ? true : null;
+      final String? query = _query.trim().isEmpty ? null : _query.trim();
       final List<Map<String, Object?>> rows = await widget.state.store.messages(
-        category: widget.category == 'starred' ? null : widget.category,
-        starred: widget.category == 'starred' ? true : null,
-        search: _query.isEmpty ? null : _query,
+        category: category,
+        starred: starred,
+        search: query,
+        mode: _smart ? 'smart' : 'newest',
+        limit: _pageSize,
+        offset: 0,
+      );
+      final int total = await widget.state.store.messageTotal(
+        category: category,
+        starred: starred,
+        search: query,
       );
       final Map<String, int> counts = await widget.state.store.countsByCategory();
+      final int critical = await widget.state.store.criticalCount();
       if (!mounted) return;
       setState(() {
-        _messages = rows;
+        _rows = rows;
+        _total = total;
+        _offset = rows.length;
         _counts = counts;
+        _critical = critical;
         _loading = false;
       });
     } catch (_) {
@@ -71,177 +121,451 @@ class _InboxScreenState extends State<InboxScreen> {
     }
   }
 
-  Future<void> _open(Map<String, Object?> message) async {
-    await widget.state.store.markRead(message['id']! as int);
+  Future<void> _loadMore() async {
+    setState(() => _loadingMore = true);
+    try {
+      final String? category = _category == 'starred' ? null : _category;
+      final bool? starred = _category == 'starred' ? true : null;
+      final String? query = _query.trim().isEmpty ? null : _query.trim();
+      final List<Map<String, Object?>> next = await widget.state.store.messages(
+        category: category,
+        starred: starred,
+        search: query,
+        mode: _smart ? 'smart' : 'newest',
+        limit: _pageSize,
+        offset: _offset,
+      );
+      if (!mounted) return;
+      setState(() {
+        _rows = <Map<String, Object?>>[..._rows, ...next];
+        _offset += next.length;
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadingMore = false);
+    }
+  }
+
+  void _onQueryChanged(String value) {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 220), () {
+      setState(() => _query = value);
+      _load();
+    });
+  }
+
+  Future<void> _open(Map<String, Object?> row) async {
+    await widget.state.store.markRead((row['id']! as num).toInt());
     if (!mounted) return;
-    await Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => MessageDetailScreen(
-        state: widget.state,
-        message: message,
-        onChanged: _load,
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => MessageDetailScreen(
+          state: widget.state,
+          message: row,
+        ),
       ),
-    ));
+    );
     await _load();
+    await widget.state.refreshCounts();
+  }
+
+  Future<void> _toggleSort() async {
+    await widget.state.setSortMode(_smart ? SortMode.newest : SortMode.smart);
+    await _load();
+  }
+
+  Future<void> _markAllRead() async {
+    await widget.state.store.markAllRead(_category == 'starred' ? null : _category);
+    await widget.state.refreshCounts();
+    await _load();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Marked every visible message as read')),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.category == 'all'
-            ? 'SMSGrid'
-            : widget.category == 'starred'
-                ? 'Starred'
-                : widget.category[0].toUpperCase() + widget.category.substring(1)),
-        actions: <Widget>[
-          IconButton(
-            tooltip: 'Sync device inbox',
-            icon: const Icon(Icons.sync),
-            onPressed: () async {
-              await widget.onRefresh();
-              await _load();
-            },
-          ),
-        ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(104),
-          child: Column(
-            children: <Widget>[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                child: TextField(
-                  controller: _search,
-                  decoration: InputDecoration(
-                    hintText: 'Search messages, senders, amounts',
-                    prefixIcon: const Icon(Icons.search, size: 20),
-                    suffixIcon: _query.isEmpty
-                        ? null
-                        : IconButton(
-                            icon: const Icon(Icons.close, size: 18),
-                            onPressed: () {
-                              _search.clear();
-                              setState(() => _query = '');
-                              _load();
-                            },
-                          ),
-                  ),
-                  onChanged: (String value) {
-                    setState(() => _query = value);
-                    _load();
-                  },
-                ),
+    final Skin skin = SkinScope.of(context);
+    final AppState state = widget.state;
+
+    return PageFrame(
+      child: Column(
+        children: <Widget>[
+          ScreenHeader(
+            title: 'Inbox',
+            caption: _total == 0
+                ? 'Nothing sorted yet'
+                : '${state.unreadCount} unread · $_total messages',
+            actions: <Widget>[
+              RoundButton(
+                icon: _smart ? Icons.auto_awesome_rounded : Icons.schedule_rounded,
+                tooltip: _smart ? 'Smart order — tap for newest first' : 'Newest first — tap for smart order',
+                color: _smart ? skin.accent : null,
+                onPressed: _toggleSort,
               ),
-              SizedBox(
-                height: 36,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  children: <Widget>[
-                    for (final String category in <String>[...kCategories, 'starred'])
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: _FilterChip(
-                          label: category == 'starred'
-                              ? 'Starred'
-                              : category == 'all'
-                                  ? 'All'
-                                  : categoryLabel(category),
-                          count: _counts[category] ?? 0,
-                          selected: widget.category == category,
-                          color: category == 'starred' || category == 'all'
-                              ? kAccent
-                              : categoryColor(category),
-                        ),
-                      ),
-                  ],
-                ),
+              RoundButton(
+                icon: _searchOpen ? Icons.close_rounded : Icons.search_rounded,
+                tooltip: 'Search',
+                onPressed: () => setState(() => _searchOpen = !_searchOpen),
               ),
-              const SizedBox(height: 6),
+              RoundButton(
+                icon: Icons.done_all_rounded,
+                tooltip: 'Mark all read',
+                onPressed: state.unreadCount == 0 ? null : _markAllRead,
+              ),
             ],
           ),
-        ),
+          if (_searchOpen)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+              child: _SearchField(
+                controller: _search,
+                onChanged: _onQueryChanged,
+                skin: skin,
+              ),
+            ),
+          _StatusStrip(state: state, skin: skin, critical: _critical),
+          _FilterRow(
+            selected: _category,
+            counts: _counts,
+            skin: skin,
+            onSelect: (String c) {
+              setState(() => _category = c);
+              _load();
+            },
+          ),
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                : _rows.isEmpty
+                    ? EmptyState(
+                        icon: _query.isEmpty ? Icons.inbox_rounded : Icons.search_off_rounded,
+                        title: _query.isEmpty ? 'Nothing here yet' : 'No matches',
+                        message: _query.isEmpty
+                            ? 'Grant SMS access and tap sync, or load the demo inbox from Settings to see how the sorting behaves.'
+                            : 'Try a different word, a sender, or an amount like 499.',
+                        action: _query.isEmpty
+                            ? FilledButton.tonal(
+                                onPressed: () async {
+                                  await state.syncInbox(full: true);
+                                  await _load();
+                                },
+                                child: const Text('Sync device inbox'),
+                              )
+                            : null,
+                      )
+                    : _MessageList(
+                        rows: _rows,
+                        smart: _smart,
+                        scroll: _scroll,
+                        loadingMore: _loadingMore,
+                        total: _total,
+                        skin: skin,
+                        onTap: _open,
+                        onRefresh: () async {
+                          await state.syncInbox();
+                          await _load();
+                        },
+                      ),
+          ),
+        ],
       ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _messages.isEmpty
-              ? EmptyState(
-                  icon: Icons.inbox_outlined,
-                  title: _query.isEmpty ? 'No messages yet' : 'Nothing matches',
-                  message: _query.isEmpty
-                      ? 'Grant SMS permission and tap sync, or load the demo inbox from Settings to see how sorting works.'
-                      : 'Try a different word, a sender, or an amount.',
-                )
-              : RefreshIndicator(
-                  onRefresh: () async {
-                    await widget.onRefresh();
-                    await _load();
-                  },
-                  child: ListView.separated(
-                    itemCount: _messages.length,
-                    separatorBuilder: (_, __) => const Divider(indent: 68),
-                    itemBuilder: (BuildContext context, int index) {
-                      final Map<String, Object?> m = _messages[index];
-                      return _MessageRow(
-                        message: m,
-                        onTap: () => _open(m),
-                      );
-                    },
-                  ),
-                ),
     );
   }
 }
 
-class _FilterChip extends StatelessWidget {
-  const _FilterChip({
-    required this.label,
-    required this.count,
-    required this.selected,
-    required this.color,
-  });
+class _SearchField extends StatelessWidget {
+  const _SearchField({required this.controller, required this.onChanged, required this.skin});
 
-  final String label;
-  final int count;
-  final bool selected;
-  final Color color;
+  final TextEditingController controller;
+  final ValueChanged<String> onChanged;
+  final Skin skin;
 
   @override
   Widget build(BuildContext context) {
-    final bool dark = Theme.of(context).brightness == Brightness.dark;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: selected
-            ? color.withValues(alpha: 0.14)
-            : (dark ? const Color(0xFF1B2028) : Colors.white),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: selected ? color : (dark ? const Color(0xFF2A3038) : const Color(0xFFE2E5EB)),
+    return TextField(
+      controller: controller,
+      autofocus: true,
+      onChanged: onChanged,
+      style: Typo.body(skin.text, size: 14),
+      cursorColor: skin.accent,
+      decoration: InputDecoration(
+        isDense: true,
+        hintText: 'Search text, sender or amount',
+        hintStyle: Typo.body(skin.textFaint, size: 13.5),
+        prefixIcon: Icon(Icons.search_rounded, size: 18, color: skin.textFaint),
+        filled: true,
+        fillColor: skin.surface.withValues(alpha: 0.8),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: skin.line),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: skin.line),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: skin.accent.withValues(alpha: 0.6)),
         ),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-              color: selected ? color : (dark ? Colors.white70 : const Color(0xFF4A4F59)),
+    );
+  }
+}
+
+/// Three live counters. These are the reason the header is worth its height:
+/// they answer "is anything waiting on me" before the user scrolls.
+class _StatusStrip extends StatelessWidget {
+  const _StatusStrip({required this.state, required this.skin, required this.critical});
+
+  final AppState state;
+  final Skin skin;
+  final int critical;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 2, 20, 12),
+      child: Glass(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+        radius: 16,
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: StatTile(
+                value: '$critical',
+                label: 'need you today',
+                color: skin.accent,
+                icon: Icons.bolt_rounded,
+              ),
             ),
-          ),
-          if (count > 0) ...<Widget>[
-            const SizedBox(width: 5),
-            Text(
-              '$count',
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                color: (selected ? color : (dark ? Colors.white38 : Colors.black38)),
+            Container(width: 1, height: 26, color: skin.line),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.only(left: 14),
+                child: StatTile(
+                  value: '${state.unreadCount}',
+                  label: 'unread',
+                  color: skin.accent2,
+                  icon: Icons.mark_email_unread_rounded,
+                ),
+              ),
+            ),
+            Container(width: 1, height: 26, color: skin.line),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.only(left: 14),
+                child: StatTile(
+                  value: '${state.localCount}',
+                  label: 'on device',
+                  color: skin.textDim,
+                  icon: Icons.sd_storage_rounded,
+                ),
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FilterRow extends StatelessWidget {
+  const _FilterRow({
+    required this.selected,
+    required this.counts,
+    required this.skin,
+    required this.onSelect,
+  });
+
+  final String selected;
+  final Map<String, int> counts;
+  final Skin skin;
+  final ValueChanged<String> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 44,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+        children: <Widget>[
+          FilterPill(
+            label: 'All',
+            selected: selected == 'all',
+            onTap: () => onSelect('all'),
+          ),
+          for (final String category in kCategoryOrder)
+            Padding(
+              padding: const EdgeInsets.only(left: 7),
+              child: FilterPill(
+                label: categoryLabel(category),
+                selected: selected == category,
+                count: counts[category] ?? 0,
+                color: skin.categoryColor(category),
+                onTap: () => onSelect(category),
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.only(left: 7),
+            child: FilterPill(
+              label: 'Starred',
+              selected: selected == 'starred',
+              color: skin.warning,
+              onTap: () => onSelect('starred'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MessageList extends StatelessWidget {
+  const _MessageList({
+    required this.rows,
+    required this.smart,
+    required this.scroll,
+    required this.loadingMore,
+    required this.total,
+    required this.skin,
+    required this.onTap,
+    required this.onRefresh,
+  });
+
+  final List<Map<String, Object?>> rows;
+  final bool smart;
+  final ScrollController scroll;
+  final bool loadingMore;
+  final int total;
+  final Skin skin;
+  final ValueChanged<Map<String, Object?>> onTap;
+  final Future<void> Function() onRefresh;
+
+  /// Build a flat list of section headers and rows, so the section pinning is
+  /// just another item index rather than a nested sliver tree.
+  List<_Item> _buckets() {
+    final List<_Item> items = <_Item>[];
+    int? currentKey;
+    for (final Map<String, Object?> row in rows) {
+      final int key = smart
+          ? ((row['rank_tier'] as num?)?.toInt() ?? sort.RankTier.normal)
+          : _dayKey((row['received_at'] as num?)?.toInt() ?? 0);
+      if (key != currentKey) {
+        currentKey = key;
+        items.add(_Item.header(
+          smart
+              ? sort.kTierLabel[key] ?? 'Earlier'
+              : dayLabel((row['received_at'] as num?)?.toInt() ?? 0),
+          smart ? sort.kTierDescription[key] : null,
+        ));
+      }
+      items.add(_Item.row(row));
+    }
+    return items;
+  }
+
+  static int _dayKey(int epochMs) {
+    final DateTime d = DateTime.fromMillisecondsSinceEpoch(epochMs);
+    return d.year * 10000 + d.month * 100 + d.day;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final List<_Item> items = _buckets();
+    return RefreshIndicator(
+      color: skin.accent,
+      backgroundColor: skin.surface,
+      onRefresh: onRefresh,
+      child: ListView.builder(
+        controller: scroll,
+        padding: const EdgeInsets.fromLTRB(14, 0, 14, 24),
+        itemCount: items.length + 1,
+        itemBuilder: (BuildContext context, int index) {
+          if (index == items.length) {
+            return _Footer(loadingMore: loadingMore, shown: rows.length, total: total, skin: skin);
+          }
+          final _Item item = items[index];
+          if (item.headerTitle != null) {
+            return _BucketHeader(
+              title: item.headerTitle!,
+              caption: item.headerCaption,
+              skin: skin,
+              first: index == 0,
+            );
+          }
+          final Map<String, Object?> row = item.row!;
+          return Stagger(
+            index: index,
+            child: _MessageRow(
+              row: row,
+              skin: skin,
+              onTap: () => onTap(row),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _Item {
+  _Item.header(this.headerTitle, this.headerCaption) : row = null;
+  _Item.row(this.row)
+      : headerTitle = null,
+        headerCaption = null;
+
+  final String? headerTitle;
+  final String? headerCaption;
+  final Map<String, Object?>? row;
+}
+
+class _BucketHeader extends StatelessWidget {
+  const _BucketHeader({
+    required this.title,
+    required this.caption,
+    required this.skin,
+    required this.first,
+  });
+
+  final String title;
+  final String? caption;
+  final Skin skin;
+  final bool first;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(6, first ? 4 : 18, 6, 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          Container(
+            width: 3,
+            height: 12,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(2),
+              gradient: skin.accentSweep,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(title.toUpperCase(), style: Typo.label(skin.textDim, size: 10.5)),
+          if (caption != null) ...<Widget>[
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                caption!,
+                style: Typo.body(skin.textFaint, size: 10.5, height: 1.2),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ] else
+            const Spacer(),
         ],
       ),
     );
@@ -249,28 +573,38 @@ class _FilterChip extends StatelessWidget {
 }
 
 class _MessageRow extends StatelessWidget {
-  const _MessageRow({required this.message, required this.onTap});
+  const _MessageRow({required this.row, required this.skin, required this.onTap});
 
-  final Map<String, Object?> message;
+  final Map<String, Object?> row;
+  final Skin skin;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final String category = (message['category'] as String?) ?? 'personal';
-    final String sender = (message['sender'] as String?) ?? '';
-    final String body = (message['body'] as String?) ?? '';
-    final int receivedAt = (message['received_at'] as int?) ?? 0;
-    final bool unread = (message['read'] as int? ?? 0) == 0;
-    final bool starred = (message['starred'] as int? ?? 0) == 1;
+    final String category = (row['category'] as String?) ?? 'personal';
+    final Color accent = skin.categoryColor(category);
+    final String sender = (row['sender'] as String?) ?? '';
+    final String body = (row['body'] as String?) ?? '';
+    final int receivedAt = (row['received_at'] as num?)?.toInt() ?? 0;
+    final bool unread = ((row['read'] as num?)?.toInt() ?? 0) == 0;
+    final bool starred = ((row['starred'] as num?)?.toInt() ?? 0) == 1;
+    final int liveCodes = ((row['live_codes'] as num?)?.toInt() ?? 0);
+    final int? dueAt = (row['next_due_at'] as num?)?.toInt();
+    final String? parcel = row['parcel_status'] as String?;
+    final double? amount = (row['txn_amount'] as num?)?.toDouble();
+    final String? direction = row['txn_direction'] as String?;
 
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 11, 16, 11),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Glass(
+        radius: 16,
+        padding: const EdgeInsets.fromLTRB(12, 12, 14, 12),
+        onTap: onTap,
+        borderColor: unread ? accent.withValues(alpha: 0.28) : null,
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            SenderAvatar(address: sender, category: category),
+            SenderAvatar(address: sender, color: accent, size: 40),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -278,61 +612,77 @@ class _MessageRow extends StatelessWidget {
                 children: <Widget>[
                   Row(
                     children: <Widget>[
-                      Expanded(
+                      Flexible(
                         child: Text(
                           senderLabel(sender),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 14.5,
-                            fontWeight: unread ? FontWeight.w700 : FontWeight.w600,
+                          style: Typo.body(
+                            unread ? skin.text : skin.textDim,
+                            size: 14,
+                            weight: unread ? FontWeight.w600 : FontWeight.w500,
+                            height: 1.2,
                           ),
                         ),
                       ),
-                      if (starred)
-                        const Padding(
-                          padding: EdgeInsets.only(right: 4),
-                          child: Icon(Icons.star, size: 13, color: Color(0xFFE0A72F)),
-                        ),
+                      if (starred) ...<Widget>[
+                        const SizedBox(width: 5),
+                        Icon(Icons.star_rounded, size: 13, color: skin.warning),
+                      ],
+                      const Spacer(),
                       Text(
-                        dayLabel(receivedAt),
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: Theme.of(context).brightness == Brightness.dark
-                              ? Colors.white38
-                              : Colors.black38,
-                        ),
+                        stampLabel(receivedAt),
+                        style: Typo.body(skin.textFaint, size: 11, height: 1.2),
                       ),
+                      if (unread) ...<Widget>[
+                        const SizedBox(width: 6),
+                        GlowDot(color: accent, size: 6),
+                      ],
                     ],
                   ),
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 4),
                   Text(
                     body,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13,
-                      height: 1.35,
-                      color: Theme.of(context).brightness == Brightness.dark
-                          ? Colors.white60
-                          : const Color(0xFF5C6270),
-                    ),
+                    style: Typo.body(skin.textDim, size: 12.5, height: 1.35),
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 8),
                   Row(
                     children: <Widget>[
                       CategoryChip(category, dense: true),
-                      if (unread) ...<Widget>[
+                      if (liveCodes > 0) ...<Widget>[
                         const SizedBox(width: 6),
-                        Container(
-                          width: 6,
-                          height: 6,
-                          decoration: const BoxDecoration(
-                            color: kAccent,
-                            shape: BoxShape.circle,
-                          ),
+                        _Hint(icon: Icons.password_rounded, label: 'Code', color: skin.accent),
+                      ],
+                      if (dueAt != null) ...<Widget>[
+                        const SizedBox(width: 6),
+                        _Hint(
+                          icon: Icons.event_rounded,
+                          label: dueLabel(dueAt).replaceAll(' · ', ' '),
+                          color: dueAt < DateTime.now().millisecondsSinceEpoch
+                              ? skin.danger
+                              : skin.warning,
                         ),
                       ],
+                      if (parcel != null) ...<Widget>[
+                        const SizedBox(width: 6),
+                        _Hint(
+                          icon: Icons.local_shipping_rounded,
+                          label: parcel.replaceAll('_', ' '),
+                          color: skin.accent2,
+                        ),
+                      ],
+                      const Spacer(),
+                      if (amount != null)
+                        Text(
+                          '${direction == 'credit' ? '+' : '−'}${money(amount.abs())}',
+                          style: Typo.num(
+                            direction == 'credit' ? skin.positive : skin.text,
+                            size: 13,
+                            weight: FontWeight.w600,
+                          ),
+                        ),
                     ],
                   ),
                 ],
@@ -345,18 +695,103 @@ class _MessageRow extends StatelessWidget {
   }
 }
 
-/// One message, with the classification explained and the entities surfaced.
-class MessageDetailScreen extends StatefulWidget {
-  const MessageDetailScreen({
-    super.key,
-    required this.state,
-    required this.message,
-    required this.onChanged,
+class _Hint extends StatelessWidget {
+  const _Hint({required this.icon, required this.label, required this.color});
+
+  final IconData icon;
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(icon, size: 10, color: color),
+          const SizedBox(width: 3),
+          Text(label, style: Typo.body(color, size: 10, height: 1.2, weight: FontWeight.w600)),
+        ],
+      ),
+    );
+  }
+}
+
+class _Footer extends StatelessWidget {
+  const _Footer({
+    required this.loadingMore,
+    required this.shown,
+    required this.total,
+    required this.skin,
   });
+
+  final bool loadingMore;
+  final int shown;
+  final int total;
+  final Skin skin;
+
+  @override
+  Widget build(BuildContext context) {
+    if (shown >= total) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 18),
+        child: Center(
+          child: Text(
+            total == 0 ? '' : '$total messages · end of list',
+            style: Typo.body(skin.textFaint, size: 11),
+          ),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 18),
+      child: Center(
+        child: loadingMore
+            ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+            : Text(
+                '$shown of $total loaded',
+                style: Typo.body(skin.textFaint, size: 11),
+              ),
+      ),
+    );
+  }
+}
+
+/// The sender's display name, derived from a DLT header where possible.
+String senderLabel(String address) {
+  if (address.isEmpty) return 'Unknown';
+  final RegExpMatch? shortcode = RegExp(r'^(?:[A-Z]{2})-([A-Z0-9]+)$').firstMatch(address);
+  if (shortcode != null) {
+    final String name = shortcode.group(1)!;
+    return _pretty(name);
+  }
+  final String digits = address.replaceAll(RegExp(r'\D'), '');
+  if (digits.length >= 10) return address;
+  return _pretty(address);
+}
+
+String _pretty(String value) {
+  // Short all-caps tokens are DLT entity codes (HDFCBK, ICICIB, SBININ). They are
+  // already the recognisable form; title-casing them, or trimming a character to
+  // look like a "stem", produces something no bank ever called itself.
+  if (value.length <= 8 && value == value.toUpperCase()) return value;
+  return titleCase(value);
+}
+
+// ---------------------------------------------------------------------------
+// Detail
+// ---------------------------------------------------------------------------
+
+class MessageDetailScreen extends StatefulWidget {
+  const MessageDetailScreen({super.key, required this.state, required this.message});
 
   final AppState state;
   final Map<String, Object?> message;
-  final Future<void> Function() onChanged;
 
   @override
   State<MessageDetailScreen> createState() => _MessageDetailScreenState();
@@ -364,198 +799,452 @@ class MessageDetailScreen extends StatefulWidget {
 
 class _MessageDetailScreenState extends State<MessageDetailScreen> {
   late Map<String, Object?> _message;
+  List<UserRule> _rules = <UserRule>[];
+  sort.RankSignals? _signals;
+  Classification? _verdict;
 
   @override
   void initState() {
     super.initState();
     _message = Map<String, Object?>.from(widget.message);
+    _load();
+  }
+
+  Future<void> _load() async {
+    final int id = (_message['id']! as num).toInt();
+    final List<UserRule> rules = await widget.state.store.userRules();
+    final sort.RankSignals? signals = await widget.state.store.signalsFor(id);
+    if (!mounted) return;
+    setState(() {
+      _rules = rules;
+      _signals = signals;
+      _verdict = widget.state.engine.classify(
+        (_message['sender'] as String?) ?? '',
+        (_message['body'] as String?) ?? '',
+        userRules: rules,
+      );
+    });
   }
 
   Future<void> _correct(String category) async {
-    final int threadId = _message['thread_id']! as int;
+    final int threadId = ((_message['thread_id'] as num?) ?? 0).toInt();
     await widget.state.store.correctThread(threadId, category);
-    setState(() {
-      _message['category'] = category;
-      _message['confidence'] = 1.0;
-    });
-    await widget.onChanged();
+    await _load();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Moved to ${categoryLabel(category)} and learned a rule for this sender'),
-        behavior: SnackBarBehavior.floating,
+        content: Text('Moved to ${categoryLabel(category)}. Future messages from this sender follow it.'),
       ),
     );
+  }
+
+  Future<void> _delete() async {
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('Hide this message?'),
+        content: const Text(
+          'It leaves SMSGrid. The copy in your phone\'s SMS app is untouched, and a re-sync will not bring it back.',
+        ),
+        actions: <Widget>[
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Hide')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await widget.state.store.deleteMessage((_message['id']! as num).toInt());
+    await widget.state.refreshCounts();
+    if (!mounted) return;
+    Navigator.of(context).pop();
+  }
+
+  Future<void> _block() async {
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('Block this sender?'),
+        content: const Text(
+          'Everything from this sender moves to Spam, and a rule is saved so new messages land there too.',
+        ),
+        actions: <Widget>[
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Block')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await widget.state.store.blockThread(((_message['thread_id'] as num?) ?? 0).toInt());
+    await widget.state.refreshCounts();
+    if (!mounted) return;
+    Navigator.of(context).pop();
   }
 
   @override
   Widget build(BuildContext context) {
+    final Skin skin = SkinScope.of(context);
     final String category = (_message['category'] as String?) ?? 'personal';
+    final Color accent = skin.categoryColor(category);
     final String sender = (_message['sender'] as String?) ?? '';
     final String body = (_message['body'] as String?) ?? '';
-    final int receivedAt = (_message['received_at'] as int?) ?? 0;
+    final int receivedAt = (_message['received_at'] as num?)?.toInt() ?? 0;
     final double confidence = ((_message['confidence'] as num?) ?? 0).toDouble();
-    final bool starred = (_message['starred'] as int? ?? 0) == 1;
+    final bool starred = ((_message['starred'] as num?)?.toInt() ?? 0) == 1;
+    final int? dueAt = (_message['next_due_at'] as num?)?.toInt();
+    final int? codeExpiry = (_message['next_code_expiry'] as num?)?.toInt();
+    final double? amount = (_message['txn_amount'] as num?)?.toDouble();
+    final String? direction = _message['txn_direction'] as String?;
 
-    final Classification explanation =
-        widget.state.engine.classify(sender, body);
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(senderLabel(sender)),
-        actions: <Widget>[
-          IconButton(
-            tooltip: starred ? 'Unstar' : 'Star',
-            icon: Icon(starred ? Icons.star : Icons.star_border,
-                color: starred ? const Color(0xFFE0A72F) : null),
-            onPressed: () async {
-              await widget.state.store.setStarred(_message['id']! as int, !starred);
-              setState(() => _message['starred'] = starred ? 0 : 1);
-            },
-          ),
-          IconButton(
-            tooltip: 'Copy message',
-            icon: const Icon(Icons.copy_rounded),
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: body));
-              if (!context.mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Copied'), behavior: SnackBarBehavior.floating),
-              );
-            },
-          ),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: <Widget>[
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      CategoryChip(category),
-                      const Spacer(),
-                      Text(
-                        absoluteTime(receivedAt),
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Theme.of(context).brightness == Brightness.dark
-                              ? Colors.white38
-                              : Colors.black38,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  SelectableText(
-                    body,
-                    style: const TextStyle(fontSize: 15, height: 1.5),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    '${(confidence * 100).round()}% confident',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Theme.of(context).brightness == Brightness.dark
-                          ? Colors.white38
-                          : Colors.black38,
+    return Aurora(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: PageFrame(
+          child: Column(
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 16, 6),
+                child: Row(
+                  children: <Widget>[
+                    RoundButton(
+                      icon: Icons.arrow_back_rounded,
+                      tooltip: 'Back',
+                      onPressed: () => Navigator.of(context).maybePop(),
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        senderLabel(sender),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Typo.title(skin.text, size: 17),
+                      ),
+                    ),
+                    RoundButton(
+                      icon: starred ? Icons.star_rounded : Icons.star_border_rounded,
+                      color: starred ? skin.warning : null,
+                      tooltip: starred ? 'Unstar' : 'Star',
+                      onPressed: () async {
+                        final bool next = !starred;
+                        await widget.state.store.setStarred((_message['id']! as num).toInt(), next);
+                        setState(() => _message['starred'] = next ? 1 : 0);
+                        await _load();
+                      },
+                    ),
+                    PopupMenuButton<String>(
+                      tooltip: 'More',
+                      color: skin.surface,
+                      icon: Icon(Icons.more_horiz_rounded, color: skin.textDim),
+                      onSelected: (String value) {
+                        switch (value) {
+                          case 'copy':
+                            Clipboard.setData(ClipboardData(text: body));
+                          case 'block':
+                            _block();
+                          case 'delete':
+                            _delete();
+                        }
+                      },
+                      itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+                        const PopupMenuItem<String>(value: 'copy', child: Text('Copy text')),
+                        const PopupMenuItem<String>(value: 'block', child: Text('Block sender')),
+                        const PopupMenuItem<String>(value: 'delete', child: Text('Hide message')),
+                      ],
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          _SectionTitle('Why it was sorted here'),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    explanation.reason,
-                    style: const TextStyle(fontSize: 13.5, height: 1.45),
-                  ),
-                  if (explanation.evidence.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 10),
-                    for (final Evidence e in explanation.evidence.take(5))
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 6),
-                        child: Row(
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+                  children: <Widget>[
+                    Glass(
+                      padding: const EdgeInsets.all(18),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Row(
+                            children: <Widget>[
+                              CategoryChip(category),
+                              const Spacer(),
+                              Text(
+                                absoluteTime(receivedAt),
+                                style: Typo.body(skin.textFaint, size: 11.5),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 14),
+                          SelectableText(
+                            body,
+                            style: Typo.body(skin.text, size: 15, height: 1.55),
+                          ),
+                          const SizedBox(height: 16),
+                          Row(
+                            children: <Widget>[
+                              RingProgress(
+                                value: confidence,
+                                color: accent,
+                                size: 34,
+                                stroke: 3,
+                                child: Text(
+                                  '${(confidence * 100).round()}',
+                                  style: Typo.num(accent, size: 10, weight: FontWeight.w700),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  _signals == null
+                                      ? 'Sorting confidence'
+                                      : sort.explainRank(_signals!, DateTime.now().millisecondsSinceEpoch),
+                                  style: Typo.body(skin.textDim, size: 12, height: 1.4),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (codeExpiry != null || dueAt != null || amount != null) ...<Widget>[
+                      const SizedBox(height: 18),
+                      const SectionHeader(title: 'What it contains'),
+                      if (codeExpiry != null)
+                        _EntityCard(
+                          icon: Icons.password_rounded,
+                          color: skin.accent,
+                          title: 'One-time code',
+                          detail: codeExpiry > DateTime.now().millisecondsSinceEpoch
+                              ? 'Valid until ${clockTime(codeExpiry)}'
+                              : 'Expired ${clockTime(codeExpiry)}',
+                          skin: skin,
+                          action: FilledButton.tonal(
+                            onPressed: () async {
+                              final RegExpMatch? m = RegExp(r'\b(\d{4,8})\b').firstMatch(body);
+                              if (m == null) return;
+                              await Clipboard.setData(ClipboardData(text: m.group(1)!));
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text('Copied ${m.group(1)}')),
+                              );
+                            },
+                            child: const Text('Copy'),
+                          ),
+                        ),
+                      if (amount != null)
+                        _EntityCard(
+                          icon: direction == 'credit'
+                              ? Icons.south_west_rounded
+                              : Icons.north_east_rounded,
+                          color: direction == 'credit' ? skin.positive : skin.accent2,
+                          title: '${direction == 'credit' ? 'Credit' : 'Debit'} ${money(amount)}',
+                          detail: 'Parsed from this message into your passbook',
+                          skin: skin,
+                        ),
+                      if (dueAt != null)
+                        _EntityCard(
+                          icon: Icons.event_rounded,
+                          color: dueAt < DateTime.now().millisecondsSinceEpoch
+                              ? skin.danger
+                              : skin.warning,
+                          title: 'Reminder · ${dueLabel(dueAt)}',
+                          detail: absoluteTime(dueAt),
+                          skin: skin,
+                        ),
+                    ],
+                    const SizedBox(height: 18),
+                    const SectionHeader(
+                      title: 'Why it landed here',
+                      caption: 'The evidence the classifier used, in order.',
+                    ),
+                    Glass(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            _verdict?.reason ?? 'No evidence recorded.',
+                            style: Typo.body(skin.textDim, size: 12.5, height: 1.5),
+                          ),
+                          if (_verdict != null && _verdict!.evidence.isNotEmpty) ...<Widget>[
+                            const SizedBox(height: 12),
+                            for (final Evidence e in _verdict!.evidence.take(6))
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      margin: const EdgeInsets.only(top: 1, right: 8),
+                                      decoration: BoxDecoration(
+                                        color: skin.categoryColor(e.category).withValues(alpha: 0.12),
+                                        borderRadius: BorderRadius.circular(5),
+                                      ),
+                                      child: Text(
+                                        e.kind,
+                                        style: Typo.body(
+                                          skin.categoryColor(e.category),
+                                          size: 9.5,
+                                          weight: FontWeight.w600,
+                                          height: 1.1,
+                                        ),
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: Text(
+                                        '${e.match}  ${e.weight > 0 ? '+' : ''}${e.weight}',
+                                        style: Typo.code(skin.textDim, size: 11, weight: FontWeight.w400),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    // Highlight the score bars so the weighting is legible at a
+                    // glance instead of a wall of numbers.
+                    if (_verdict != null) ...<Widget>[
+                      const SizedBox(height: 12),
+                      Glass(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                              margin: const EdgeInsets.only(top: 2, right: 8),
-                              decoration: BoxDecoration(
-                                color: categoryColor(e.category).withValues(alpha: 0.12),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(
-                                e.kind,
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w600,
-                                  color: categoryColor(e.category),
+                            for (final String category in kCategoryOrder)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: Row(
+                                  children: <Widget>[
+                                    SizedBox(
+                                      width: 74,
+                                      child: Text(
+                                        categoryLabel(category),
+                                        style: Typo.body(skin.textDim, size: 11),
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(3),
+                                        child: LinearProgressIndicator(
+                                          value: _scoreFraction(category),
+                                          minHeight: 5,
+                                          backgroundColor: skin.line,
+                                          valueColor: AlwaysStoppedAnimation<Color>(
+                                            skin.categoryColor(category),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    SizedBox(
+                                      width: 34,
+                                      child: Text(
+                                        _verdict!.scores[category]?.toStringAsFixed(1) ?? '0.0',
+                                        textAlign: TextAlign.right,
+                                        style: Typo.num(skin.textFaint, size: 10.5),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ),
-                            Expanded(
-                              child: Text(
-                                '${e.match}  (${e.weight > 0 ? '+' : ''}${e.weight})',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontFamily: 'monospace',
-                                  color: Theme.of(context).brightness == Brightness.dark
-                                      ? Colors.white54
-                                      : const Color(0xFF5C6270),
-                                ),
-                              ),
-                            ),
                           ],
                         ),
                       ),
+                    ],
+                    const SizedBox(height: 18),
+                    const SectionHeader(title: 'Move this conversation'),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: <Widget>[
+                        for (final String c in kCategoryOrder)
+                          FilterPill(
+                            label: categoryLabel(c),
+                            selected: c == category,
+                            color: skin.categoryColor(c),
+                            onTap: c == category ? () {} : () => _correct(c),
+                          ),
+                      ],
+                    ),
+                    if (_rules.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 10),
+                      Text(
+                        '${_rules.length} of your own rules are applied before the shipped table.',
+                        style: Typo.body(skin.textFaint, size: 11.5),
+                      ),
+                    ],
                   ],
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          _SectionTitle('Move this conversation'),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: <Widget>[
-              for (final String c in kCategories)
-                ActionChip(
-                  label: Text(categoryLabel(c)),
-                  avatar: Icon(Icons.circle, size: 10, color: categoryColor(c)),
-                  onPressed: c == category ? null : () => _correct(c),
                 ),
+              ),
             ],
           ),
-        ],
+        ),
       ),
     );
   }
+
+  double _scoreFraction(String category) {
+    final Map<String, double> scores = _verdict?.scores ?? <String, double>{};
+    double peak = 0;
+    for (final double value in scores.values) {
+      if (value > peak) peak = value;
+    }
+    if (peak <= 0) return 0;
+    return ((scores[category] ?? 0) / peak).clamp(0.0, 1.0);
+  }
 }
 
-class _SectionTitle extends StatelessWidget {
-  const _SectionTitle(this.text);
-  final String text;
+class _EntityCard extends StatelessWidget {
+  const _EntityCard({
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.detail,
+    required this.skin,
+    this.action,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String title;
+  final String detail;
+  final Skin skin;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8, left: 2),
-      child: Text(
-        text,
-        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, letterSpacing: 0.1),
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Glass(
+        radius: 16,
+        padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+        child: Row(
+          children: <Widget>[
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                color: color.withValues(alpha: 0.12),
+                border: Border.all(color: color.withValues(alpha: 0.25)),
+              ),
+              child: Icon(icon, size: 16, color: color),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(title, style: Typo.body(skin.text, size: 13.5, weight: FontWeight.w600)),
+                  const SizedBox(height: 2),
+                  Text(detail, style: Typo.body(skin.textFaint, size: 11.5)),
+                ],
+              ),
+            ),
+            ?action,
+          ],
+        ),
       ),
     );
   }

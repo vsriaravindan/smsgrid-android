@@ -1,0 +1,76 @@
+/// Scheduling reminders as real Android alarms.
+///
+/// The Dart side owns the data; Kotlin owns the clock. This bridge hands Kotlin
+/// `(id, fire at, title, text)` and Kotlin re-arms it across reboots from its own
+/// persisted copy, so a reminder scheduled on Tuesday still fires after the phone
+/// restarts on Wednesday.
+///
+/// Everything is best-effort. A phone that refuses exact alarms, or a build
+/// running where the channel does not exist (tests, desktop), must degrade to
+/// "the reminder is still in the list" rather than throw.
+library;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+/// One alarm to hand to the platform.
+class ReminderAlarm {
+  const ReminderAlarm({
+    required this.id,
+    required this.atMs,
+    required this.title,
+    required this.body,
+  });
+
+  final int id;
+  final int atMs;
+  final String title;
+  final String body;
+
+  Map<String, dynamic> toMap() => <String, dynamic>{
+        'id': id,
+        'at': atMs,
+        'title': title,
+        'body': body,
+      };
+}
+
+class NotificationBridge {
+  NotificationBridge({MethodChannel? channel})
+      : _channel = channel ?? const MethodChannel('app.smsgrid/notifications');
+
+  final MethodChannel _channel;
+
+  /// Whether the platform side is there at all.
+  bool _available = true;
+
+  /// Replace every scheduled alarm with [alarms].
+  ///
+  /// Replace-all rather than diff: the list is small, and a diff that misses a
+  /// cancellation leaves a phantom notification that the user cannot get rid of
+  /// from inside the app.
+  Future<void> sync(List<ReminderAlarm> alarms) async {
+    if (!_available) return;
+    try {
+      await _channel.invokeMethod<void>(
+        'sync',
+        <String, dynamic>{'alarms': alarms.map((ReminderAlarm a) => a.toMap()).toList()},
+      );
+    } on MissingPluginException {
+      _available = false;
+    } on PlatformException catch (error) {
+      debugPrint('notification sync failed: ${error.message}');
+    }
+  }
+
+  Future<void> cancelAll() async {
+    if (!_available) return;
+    try {
+      await _channel.invokeMethod<void>('cancelAll');
+    } on MissingPluginException {
+      _available = false;
+    } on PlatformException catch (error) {
+      debugPrint('notification cancel failed: ${error.message}');
+    }
+  }
+}

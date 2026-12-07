@@ -1,0 +1,452 @@
+/// Tests for the data layer.
+///
+/// The previous build had no store tests at all, which is how a schema with no
+/// `onUpgrade` and an inbox capped at 200 messages shipped unnoticed. These run
+/// against real SQLite (`sqflite_common_ffi`), not a mock, so the SQL itself is
+/// under test rather than a stub of it.
+library;
+
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'package:smsgrid/src/core/extract.dart';
+import 'package:smsgrid/src/core/rules.dart';
+import 'package:smsgrid/src/data/store.dart';
+
+late RulesEngine engine;
+
+const int kDay = 86400000;
+
+Future<Store> freshStore() async {
+  final Store store = await Store.open(path: inMemoryDatabasePath);
+  addTearDown(store.close);
+  return store;
+}
+
+Future<bool> add(
+  Store store,
+  String body, {
+  String sender = 'VM-HDFCBANK',
+  int? at,
+  bool read = false,
+  String? id,
+}) {
+  return store.ingest(
+    externalId: id ?? 'x_${body.hashCode}_${at ?? 0}',
+    sender: sender,
+    body: body,
+    receivedAt: at ?? DateTime.now().millisecondsSinceEpoch,
+    read: read,
+    engine: engine,
+  );
+}
+
+void main() {
+  setUpAll(() {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    engine = RulesEngine.fromJsonString(File('assets/rules.json').readAsStringSync());
+  });
+
+  group('ingest', () {
+    test('is idempotent on the platform id', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      expect(await add(store, 'Hello there', at: now, id: 'sms_1'), isTrue);
+      expect(await add(store, 'Hello there', at: now, id: 'sms_1'), isFalse);
+      expect(await store.messageCount(), 1);
+    });
+
+    test('keeps the device read flag instead of forcing unread', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, 'Already seen', at: now, read: true, id: 'sms_a');
+      await add(store, 'Not seen', at: now, read: false, id: 'sms_b');
+      expect(await store.unreadCount(), 1);
+    });
+
+    test('writes entities alongside the message', () async {
+      final Store store = await freshStore();
+      await add(
+        store,
+        'Rs 1,250.00 debited from A/c XX4321 at SWIGGY. Avl Bal INR 8,000.00',
+        id: 'sms_txn',
+      );
+      final List<Map<String, Object?>> txns = await store.transactions();
+      expect(txns, hasLength(1));
+      expect((txns.first['amount'] as num).toDouble(), 1250.0);
+      expect(txns.first['direction'], 'debit');
+    });
+  });
+
+  group('pagination', () {
+    test('every message is reachable, not just the first page', () async {
+      final Store store = await freshStore();
+      final int base = DateTime.now().millisecondsSinceEpoch - 500 * kDay;
+      for (int i = 0; i < 150; i++) {
+        await add(store, 'Message number $i', at: base + i * 60000, id: 'sms_$i');
+      }
+      final Set<int> seen = <int>{};
+      int offset = 0;
+      while (true) {
+        final List<Map<String, Object?>> page =
+            await store.messages(mode: 'newest', limit: 60, offset: offset);
+        if (page.isEmpty) break;
+        for (final Map<String, Object?> row in page) {
+          seen.add((row['id']! as num).toInt());
+        }
+        offset += page.length;
+      }
+      expect(seen, hasLength(150));
+      expect(await store.messageTotal(), 150);
+    });
+
+    test('pages do not repeat rows even when timestamps collide', () async {
+      final Store store = await freshStore();
+      final int at = DateTime.now().millisecondsSinceEpoch;
+      // Identical timestamps are the normal case for a burst of bank SMS, and a
+      // single-column sort would interleave pages nondeterministically.
+      for (int i = 0; i < 40; i++) {
+        await add(store, 'Burst $i', at: at, id: 'burst_$i');
+      }
+      final List<Map<String, Object?>> first = await store.messages(limit: 20, offset: 0);
+      final List<Map<String, Object?>> second = await store.messages(limit: 20, offset: 20);
+      final Set<int> ids = <int>{
+        for (final Map<String, Object?> r in <Map<String, Object?>>[...first, ...second])
+          (r['id']! as num).toInt(),
+      };
+      expect(ids, hasLength(40));
+    });
+  });
+
+  group('search', () {
+    test('treats % and _ as literal characters, not wildcards', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, 'FLAT 50% OFF today', at: now, id: 'a');
+      await add(store, 'Nothing to see', at: now, id: 'b');
+      await add(store, 'a_b pattern', at: now, id: 'c');
+
+      final List<Map<String, Object?>> pct = await store.messages(search: '50%');
+      expect(pct, hasLength(1));
+
+      final List<Map<String, Object?>> underscore = await store.messages(search: 'a_b');
+      expect(underscore, hasLength(1));
+      expect(underscore.first['body'], 'a_b pattern');
+
+      // A wildcard-unescaped implementation would match every message; only the
+      // one that literally contains a percent sign may come back.
+      final List<Map<String, Object?>> literal = await store.messages(search: '%');
+      expect(literal, hasLength(1));
+      expect(literal.single['body'], contains('50%'));
+    });
+
+    test('finds an amount that only exists in the parsed transaction', () async {
+      final Store store = await freshStore();
+      await add(
+        store,
+        'Rs 1,499 spent at Amazon on your card',
+        id: 'amt',
+      );
+      expect(await store.messages(search: '1499'), hasLength(1));
+    });
+  });
+
+  group('reminders', () {
+    test('twelve statements for one bill collapse into one reminder', () async {
+      final Store store = await freshStore();
+      final int base = DateTime.now().millisecondsSinceEpoch;
+      for (int i = 0; i < 3; i++) {
+        await add(
+          store,
+          'HDFC Bank Credit Card statement. Total due Rs 4,200. Payment due 20 Jan 2027.',
+          at: base + i * 60000,
+          id: 'stmt_$i',
+        );
+      }
+      final List<Map<String, Object?>> rows = await store.reminders();
+      expect(rows, hasLength(1), reason: 'one obligation, one reminder');
+    });
+
+    test('a payment closes the bill it pays', () async {
+      final Store store = await freshStore();
+      final int base = DateTime.now().millisecondsSinceEpoch;
+      await add(
+        store,
+        'HDFC Bank Credit Card bill of Rs 4,200 is due on 20 Jan 2027.',
+        at: base,
+        id: 'bill',
+      );
+      expect((await store.reminders()).single['status'], 'pending');
+
+      await add(
+        store,
+        'Rs 4,200.00 debited from A/c XX4321 at HDFC Bank on 10 Jan 2027.',
+        at: base + kDay,
+        id: 'payment',
+      );
+      final List<Map<String, Object?>> after = await store.reminders(pendingOnly: false);
+      expect(after.single['status'], 'paid');
+    });
+
+    test('a payment for a different amount leaves the bill open', () async {
+      final Store store = await freshStore();
+      final int base = DateTime.now().millisecondsSinceEpoch;
+      await add(
+        store,
+        'HDFC Bank Credit Card bill of Rs 4,200 is due on 20 Jan 2027.',
+        at: base,
+        id: 'bill2',
+      );
+      await add(
+        store,
+        'Rs 199.00 debited from A/c XX4321 at HDFC Bank on 11 Jan 2027.',
+        at: base + kDay,
+        id: 'tiny',
+      );
+      expect((await store.reminders()).single['status'], 'pending');
+    });
+
+    test('manual reminders can be added, edited and deleted', () async {
+      final Store store = await freshStore();
+      final int due = DateTime.now().millisecondsSinceEpoch + 3 * kDay;
+      final int id = await store.addManualReminder(title: 'Renew insurance', dueAt: due);
+      expect((await store.reminders()).single['title'], 'Renew insurance');
+      await store.updateReminder(id, title: 'Renew car insurance');
+      expect((await store.reminders()).single['title'], 'Renew car insurance');
+      await store.deleteReminder(id);
+      expect(await store.reminders(), isEmpty);
+    });
+
+    test('settled reminders stop being schedulable', () async {
+      final Store store = await freshStore();
+      final int due = DateTime.now().millisecondsSinceEpoch + 5 * kDay;
+      final int id = await store.addManualReminder(title: 'Pay rent', dueAt: due);
+      expect(await store.schedulableReminders(), hasLength(1));
+      await store.setReminderStatus(id, 'done');
+      expect(await store.schedulableReminders(), isEmpty);
+    });
+
+    test('a muted sender is not scheduled', () async {
+      final Store store = await freshStore();
+      final int due = DateTime.now().millisecondsSinceEpoch + 2 * kDay;
+      await add(
+        store,
+        'Your credit card bill of Rs 900 is due on 20 Jan 2027.',
+        id: 'mute_me',
+      );
+      expect(await store.schedulableReminders(), isNotEmpty);
+      final List<Map<String, Object?>> threads = await store.db.query('threads');
+      await store.muteThread((threads.first['id']! as num).toInt());
+      expect(await store.schedulableReminders(), isEmpty);
+      expect(store.addManualReminder(title: 'x', dueAt: due), completion(isA<int>()));
+    });
+  });
+
+  group('corrections', () {
+    test('a correction generalises across DLT operator prefixes', () async {
+      final Store store = await freshStore();
+      await add(store, 'One time password 111222 for your login', sender: 'AD-MYNTRA', id: 'm1');
+      final List<Map<String, Object?>> threads = await store.db.query('threads');
+      await store.correctThread((threads.first['id']! as num).toInt(), 'spam');
+
+      final List<UserRule> rules = await store.userRules();
+      expect(rules, hasLength(1));
+      final RegExp pattern = RegExp(rules.single.pattern, caseSensitive: false);
+      expect(pattern.hasMatch('VM-MYNTRA'), isTrue,
+          reason: 'a different operator must still match');
+      expect(pattern.hasMatch('VM-HDFCBANK'), isFalse);
+    });
+
+    test('correcting twice keeps one rule, updated', () async {
+      final Store store = await freshStore();
+      await add(store, 'Hello', sender: 'VM-HDFCBANK', id: 'c1');
+      final int thread = ((await store.db.query('threads')).first['id']! as num).toInt();
+      await store.correctThread(thread, 'spam');
+      await store.correctThread(thread, 'personal');
+      final List<UserRule> rules = await store.userRules();
+      expect(rules, hasLength(1));
+      expect(rules.single.category, 'personal');
+    });
+  });
+
+  group('demo data', () {
+    test('can be removed without touching real messages', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, 'Demo one', at: now, id: 'demo_a');
+      await add(store, 'Demo two', at: now, id: 'demo_b');
+      await add(store, 'Real one', at: now, id: 'sms_real');
+
+      expect(await store.removeDemoData(), 2);
+      expect(await store.messageCount(), 1);
+      final List<Map<String, Object?>> left = await store.messages();
+      expect(left.single['body'], 'Real one');
+    });
+  });
+
+  group('migration', () {
+    test('a version 1 database upgrades without losing rows', () async {
+      final Directory dir = await Directory.systemTemp.createTemp('smsgrid_migration');
+      addTearDown(() => dir.delete(recursive: true));
+      final String path = '${dir.path}/legacy.db';
+
+      // Build a genuine v1 database, with a row in it.
+      final Database legacy = await databaseFactory.openDatabase(
+        path,
+        options: OpenDatabaseOptions(
+          version: 1,
+          onCreate: (Database db, int version) => Store.createV1Schema(db),
+        ),
+      );
+      final int threadId = await legacy.insert('threads', <String, Object?>{
+        'address': 'VM-SBIINB',
+        'last_at': 1000,
+        'category': 'transaction',
+        'created_at': 1000,
+      });
+      await legacy.insert('messages', <String, Object?>{
+        'external_id': 'sms_legacy',
+        'thread_id': threadId,
+        'sender': 'VM-SBIINB',
+        'body': 'Rs 10 debited',
+        'received_at': 1000,
+        'category': 'transaction',
+        'confidence': 0.9,
+        'created_at': 1000,
+      });
+      await legacy.insert('reminders', <String, Object?>{
+        'message_id': 1,
+        'kind': 'bill',
+        'title': 'Legacy bill',
+        'due_at': 2000,
+        'status': 'pending',
+        'created_at': 1000,
+      });
+      await legacy.close();
+
+      // Reopening through Store must migrate, not wipe.
+      final Store store = await Store.open(path: path);
+      addTearDown(store.close);
+
+      expect(await store.messageCount(), 1);
+      final List<Map<String, Object?>> reminders = await store.reminders();
+      expect(reminders.single['title'], 'Legacy bill');
+
+      // The v2 columns exist and the old row was backfilled with a sane tier.
+      final List<Map<String, Object?>> rows = await store.db.query('messages');
+      expect(rows.single.containsKey('rank_tier'), isTrue);
+      expect(rows.single['rank_tier'], isNotNull);
+      expect(await store.getSetting('anything'), isNull);
+      await store.setSetting('theme_mode', 'dark');
+      expect(await store.getSetting('theme_mode'), 'dark');
+    });
+  });
+
+  group('ranking', () {
+    test('an unread message outranks a read one of the same age', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, 'Read message', at: now - 60000, read: true, id: 'read');
+      await add(store, 'Unread message', at: now - 120000, read: false, id: 'unread');
+      await store.rerank(nowMs: now);
+      final List<Map<String, Object?>> rows = await store.messages(mode: 'smart');
+      expect(rows.first['body'], 'Unread message');
+    });
+
+    test('starring lifts a message above a live code', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, 'OTP 482913 valid for 10 minutes', at: now - 1000, id: 'otp');
+      await add(store, 'Old note', at: now - 3 * kDay, read: true, id: 'note');
+      await store.rerank(nowMs: now);
+      final List<Map<String, Object?>> before = await store.messages(mode: 'smart');
+      expect(before.first['body'], contains('OTP'));
+
+      final Map<String, Object?> note =
+          before.firstWhere((Map<String, Object?> r) => r['body'] == 'Old note');
+      await store.setStarred((note['id']! as num).toInt(), true);
+      await store.rerank(nowMs: now);
+      final List<Map<String, Object?>> after = await store.messages(mode: 'smart');
+      expect(after.first['body'], 'Old note');
+    });
+  });
+
+  group('deliveries', () {
+    test('five courier messages for one parcel render as one card', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      const String awb = 'FMPC2041883210';
+      for (final String status in <String>[
+        'Order placed',
+        'Picked up',
+        'In transit',
+        'Out for delivery',
+        'Delivered',
+      ]) {
+        await add(
+          store,
+          'Your Ekart shipment $awb: $status',
+          at: now,
+          id: 'ship_$status',
+        );
+      }
+      final List<Map<String, Object?>> parcels = await store.deliveries();
+      expect(parcels, hasLength(1));
+      expect(parcels.single['status'], 'delivered');
+    });
+  });
+
+  group('settings', () {
+    test('round-trips values', () async {
+      final Store store = await freshStore();
+      expect(await store.getSetting('sort_mode'), isNull);
+      await store.setSetting('sort_mode', 'newest');
+      expect(await store.getSetting('sort_mode'), 'newest');
+      await store.setSetting('sort_mode', 'smart');
+      expect(await store.getSetting('sort_mode'), 'smart');
+    });
+  });
+
+  group('merchant rollup', () {
+    test('groups by merchant and sums debits only', () async {
+      final Store store = await freshStore();
+      await add(store, 'Rs 200 debited from A/c XX11 at SWIGGY', id: 's1');
+      await add(store, 'Rs 300 debited from A/c XX11 at SWIGGY', id: 's2');
+      await add(store, 'Rs 500 credited to A/c XX11 from SWIGGY REFUND', id: 's3');
+
+      final List<Map<String, Object?>> spend = await store.merchantSpend();
+      final Map<String, Object?> swiggy =
+          spend.firstWhere((Map<String, Object?> r) => '${r['name']}'.toLowerCase().contains('swiggy'));
+      expect((swiggy['amount'] as num).toDouble(), 500.0);
+    });
+  });
+
+  group('entity extraction stays reachable from the store', () {
+    test('codes are readable and markable', () async {
+      final Store store = await freshStore();
+      await add(store, 'Your OTP for login is 482913. Valid for 10 minutes.', id: 'otp1');
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      final List<Map<String, Object?>> codes = await store.activeCodes(nowMs: now);
+      expect(codes, hasLength(1));
+      expect(codes.single['code'], '482913');
+      await store.markCodeUsed((codes.single['id']! as num).toInt());
+      expect(await store.activeCodes(nowMs: now), isEmpty);
+    });
+
+    test('extraction of a reminder keeps the issuer for dedupe', () async {
+      final Store store = await freshStore();
+      await add(store, 'HDFC Bank Credit Card bill of Rs 4,200 is due on 20 Jan 2027.', id: 'b1');
+      final List<Map<String, Object?>> rows = await store.reminders();
+      expect(rows.single['issuer'], isNotNull);
+      expect(rows.single['fingerprint'], isNotNull);
+      final Entities entities = extract(
+        'HDFC Bank Credit Card bill of Rs 4,200 is due on 20 Jan 2027.',
+        nowMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      expect(entities.reminder?.kind, 'bill');
+    });
+  });
+}

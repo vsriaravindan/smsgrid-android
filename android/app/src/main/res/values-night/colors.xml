@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches Skin.darkSkin.bg. A white splash before a dark app reads as a bug. -->
+    <color name="smsgrid_launch_bg">#070A11</color>
+</resources>

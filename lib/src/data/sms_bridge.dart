@@ -1,9 +1,10 @@
 /// Bridge to the native Android SMS inbox.
 ///
-/// The native side (`MainActivity.kt`) does one thing: query
-/// `content://sms/inbox` and return rows. Everything else — classification,
-/// extraction, storage — happens in Dart, so behaviour is testable without a
-/// device and identical to the reference implementation.
+/// The native side (`MainActivity.kt`) queries `content://sms/inbox` and drains
+/// the buffer that `SmsReceiver.kt` fills when a message arrives while the app is
+/// running. Everything else — classification, extraction, storage — happens in
+/// Dart, so behaviour is testable without a device and identical to the
+/// reference implementation.
 library;
 
 import 'package:flutter/services.dart';
@@ -57,13 +58,10 @@ class SmsBridge {
     try {
       final List<dynamic>? rows = await _channel.invokeMethod<List<dynamic>>(
         'readInbox',
-        <String, dynamic>{'limit': limit, if (since != null) 'since': since},
+        <String, dynamic>{'limit': limit, 'since': ?since},
       );
       if (rows == null) return const <DeviceSms>[];
-      return rows
-          .whereType<Map<dynamic, dynamic>>()
-          .map(DeviceSms.fromMap)
-          .toList(growable: false);
+      return _decode(rows);
     } on PlatformException catch (error) {
       if (error.code == 'no_permission') {
         throw SmsPermissionException(error.message ?? 'SMS permission was not granted');
@@ -72,11 +70,31 @@ class SmsBridge {
     }
   }
 
+  /// Take the messages `SmsReceiver` buffered since the last call.
+  ///
+  /// This is the live path: a message that arrives while the app is open lands
+  /// here within the same second, instead of waiting for the next inbox sweep.
+  /// Returns an empty list on any platform that does not implement the channel,
+  /// because "no buffered messages" is the correct answer there.
+  Future<List<DeviceSms>> drainPending() async {
+    try {
+      final List<dynamic>? rows = await _channel.invokeMethod<List<dynamic>>('drainPending');
+      if (rows == null) return const <DeviceSms>[];
+      return _decode(rows);
+    } on MissingPluginException {
+      return const <DeviceSms>[];
+    } on PlatformException {
+      return const <DeviceSms>[];
+    }
+  }
+
   /// How many inbox messages the device reports, without reading their bodies.
   Future<int> countInbox() async {
     try {
       final int? count = await _channel.invokeMethod<int>('countInbox');
       return count ?? 0;
+    } on MissingPluginException {
+      return 0;
     } on PlatformException catch (error) {
       if (error.code == 'no_permission') {
         throw SmsPermissionException(error.message ?? 'SMS permission was not granted');
@@ -84,4 +102,10 @@ class SmsBridge {
       rethrow;
     }
   }
+
+  List<DeviceSms> _decode(List<dynamic> rows) => rows
+      .whereType<Map<dynamic, dynamic>>()
+      .map(DeviceSms.fromMap)
+      .where((DeviceSms s) => s.body.isNotEmpty)
+      .toList(growable: false);
 }

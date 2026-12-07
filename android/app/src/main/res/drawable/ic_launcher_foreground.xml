@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The mark: a 2x2 grid of signal tiles, one of them lit. It reads as "sorted
+     into cells" at 48px and as four tiles at 192px, which is the whole idea. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#56E1E6"
+        android:pathData="M36,36 h14 a3,3 0 0 1 3,3 v14 a3,3 0 0 1 -3,3 h-14 a3,3 0 0 1 -3,-3 v-14 a3,3 0 0 1 3,-3 z" />
+    <path
+        android:fillColor="#56E1E6"
+        android:pathData="M58,36 h14 a3,3 0 0 1 3,3 v14 a3,3 0 0 1 -3,3 h-14 a3,3 0 0 1 -3,-3 v-14 a3,3 0 0 1 3,-3 z"
+        android:fillAlpha="0.55" />
+    <path
+        android:fillColor="#A78BFA"
+        android:pathData="M36,58 h14 a3,3 0 0 1 3,3 v14 a3,3 0 0 1 -3,3 h-14 a3,3 0 0 1 -3,-3 v-14 a3,3 0 0 1 3,-3 z"
+        android:fillAlpha="0.55" />
+    <path
+        android:fillColor="#F472B6"
+        android:pathData="M58,58 h14 a3,3 0 0 1 3,3 v14 a3,3 0 0 1 -3,3 h-14 a3,3 0 0 1 -3,-3 v-14 a3,3 0 0 1 3,-3 z" />
+</vector>

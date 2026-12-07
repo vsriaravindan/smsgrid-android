@@ -1,16 +1,30 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- SMSGrid reads the device SMS inbox. That is the whole point: it replaces
          Microsoft SMS Organizer, which reads SMS. Nothing is uploaded — every
-         message is classified on the device and stored in local SQLite. -->
+         message is classified on the device and stored in local SQLite.
+
+         READ_CONTACTS used to be declared here and was never read by any code
+         path. It is gone: an unnecessary contact permission next to an SMS
+         permission is how an app gets flagged for a restricted-permission review. -->
     <uses-permission android:name="android.permission.READ_SMS"/>
     <uses-permission android:name="android.permission.RECEIVE_SMS"/>
-    <uses-permission android:name="android.permission.READ_CONTACTS"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- Reminder alarms. SCHEDULE_EXACT_ALARM can be revoked by the user on
+         Android 12+; ReminderScheduler falls back to an inexact alarm rather
+         than losing the reminder. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+    <!-- Re-arms alarms after a reboot, which AlarmManager otherwise drops. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
 
     <application
         android:label="SMSGrid"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:usesCleartextTraffic="false"
+        android:enableOnBackInvokedCallback="true">
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -30,14 +44,28 @@
             </intent-filter>
         </activity>
 
-        <!-- New-SMS receiver: classifies messages as they arrive, so the inbox is
-             already sorted the next time the app is opened. -->
+        <!-- New-SMS receiver. It buffers the message in-process; Dart drains that
+             buffer through the app.smsgrid/sms channel. -->
         <receiver
             android:name=".SmsReceiver"
             android:exported="true"
             android:permission="android.permission.BROADCAST_SMS">
             <intent-filter android:priority="999">
                 <action android:name="android.provider.Telephony.SMS_RECEIVED"/>
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".ReminderAlarmReceiver"
+            android:exported="false"/>
+
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                <action android:name="android.intent.action.QUICKBOOT_POWERON"/>
             </intent-filter>
         </receiver>
 

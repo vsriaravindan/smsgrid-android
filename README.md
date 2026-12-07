@@ -1,83 +1,155 @@
-# SMSGrid — an open-source Android SMS organizer
+# SMSGrid
 
-Microsoft retires **SMS Organizer on 17 January 2027**. This is that app rebuilt from scratch: a real
-Android app that reads your SMS, sorts it, pulls out OTPs, builds a passbook from bank messages and
-turns bills and parcels into reminders. Everything runs on the phone. No account, no server, no
-telemetry.
+An open-source Android SMS organizer. It reads your texts, ranks them by what needs you, lifts
+one-time codes out with a live countdown, builds a passbook from bank messages, and turns bills,
+tickets and parcels into reminders that actually notify you.
 
-## Download
+Everything runs on the phone. There is no account, no server, no analytics, and no `INTERNET`
+permission in the shipped APK.
 
-Grab `smsgrid-1.0.0.apk` from the [releases page](https://github.com/vsriaravindan/smsgrid-android/releases/latest)
-and install it. Android will ask you to allow installing from your file manager, then the app will ask
-for SMS permission with an explanation of why.
+## What changed in 1.1
 
-The APK bundles arm64, armv7 and x86_64, so one file works on any phone or emulator. It is a **debug
-signed release build** — installs fine, but Play Store distribution would need a release keystore.
+This release is a rebuild of the sorting and reminder engines, not a coat of paint.
 
-## What it does
+**The inbox now has an order, not just a direction.** Messages are ranked into five tiers — pinned,
+needs you today, unread, earlier, quiet — and the screen labels each group, so the top of the inbox
+is a to-do list rather than a log. The rule lives in `lib/src/core/sort.dart` and is written twice:
+once in Dart for the "why is this here" panel, once as a SQL `CASE` that fills an indexed column.
+`test/sort_test.dart` evaluates both over every seeded message and fails if they ever disagree.
 
-| Feature | Detail |
+- A live OTP, a bill due within a day, or a parcel arriving today outranks everything except a
+  message you starred.
+- Read marketing older than a week sinks to the bottom instead of competing for attention.
+- Ties break on recency and then row id, so the list never reshuffles itself between reloads.
+- The inbox pages instead of capping at 200 messages, and the previous cap is gone: 150 messages
+  are reachable in a test, and the sweep no longer stops at 3,000.
+
+**Reminders are now a system, not a list.**
+
+- A bill is only a reminder if it names a bill (or an amount) *and* has a due date. "Your KYC is due
+  for renewal" and "debited towards SIP AUTOPAY" no longer become pending bills.
+- A ticket is only a reminder if the message names a carrier. A chat that mentions a PNR is a chat.
+- Twelve statements for one card produce **one** reminder, not twelve: reminders are keyed on
+  (kind, issuer, due day) and restated dates within three days fold together.
+- A payment that matches an open bill closes it automatically.
+- Reminders fire a real Android notification a day before they are due, re-armed across reboots.
+- Muted senders are excluded from alarms. Due dates already a month past are dropped.
+- You can add, rename, snooze, settle and delete reminders by hand.
+
+**Defects that are simply fixed**
+
+- The new-SMS receiver buffered messages that nothing ever read. It now drains into the store, and
+  the app re-sweeps on resume and while it is in the foreground.
+- Imported messages are stored with the device's own read flag instead of always unread.
+- The OTP countdown was computed once per build and never ticked; it is now a real clock.
+- Dark mode survives a restart, and follows the system when you ask it to.
+- The schema has a migration path. Version 1 could only create; a version bump would have silently
+  stamped the new version onto the old table layout.
+- Search escapes `LIKE` wildcards, so `50%` no longer matches everything.
+- A sender rule learned from a correction applies across operator prefixes, so correcting
+  `AD-MYNTRA` also covers `VM-MYNTRA`.
+- Sender rules are matched by specificity rather than file order, so a bank's OTP cannot fall
+  through to the generic promotional catch-all because of where a line sits in `rules.json`.
+- Selectable category chips actually select. The old build drew two filter strips, one of them inert.
+- The launcher icon and launch window are no longer the stock Flutter template: the app no longer
+  flashes white before going dark.
+
+## The sort order
+
+| Tier | What lands here |
 | --- | --- |
-| Reads your real SMS | `content://sms/inbox` via ContentResolver, and a `SMS_RECEIVED` receiver for new messages |
-| 5-way sorting | Personal, Transactions, Orders, Promotions, Spam — with confidence and the evidence behind each call |
-| One-tap codes | OTPs with a live countdown; tap to copy, mark used |
-| Passbook | Debits, credits, balances and merchant rollups parsed from bank SMS |
-| Reminders | Bills, tickets and appointments with due dates, done and snooze |
-| Delivery tracking | Courier status as a stepper per parcel |
-| Teachable rules | Move a conversation and the app learns a sender rule that sticks |
-| Search | Across message text, senders and amounts |
+| Pinned | Anything you starred. Always first. |
+| Needs you today | A live unused OTP; a pending bill due within 24h, including overdue; a parcel out for delivery. |
+| Unread | Unread and ordinary. |
+| Earlier | Read, nothing outstanding. |
+| Quiet | Read promotions and spam older than seven days. |
 
-## Why the sorting is trustworthy
+Tap the sparkle/schedule button in the inbox header to switch to plain newest-first. The choice is
+remembered.
 
-The classifier and extractor are ports of a Python reference implementation covered by 184 tests. The
-port is verified against **110 golden cases** generated by running the real Python code over every seed
-message plus hand-written edge cases: `test/fixtures/golden.json` records the exact expected category,
-confidence and extracted entities, and `test/golden_test.dart` fails on any mismatch.
+## Privacy
 
-That test has teeth — changing the OTP duration constant by **one millisecond** produces 115 failures.
+- **No network code.** The release manifest has no `INTERNET` permission.
+- **Backup is off.** `allowBackup="false"` plus `dataExtractionRules` exclude the message database
+  from both cloud backup and device-to-device transfer.
+- **Two permissions at runtime.** SMS, and notifications if you want reminders. `READ_CONTACTS`,
+  which the previous build declared and never used, is gone.
+- **Read-only on your messages.** The app never sends, deletes or edits an SMS. "Hide" removes a
+  message from SMSGrid's own database only.
 
-```
-flutter test        # 223 passing
-```
-
-## Build it yourself
+## Build and test
 
 ```bash
+export PATH="$HOME/flutter/bin:$PATH"
 export ANDROID_HOME=$HOME/android-sdk
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+
 flutter pub get
+flutter analyze          # clean
+flutter test             # 275 tests
 flutter build apk --release
 # build/app/outputs/flutter-apk/app-release.apk
 ```
 
-The `assets/rules.json` and `assets/seed.json` files are copied from the Python repo, so both
-implementations classify from the same table.
+### Seeing the UI
+
+The screens are rendered from the real widgets against a real SQLite database, at phone and desktop
+width, and written to `test/goldens/`:
+
+```bash
+flutter test test/render_screens.dart --update-goldens
+```
+
+Then open the PNGs. This uses `FontLoader` to install the bundled typefaces, because the test
+environment's default font draws every glyph as a box — screenshots taken without it are useless for
+judging anything.
+
+## Test suite
+
+| Area | Count | What it covers |
+| --- | --- | --- |
+| Golden corpus | 223 | 110 category+confidence cases, 110 extraction cases, a coverage check, and 2 rule-table cases. |
+| Sort | 16 | Tier rules, total ordering, and Dart-vs-SQL agreement over every seeded message. |
+| Store | 24 | Real SQLite: idempotent ingest, pagination, `LIKE` escaping, reminder dedupe, payment auto-resolution, mute, migration from v1, demo-data removal. |
+| Reminders | 12 | What must *not* become a reminder, and what must. |
+
+Note on parity: reminders deliberately **diverge** from the Python reference. The reference turns a
+chat about tickets into a travel reminder and a completed SIP debit into a pending bill. The fixture
+still records what Python produced; `test/reminder_test.dart` asserts what this app does instead.
+
+## Honest limits
+
+- **Not run on a device or emulator.** This was built on a headless Linux box with no `/dev/kvm`, so
+  there is no emulator. Everything above is verified by unit tests, a real SQLite engine, a release
+  APK build, and rendered screenshots — not by using the app on a phone. The notification path
+  (`AlarmManager` → receiver → notification) compiles and is code-reviewed, but has not rung on a
+  real device.
+- **Google Play would reject it.** Play restricts `READ_SMS`/`RECEIVE_SMS` to the default SMS
+  handler, and this app deliberately cannot become one (it must never send or delete messages).
+  Sideloading works; the Play Store does not.
+- **New SMS while the app is closed** are picked up by the sweep on next open. There is no background
+  isolate; the receiver's buffer only covers the app being alive.
+- **Release builds are not minified.** Dart is AOT-compiled and tree-shaken; R8 is left off to avoid
+  shipping an unverifiable obfuscation change on a build that cannot be smoke-tested on a device.
+- **`package:flutter/material.dart` is deprecated** in this Flutter version in favour of a successor
+  package. The migration is suppressed per-file with a note rather than done blind.
 
 ## Layout
 
 ```
-lib/src/core/rules.dart      classifier — weighted evidence, user rules first
-lib/src/core/extract.dart    OTP / transaction / reminder / delivery extraction
-lib/src/data/store.dart      SQLite schema and queries (mirrors the Python schema)
-lib/src/data/sms_bridge.dart Dart side of the platform channel
-lib/src/app_state.dart       permission, sync sweep, demo inbox
-lib/src/ui/                  inbox, codes, money, reminders, tracking, rules, settings
-android/.../MainActivity.kt  ContentResolver inbox read (the only native surface)
-android/.../SmsReceiver.kt   SMS_RECEIVED → Dart
-tool/make_golden.py          regenerates the golden corpus from the Python reference
+lib/src/core/sort.dart        the ranking rule (Dart + SQL, held together by a test)
+lib/src/core/rules.dart       classifier — weighted evidence, user rules first, specificity-ordered
+lib/src/core/extract.dart     OTP / transaction / reminder / delivery extraction
+lib/src/data/store.dart       schema v2, migrations, queries, reminder lifecycle
+lib/src/ui/design.dart        palette, type scale, surfaces and primitives
+lib/src/ui/shell.dart         adaptive shell — rail on wide, bar on phone
+lib/src/ui/*_screen.dart      inbox, codes, money, due, settings
+android/.../MainActivity.kt   ContentResolver inbox read + channel wiring
+android/.../SmsReceiver.kt    SMS_RECEIVED → in-process buffer → Dart
+android/.../ReminderScheduler.kt  AlarmManager scheduling, persisted across reboots
+test/render_screens.dart      the screenshot harness described above
 ```
 
-## Honest limits
+## Licence
 
-- **Not tested on a physical device.** It was built and statically verified on a headless Linux box
-  with no `/dev/kvm`, so no emulator was available either. The SMS read path follows the standard
-  ContentResolver contract and the receiver is a plain `SMS_RECEIVED` handler, but "it builds and the
-  manifest is correct" is not the same as "I saw it run". If something misbehaves on your phone, the
-  UI error text will say what failed.
-- **New messages are classified on next open.** The receiver buffers an arriving SMS and hands it to
-  Dart, but a full background isolate is not wired yet, so a message that arrives while the app is
-  closed is picked up by the sync sweep when you next open it. Nothing is ever missed — only the
-  sorting is deferred.
-- **Maps to a real SMS app's data, not a replacement for your SMS app.** It reads; it never sends,
-  deletes or edits a message.
-- **Android only.** No iOS build: the SMS APIs it depends on do not exist there.
+MIT.

@@ -1,0 +1,490 @@
+/// The adaptive shell: a rail on wide screens, a bar on phones.
+///
+/// Five destinations, not seven. Tracking folded into Reminders (a parcel is a
+/// reminder with a stepper) and Rules folded into Settings (a rule is
+/// configuration), which removed the duplicated category strip the previous
+/// build carried under the inbox and the cramped seven-item bar underneath it.
+library;
+
+// ignore_for_file: deprecated_member_use
+// `package:flutter/material.dart` is deprecated in favour of a successor
+// package that is newer than this app's dependency floor. Migrating is a
+// separate change from this one; suppressing it locally keeps `analyze`
+// honest about everything else.
+import 'package:flutter/material.dart';
+
+import '../app_state.dart';
+import 'codes_screen.dart';
+import 'design.dart';
+import 'inbox_screen.dart';
+import 'money_screen.dart';
+import 'reminders_screen.dart';
+import 'settings_screen.dart';
+
+class AppShell extends StatefulWidget {
+  const AppShell({super.key, required this.state});
+
+  final AppState state;
+
+  @override
+  State<AppShell> createState() => _AppShellState();
+}
+
+class _AppShellState extends State<AppShell> {
+  int _index = 0;
+
+  static const List<_Dest> _destinations = <_Dest>[
+    _Dest('Inbox', Icons.inbox_outlined, Icons.inbox_rounded),
+    _Dest('Codes', Icons.password_outlined, Icons.password_rounded),
+    _Dest('Money', Icons.account_balance_wallet_outlined, Icons.account_balance_wallet_rounded),
+    _Dest('Due', Icons.event_note_outlined, Icons.event_note_rounded),
+    _Dest('Settings', Icons.tune_outlined, Icons.tune_rounded),
+  ];
+
+  Widget _screen(int index) {
+    switch (index) {
+      case 1:
+        return CodesScreen(state: widget.state);
+      case 2:
+        return MoneyScreen(state: widget.state);
+      case 3:
+        return RemindersScreen(state: widget.state);
+      case 4:
+        return SettingsScreen(state: widget.state);
+      default:
+        return InboxScreen(state: widget.state);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Skin skin = SkinScope.of(context);
+    final Widget body = AnimatedSwitcher(
+      duration: const Duration(milliseconds: 220),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      transitionBuilder: (Widget child, Animation<double> animation) {
+        return FadeTransition(
+          opacity: animation,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, 0.02),
+              end: Offset.zero,
+            ).animate(animation),
+            child: child,
+          ),
+        );
+      },
+      child: KeyedSubtree(
+        key: ValueKey<int>(_index),
+        child: _screen(_index),
+      ),
+    );
+
+    return Aurora(
+      // The rail and the bottom bar contain ink controls and are not inside a
+      // PageFrame, so the shell itself has to provide the Material ancestor.
+      child: Material(
+        type: MaterialType.transparency,
+        child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          final bool wide = constraints.maxWidth >= 940;
+          if (wide) {
+            return Row(
+              children: <Widget>[
+                _Rail(
+                  destinations: _destinations,
+                  index: _index,
+                  onSelect: (int i) => setState(() => _index = i),
+                ),
+                Expanded(child: body),
+              ],
+            );
+          }
+          return Column(
+            children: <Widget>[
+              Expanded(child: body),
+              _Bar(
+                destinations: _destinations,
+                index: _index,
+                unread: widget.state.unreadCount,
+                onSelect: (int i) => setState(() => _index = i),
+                skin: skin,
+              ),
+            ],
+          );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _Dest {
+  const _Dest(this.label, this.icon, this.activeIcon);
+  final String label;
+  final IconData icon;
+  final IconData activeIcon;
+}
+
+/// Safe area + a readable measure. On a 1440px window the content does not
+/// stretch to 1300 characters wide; it sits in a 1060px column.
+class PageFrame extends StatelessWidget {
+  const PageFrame({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    // The screens paint their own backgrounds, so there is no Scaffold here — but
+    // InkWell and every Material control need a Material ancestor to draw onto.
+    // A transparent one at this level keeps ink splashes working without adding a
+    // surface that would paint over the aurora.
+    return Material(
+      type: MaterialType.transparency,
+      child: SafeArea(
+        bottom: false,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1060),
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The screen header: a big title, an optional caption, and actions.
+class ScreenHeader extends StatelessWidget {
+  const ScreenHeader({
+    super.key,
+    required this.title,
+    this.caption,
+    this.actions = const <Widget>[],
+    this.trailing,
+  });
+
+  final String title;
+  final String? caption;
+  final List<Widget> actions;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final Skin skin = SkinScope.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                ShaderMask(
+                  blendMode: BlendMode.srcIn,
+                  shaderCallback: (Rect bounds) => LinearGradient(
+                    colors: <Color>[skin.text, skin.text.withValues(alpha: 0.82)],
+                  ).createShader(bounds),
+                  child: Text(title, style: Typo.hero(skin.text)),
+                ),
+                if (caption != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(caption!, style: Typo.body(skin.textDim, size: 12.5)),
+                  ),
+              ],
+            ),
+          ),
+          ...actions,
+          ?trailing,
+        ],
+      ),
+    );
+  }
+}
+
+/// A round, glassy icon button.
+class RoundButton extends StatelessWidget {
+  const RoundButton({
+    super.key,
+    required this.icon,
+    required this.onPressed,
+    this.tooltip,
+    this.color,
+    this.badge,
+  });
+
+  final IconData icon;
+  final VoidCallback? onPressed;
+  final String? tooltip;
+  final Color? color;
+  final int? badge;
+
+  @override
+  Widget build(BuildContext context) {
+    final Skin skin = SkinScope.of(context);
+    final Color tint = color ?? skin.textDim;
+    final Widget button = Material(
+      color: Colors.transparent,
+      shape: const CircleBorder(),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onPressed,
+        child: Container(
+          width: 40,
+          height: 40,
+          margin: const EdgeInsets.only(left: 6),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: skin.surface.withValues(alpha: 0.7),
+            border: Border.all(color: skin.line),
+          ),
+          child: Icon(icon, size: 18, color: tint),
+        ),
+      ),
+    );
+    final Widget withBadge = badge == null || badge == 0
+        ? button
+        : Stack(
+            clipBehavior: Clip.none,
+            children: <Widget>[
+              button,
+              Positioned(
+                right: 0,
+                top: 0,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: skin.accent2,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: skin.bg, width: 1.5),
+                  ),
+                  child: Text(
+                    '$badge',
+                    style: Typo.num(skin.bg, size: 9, weight: FontWeight.w700),
+                  ),
+                ),
+              ),
+            ],
+          );
+    if (tooltip == null) return withBadge;
+    return Tooltip(message: tooltip!, child: withBadge);
+  }
+}
+
+class _Bar extends StatelessWidget {
+  const _Bar({
+    required this.destinations,
+    required this.index,
+    required this.onSelect,
+    required this.skin,
+    required this.unread,
+  });
+
+  final List<_Dest> destinations;
+  final int index;
+  final ValueChanged<int> onSelect;
+  final Skin skin;
+  final int unread;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(skin.surface.withValues(alpha: 0.94), skin.bg),
+        border: Border(top: BorderSide(color: skin.line)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 62,
+          child: Row(
+            children: <Widget>[
+              for (int i = 0; i < destinations.length; i++)
+                Expanded(
+                  child: _BarItem(
+                    dest: destinations[i],
+                    selected: i == index,
+                    skin: skin,
+                    badge: i == 0 ? unread : 0,
+                    onTap: () => onSelect(i),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BarItem extends StatelessWidget {
+  const _BarItem({
+    required this.dest,
+    required this.selected,
+    required this.skin,
+    required this.onTap,
+    required this.badge,
+  });
+
+  final _Dest dest;
+  final bool selected;
+  final Skin skin;
+  final VoidCallback onTap;
+  final int badge;
+
+  @override
+  Widget build(BuildContext context) {
+    final Color tint = selected ? skin.accent : skin.textFaint;
+    return InkWell(
+      onTap: onTap,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: <Widget>[
+          Stack(
+            clipBehavior: Clip.none,
+            children: <Widget>[
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(999),
+                  color: selected ? skin.accent.withValues(alpha: 0.12) : Colors.transparent,
+                ),
+                child: Icon(selected ? dest.activeIcon : dest.icon, size: 20, color: tint),
+              ),
+              if (badge > 0)
+                Positioned(
+                  right: -2,
+                  top: -5,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    constraints: const BoxConstraints(minWidth: 15),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: skin.accent2,
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(color: skin.bg, width: 1.2),
+                    ),
+                    child: Text(
+                      badge > 99 ? '99+' : '$badge',
+                      style: Typo.num(
+                        Colors.white,
+                        size: 8.5,
+                        weight: FontWeight.w700,
+                        tracking: 0,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            dest.label,
+            style: Typo.body(tint, size: 10, height: 1.1, weight: selected ? FontWeight.w600 : FontWeight.w500),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Rail extends StatelessWidget {
+  const _Rail({required this.destinations, required this.index, required this.onSelect});
+
+  final List<_Dest> destinations;
+  final int index;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final Skin skin = SkinScope.of(context);
+    return Container(
+      width: 92,
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(skin.surface.withValues(alpha: 0.55), skin.bg),
+        border: Border(right: BorderSide(color: skin.line)),
+      ),
+      child: SafeArea(
+        child: Column(
+          children: <Widget>[
+            const SizedBox(height: 18),
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(11),
+                gradient: skin.accentSweep,
+              ),
+              child: const Icon(Icons.grid_view_rounded, size: 18, color: Color(0xFF05070C)),
+            ),
+            const SizedBox(height: 22),
+            for (int i = 0; i < destinations.length; i++)
+              _RailItem(
+                dest: destinations[i],
+                selected: i == index,
+                skin: skin,
+                onTap: () => onSelect(i),
+              ),
+            const Spacer(),
+            const SizedBox(height: 16),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RailItem extends StatelessWidget {
+  const _RailItem({
+    required this.dest,
+    required this.selected,
+    required this.skin,
+    required this.onTap,
+  });
+
+  final _Dest dest;
+  final bool selected;
+  final Skin skin;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final Color tint = selected ? skin.accent : skin.textFaint;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 170),
+          height: 56,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            color: selected ? skin.accent.withValues(alpha: 0.10) : Colors.transparent,
+            border: Border.all(
+              color: selected ? skin.accent.withValues(alpha: 0.35) : Colors.transparent,
+            ),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(selected ? dest.activeIcon : dest.icon, size: 19, color: tint),
+              const SizedBox(height: 4),
+              Text(
+                dest.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Typo.body(tint, size: 9.5, height: 1.1),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,184 @@
+package app.smsgrid.smsgrid
+
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** One scheduled reminder. */
+data class ReminderAlarm(
+    val id: Int,
+    val at: Long,
+    val title: String,
+    val body: String,
+)
+
+/**
+ * Schedules reminders as real Android alarms.
+ *
+ * The Dart side owns the reminder rows; this object owns the clock. It keeps its
+ * own copy of everything it armed in SharedPreferences, because after a reboot
+ * there is no Flutter engine to ask — the alarms are gone and something has to
+ * know they existed. [rearm] replays that copy on boot.
+ *
+ * Exactness is a request, not a right. Android 12+ lets the user revoke
+ * `SCHEDULE_EXACT_ALARM` per app, so every arm goes through
+ * [AlarmManager.canScheduleExactAlarms] and falls back to an inexact alarm rather
+ * than throwing `SecurityException` and losing the reminder entirely.
+ */
+object ReminderScheduler {
+
+    private const val PREFS = "smsgrid_alarms"
+    private const val KEY = "alarms"
+    const val CHANNEL_ID = "smsgrid_reminders"
+    const val EXTRA_ID = "reminder_id"
+
+    fun ensureChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Reminders",
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "Bills, tickets and parcels found in your SMS"
+            enableVibration(true)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    /** Replace every armed alarm with [alarms]. */
+    fun sync(context: Context, alarms: List<ReminderAlarm>) {
+        cancelAll(context)
+        store(context, alarms)
+        ensureChannel(context)
+        alarms.forEach { arm(context, it) }
+    }
+
+    fun cancelAll(context: Context) {
+        val manager = context.getSystemService(AlarmManager::class.java)
+        stored(context).forEach { manager?.cancel(pendingIntent(context, it.id)) }
+        store(context, emptyList())
+        context.getSystemService(NotificationManager::class.java)?.cancelAll()
+    }
+
+    /** Re-arm everything still in the future. Called after boot and app update. */
+    fun rearm(context: Context) {
+        val now = System.currentTimeMillis()
+        val future = stored(context).filter { it.at > now }
+        store(context, future)
+        ensureChannel(context)
+        future.forEach { arm(context, it) }
+    }
+
+    /** Drop one alarm after it has fired, so a reboot cannot repeat it. */
+    fun forget(context: Context, id: Int) {
+        store(context, stored(context).filterNot { it.id == id })
+    }
+
+    private fun arm(context: Context, alarm: ReminderAlarm) {
+        if (alarm.at <= System.currentTimeMillis()) return
+        val manager = context.getSystemService(AlarmManager::class.java) ?: return
+        val pending = pendingIntent(context, alarm.id)
+        val canBeExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            manager.canScheduleExactAlarms()
+        try {
+            if (canBeExact) {
+                manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, alarm.at, pending)
+            } else {
+                manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, alarm.at, pending)
+            }
+        } catch (_: SecurityException) {
+            // Permission revoked between the check and the call. An inexact alarm
+            // that arrives within the hour beats no reminder at all.
+            manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, alarm.at, pending)
+        }
+    }
+
+    fun notify(context: Context, alarm: ReminderAlarm) {
+        ensureChannel(context)
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val open = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_ID, alarm.id)
+        }
+        val contentIntent = PendingIntent.getActivity(
+            context,
+            alarm.id,
+            open,
+            PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag(),
+        )
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(context, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(context)
+        }
+        builder
+            .setContentTitle(alarm.title)
+            .setContentText(alarm.body)
+            .setSmallIcon(context.applicationInfo.icon)
+            .setAutoCancel(true)
+            .setContentIntent(contentIntent)
+            .setWhen(alarm.at)
+        manager.notify(alarm.id, builder.build())
+    }
+
+    private fun pendingIntent(context: Context, id: Int): PendingIntent {
+        val intent = Intent(context, ReminderAlarmReceiver::class.java).apply {
+            putExtra(EXTRA_ID, id)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            id,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag(),
+        )
+    }
+
+    private fun immutableFlag(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+
+    fun stored(context: Context): List<ReminderAlarm> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY, null) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                ReminderAlarm(
+                    id = item.optInt("id"),
+                    at = item.optLong("at"),
+                    title = item.optString("title"),
+                    body = item.optString("body"),
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun store(context: Context, alarms: List<ReminderAlarm>) {
+        val array = JSONArray()
+        alarms.forEach { alarm ->
+            array.put(
+                JSONObject()
+                    .put("id", alarm.id)
+                    .put("at", alarm.at)
+                    .put("title", alarm.title)
+                    .put("body", alarm.body)
+            )
+        }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY, array.toString())
+            .apply()
+    }
+}

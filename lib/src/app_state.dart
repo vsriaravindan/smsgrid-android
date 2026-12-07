@@ -1,30 +1,64 @@
-/// App-wide state: the store, the rule engine, and the sweep that keeps the
-/// local database in step with the device inbox.
+/// App-wide state: the store, the rule engine, the sweep that keeps the local
+/// database in step with the device inbox, and the preferences the UI reads.
+///
+/// One [AppState] instance is created in `main.dart` and passed down. Screens do
+/// not own data; they read it through here and re-read after a mutation, which is
+/// why every mutating method ends with a refresh instead of leaving stale counts
+/// on screen.
 library;
 
 import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart' show MissingPluginException, rootBundle;
 import 'package:permission_handler/permission_handler.dart';
 
 import 'core/rules.dart';
+import 'data/notifications.dart';
 import 'data/sms_bridge.dart';
 import 'data/store.dart';
 
 /// Where the app is in its lifecycle, used to drive the first-run screen.
-enum AppPhase { loading, needsPermission, permissionDenied, ready, error }
+enum AppPhase {
+  loading,
+  needsPermission,
+  permissionDenied,
 
+  /// Denied with "don't ask again" — a request now returns instantly, so the UI
+  /// has to send the user to system settings instead of re-prompting forever.
+  permissionPermanentlyDenied,
+  ready,
+  error,
+}
+
+/// Theme preference. Three states, because "follow the system" is the default
+/// people expect and a boolean cannot express it.
+enum AppThemeMode { system, light, dark }
+
+/// Inbox ordering mode, persisted with the preference that names it.
+enum SortMode { smart, newest }
+
+const String _kThemeKey = 'theme_mode';
+const String _kSortKey = 'sort_mode';
+const String _kNotifyKey = 'notify_enabled';
+
+// ignore_for_file: prefer_initializing_formals
 class AppState extends ChangeNotifier {
-  AppState({Store? store, SmsBridge? bridge, RulesEngine? engine})
-      : _store = store,
+  AppState({
+    Store? store,
+    SmsBridge? bridge,
+    RulesEngine? engine,
+    NotificationBridge? notifications,
+  })  : _store = store,
         _bridge = bridge ?? SmsBridge(),
-        _engine = engine;
+        _engine = engine,
+        _notifications = notifications ?? NotificationBridge();
 
   Store? _store;
   final SmsBridge _bridge;
   RulesEngine? _engine;
+  final NotificationBridge _notifications;
 
   AppPhase phase = AppPhase.loading;
   String? error;
@@ -34,6 +68,17 @@ class AppState extends ChangeNotifier {
   int lastImported = 0;
   int deviceCount = 0;
   int localCount = 0;
+  int unreadCount = 0;
+
+  AppThemeMode themeMode = AppThemeMode.system;
+  SortMode sortMode = SortMode.smart;
+  bool notificationsEnabled = true;
+
+  Timer? _watchTimer;
+
+  /// True once a sync has completed at least once, so the UI can distinguish
+  /// "no messages yet" from "we have not looked yet".
+  bool synced = false;
 
   Store get store {
     final Store? s = _store;
@@ -47,13 +92,19 @@ class AppState extends ChangeNotifier {
     return e;
   }
 
-  /// Load the ruleset and open the database. Safe to call more than once.
+  bool get isReady => _store != null && _engine != null;
+
+  /// Load preferences, the ruleset and the database. Safe to call repeatedly.
   Future<void> boot() async {
+    if (isReady) return;
     phase = AppPhase.loading;
     notifyListeners();
     try {
       _engine ??= RulesEngine.fromJsonString(await rootBundle.loadString('assets/rules.json'));
       _store ??= await Store.open();
+      await _loadPrefs();
+      await store.rerank();
+      await refreshCounts();
       phase = AppPhase.ready;
     } catch (e) {
       phase = AppPhase.error;
@@ -62,9 +113,61 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _loadPrefs() async {
+    final String? theme = await store.getSetting(_kThemeKey);
+    themeMode = AppThemeMode.values.firstWhere(
+      (AppThemeMode m) => m.name == theme,
+      orElse: () => AppThemeMode.dark,
+    );
+    final String? sort = await store.getSetting(_kSortKey);
+    sortMode = SortMode.values.firstWhere(
+      (SortMode m) => m.name == sort,
+      orElse: () => SortMode.smart,
+    );
+    notificationsEnabled = (await store.getSetting(_kNotifyKey)) != 'false';
+  }
+
+  Future<void> setThemeMode(AppThemeMode mode) async {
+    if (themeMode == mode) return;
+    themeMode = mode;
+    notifyListeners();
+    await store.setSetting(_kThemeKey, mode.name);
+  }
+
+  Future<void> setSortMode(SortMode mode) async {
+    if (sortMode == mode) return;
+    sortMode = mode;
+    notifyListeners();
+    await store.setSetting(_kSortKey, mode.name);
+  }
+
+  Future<void> setNotificationsEnabled(bool enabled) async {
+    notificationsEnabled = enabled;
+    notifyListeners();
+    await store.setSetting(_kNotifyKey, enabled ? 'true' : 'false');
+    if (enabled) {
+      await Permission.notification.request();
+      await scheduleReminders();
+    } else {
+      await _notifications.cancelAll();
+    }
+  }
+
+  /// Show the permission explainer instead of prompting on launch.
+  void showPermissionGate() {
+    if (phase == AppPhase.ready) return;
+    phase = AppPhase.needsPermission;
+    notifyListeners();
+  }
+
   /// Ask for SMS permission, then read the inbox. Returns true when granted.
   Future<bool> requestPermissionAndSync() async {
     final PermissionStatus status = await Permission.sms.request();
+    if (status.isPermanentlyDenied) {
+      phase = AppPhase.permissionPermanentlyDenied;
+      notifyListeners();
+      return false;
+    }
     if (!status.isGranted) {
       phase = AppPhase.permissionDenied;
       notifyListeners();
@@ -76,38 +179,49 @@ class AppState extends ChangeNotifier {
     return true;
   }
 
-  /// Re-sweep the device inbox into the local store.
+  /// Re-check permission without prompting, for resuming from the background.
+  Future<void> resume() async {
+    if (!isReady) return;
+    if (await Permission.sms.status.isGranted) {
+      await syncInbox();
+    }
+    await store.rerank();
+    await refreshCounts();
+    notifyListeners();
+  }
+
+  /// Sweep new messages from the device into the local store.
   ///
-  /// Idempotent: `ingest` keys on the platform message id, so a second sweep
-  /// writes nothing new. [full] re-reads everything rather than only the tail.
+  /// Two sources, in this order: whatever `SmsReceiver` buffered while the app
+  /// was running (so an OTP appears the second it lands), then the inbox itself
+  /// from the newest local timestamp (so nothing buffered before the process
+  /// started is missed). `ingest` keys on the platform id, so overlapping the two
+  /// costs a lookup and never duplicates a row.
   Future<void> syncInbox({bool full = false, int limit = 3000}) async {
-    if (_store == null || _engine == null) await boot();
+    if (!isReady) await boot();
     if (busy) return;
     busy = true;
     notifyListeners();
 
     try {
       final List<UserRule> rules = await store.userRules();
+      // Clear the receiver's buffer, but do not insert from it: those entries
+      // carry a synthesised id, while the ContentResolver sweep below carries the
+      // platform id. Ingesting both would store one physical SMS twice.
+      await _bridge.drainPending();
       final int? since = full ? null : await _newestLocalTimestamp();
-      final List<DeviceSms> messages = await _bridge.readInbox(limit: limit, since: since);
+      final List<DeviceSms> fromInbox = await _bridge.readInbox(limit: limit, since: since);
 
       int imported = 0;
-      for (final DeviceSms sms in messages) {
-        final bool added = await store.ingest(
-          externalId: 'sms_${sms.id}',
-          sender: sms.address,
-          body: sms.body,
-          receivedAt: sms.date,
-          engine: engine,
-          userRules: rules,
-        );
-        if (added) imported++;
+      for (final DeviceSms sms in fromInbox) {
+        if (await _ingestOne(sms, rules)) imported++;
       }
 
-      // Re-classify anything the user has not corrected, so a rules update or a
-      // new user rule takes effect without a reinstall.
       lastImported = imported;
-      localCount = await store.messageCount();
+      synced = true;
+      await store.resolveDeliveredParcels();
+      await store.rerank();
+      await refreshCounts();
       try {
         deviceCount = await _bridge.countInbox();
       } catch (_) {
@@ -115,6 +229,7 @@ class AppState extends ChangeNotifier {
       }
       phase = AppPhase.ready;
       error = null;
+      await scheduleReminders();
     } on SmsPermissionException catch (e) {
       phase = AppPhase.needsPermission;
       error = e.message;
@@ -140,6 +255,52 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
+  /// Delete just the seeded demo rows.
+  Future<int> removeDemoData() async {
+    final int removed = await store.removeDemoData();
+    await refreshCounts();
+    notifyListeners();
+    return removed;
+  }
+
+  /// Re-run the classifier over everything the user has not personally
+  /// corrected, so editing a rule takes effect on the messages already stored.
+  ///
+  /// A user correction writes `confidence = 1.0`, which is the marker that a
+  /// human decided this one; everything else is fair game for a re-sort.
+  Future<int> reclassifyAll() async {
+    final List<UserRule> rules = await store.userRules();
+    final List<Map<String, Object?>> rows = await store.db.query(
+      'messages',
+      columns: <String>['id', 'sender', 'body', 'category', 'thread_id'],
+      where: 'confidence < 1.0 AND deleted = 0',
+    );
+    int changed = 0;
+    await store.db.transaction((txn) async {
+      for (final Map<String, Object?> row in rows) {
+        final Classification verdict = engine.classify(
+          row['sender'] as String? ?? '',
+          row['body'] as String? ?? '',
+          userRules: rules,
+        );
+        if (verdict.category == row['category']) continue;
+        await txn.update(
+          'messages',
+          <String, Object?>{'category': verdict.category, 'confidence': verdict.confidence},
+          where: 'id = ?',
+          whereArgs: <Object?>[row['id']],
+        );
+        changed++;
+      }
+    });
+    if (changed > 0) {
+      await store.rerank();
+      await refreshCounts();
+      notifyListeners();
+    }
+    return changed;
+  }
+
   /// Load the bundled demo inbox, for a phone with no SMS or a cautious user who
   /// wants to see what the app does before granting permission.
   Future<void> loadDemoMessages() async {
@@ -152,7 +313,8 @@ class AppState extends ChangeNotifier {
           : (decoded as Map<String, dynamic>)['messages'] as List<dynamic>;
       final List<UserRule> rules = await store.userRules();
 
-      for (final dynamic item in rows) {
+      for (int index = 0; index < rows.length; index++) {
+        final dynamic item = rows[index];
         final Map<String, dynamic> m = item as Map<String, dynamic>;
         final String sender = (m['sender'] ?? '') as String;
         final String body = (m['body'] ?? '') as String;
@@ -163,12 +325,20 @@ class AppState extends ChangeNotifier {
           sender: sender,
           body: body,
           receivedAt: receivedAt,
+          // A demo inbox where all 86 rows scream "unread" is not a demo of
+          // anything; most of it is read, with a few left to look at.
+          read: index % 6 != 0,
           engine: engine,
           userRules: rules,
         );
       }
-      localCount = await store.messageCount();
+      synced = true;
+      await store.resolveDeliveredParcels();
+      await store.rerank();
+      await refreshCounts();
       phase = AppPhase.ready;
+      error = null;
+      await scheduleReminders();
     } catch (e) {
       error = e.toString();
     } finally {
@@ -183,14 +353,97 @@ class AppState extends ChangeNotifier {
         DateTime.now().millisecondsSinceEpoch;
   }
 
-  Future<void> refresh() async {
+  Future<bool> _ingestOne(DeviceSms sms, List<UserRule> rules) {
+    return store.ingest(
+      externalId: 'sms_${sms.id}',
+      sender: sms.address,
+      body: sms.body,
+      receivedAt: sms.date,
+      read: sms.read,
+      engine: engine,
+      userRules: rules,
+    );
+  }
+
+  /// Poll the native SMS buffer while the app is in the foreground.
+  ///
+  /// A full background isolate is the proper fix for "message arrived while the
+  /// app was closed", and the next sync covers that case. This covers the case
+  /// that actually annoys people: an OTP lands while the app is open and the
+  /// screen sits there stale. Draining is a cheap channel call, so six seconds is
+  /// imperceptible and costs nothing.
+  void startWatching() {
+    _watchTimer ??= Timer.periodic(const Duration(seconds: 6), (_) => drainPending());
+  }
+
+  void stopWatching() {
+    _watchTimer?.cancel();
+    _watchTimer = null;
+  }
+
+  /// Treat a buffered arrival as a signal, then run the normal sweep.
+  Future<void> drainPending() async {
+    if (!isReady || busy) return;
+    final List<DeviceSms> arrivals = await _bridge.drainPending();
+    if (arrivals.isEmpty) return;
+    await syncInbox();
+  }
+
+  Future<void> refreshCounts() async {
     localCount = await store.messageCount();
+    unreadCount = await store.unreadCount();
     notifyListeners();
   }
 
+  Future<void> refresh() => refreshCounts();
+
+  /// Push the pending reminders to the platform alarm scheduler.
+  Future<void> scheduleReminders() async {
+    if (!notificationsEnabled) return;
+    // Android 13+ needs an explicit grant before a notification can be posted.
+    // Asked for at the moment it becomes meaningful, not on first launch.
+    await _ensureNotificationPermission();
+    final List<Map<String, Object?>> rows = await store.schedulableReminders();
+    final List<ReminderAlarm> alarms = <ReminderAlarm>[];
+    for (final Map<String, Object?> r in rows) {
+      final int? at = (r['notify_at'] as num?)?.toInt();
+      if (at == null) continue;
+      final String title = (r['title'] as String?) ?? 'Reminder';
+      final String? due = r['due_at'] == null ? null : _formatDue((r['due_at'] as num).toInt());
+      alarms.add(ReminderAlarm(
+        id: (r['id'] as num).toInt(),
+        atMs: at,
+        title: title,
+        body: due == null ? 'SMSGrid reminder' : 'Due $due',
+      ));
+    }
+    await _notifications.sync(alarms);
+  }
+
+  Future<void> _ensureNotificationPermission() async {
+    try {
+      final PermissionStatus status = await Permission.notification.status;
+      if (status.isDenied) await Permission.notification.request();
+    } on MissingPluginException {
+      // No platform channels (tests, desktop).
+    }
+  }
+
+  String _formatDue(int epochMs) {
+    final DateTime d = DateTime.fromMillisecondsSinceEpoch(epochMs);
+    const List<String> months = <String>[
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final String hour = (d.hour % 12 == 0 ? 12 : d.hour % 12).toString();
+    final String minute = d.minute.toString().padLeft(2, '0');
+    return '${d.day} ${months[d.month - 1]}, $hour:$minute ${d.hour < 12 ? 'am' : 'pm'}';
+  }
+
   @override
-  Future<void> dispose() async {
-    await _store?.close();
+  void dispose() {
+    stopWatching();
+    unawaited(_store?.close());
     super.dispose();
   }
 }

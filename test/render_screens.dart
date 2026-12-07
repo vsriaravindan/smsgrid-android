@@ -1,0 +1,280 @@
+/// Renders the real screens at phone and desktop widths and writes PNGs.
+///
+/// This is the evidence step, not a test: it seeds a real SQLite database from
+/// the bundled demo corpus, boots the real widgets, and captures what a user
+/// would see. Real TTFs are loaded through [FontLoader] because the test
+/// environment's default font draws every glyph as a box, which would make the
+/// screenshots useless for judging anything.
+///
+///   flutter test test/render_screens.dart --update-goldens
+///
+/// Then open test/goldens/*.png and look at them.
+library;
+
+// ignore_for_file: deprecated_member_use
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'package:smsgrid/src/app_state.dart';
+import 'package:smsgrid/src/core/rules.dart';
+import 'package:smsgrid/src/data/store.dart';
+import 'package:smsgrid/src/ui/codes_screen.dart';
+import 'package:smsgrid/src/ui/design.dart';
+import 'package:smsgrid/src/ui/inbox_screen.dart';
+import 'package:smsgrid/src/ui/money_screen.dart';
+import 'package:smsgrid/src/ui/reminders_screen.dart';
+import 'package:smsgrid/src/ui/settings_screen.dart';
+import 'package:smsgrid/src/ui/shell.dart';
+
+const Size kPhone = Size(390, 844);
+const Size kDesktop = Size(1440, 900);
+
+Future<void> loadFonts() async {
+  Future<void> family(String name, List<String> files) async {
+    final FontLoader loader = FontLoader(name);
+    for (final String file in files) {
+      loader.addFont(rootBundle.load(file));
+    }
+    await loader.load();
+  }
+
+  await family('Inter', <String>[
+    'assets/fonts/Inter-Regular.ttf',
+    'assets/fonts/Inter-Medium.ttf',
+    'assets/fonts/Inter-SemiBold.ttf',
+    'assets/fonts/Inter-Bold.ttf',
+  ]);
+  await family('SpaceGrotesk', <String>[
+    'assets/fonts/SpaceGrotesk-Medium.ttf',
+    'assets/fonts/SpaceGrotesk-Bold.ttf',
+  ]);
+  await family('JetBrainsMono', <String>[
+    'assets/fonts/JetBrainsMono-Regular.ttf',
+    'assets/fonts/JetBrainsMono-SemiBold.ttf',
+  ]);
+  // Without this every Icon renders as an empty box.
+  await family('MaterialIcons', <String>['fonts/MaterialIcons-Regular.otf']);
+}
+
+/// A populated, believable inbox: the shipped demo corpus plus a handful of
+/// messages dated "now", so the code countdown and the due-today tiers are not
+/// empty in the screenshots.
+Future<AppState> seed() async {
+  final Store store = await Store.open(path: inMemoryDatabasePath);
+  final RulesEngine engine =
+      RulesEngine.fromJsonString(File('assets/rules.json').readAsStringSync());
+  final dynamic decoded = jsonDecode(File('assets/seed.json').readAsStringSync());
+  final List<dynamic> rows =
+      decoded is List ? decoded : (decoded as Map<String, dynamic>)['messages'] as List<dynamic>;
+  final int now = DateTime.now().millisecondsSinceEpoch;
+
+  for (int i = 0; i < rows.length; i++) {
+    final Map<String, dynamic> m = rows[i] as Map<String, dynamic>;
+    await store.ingest(
+      externalId: 'demo_$i',
+      sender: (m['sender'] ?? '') as String,
+      body: (m['body'] ?? '') as String,
+      receivedAt: DateTime.tryParse((m['received_at'] ?? '') as String)
+              ?.millisecondsSinceEpoch ??
+          now,
+      read: i % 5 != 0,
+      engine: engine,
+    );
+  }
+
+  // Live OTPs and an arriving parcel, so Codes and Due are not empty.
+  final List<Map<String, Object?>> fresh = <Map<String, Object?>>[
+    <String, Object?>{
+      'sender': 'VM-HDFCBK',
+      'body': '482913 is your OTP for net banking login. Valid for 10 minutes. '
+          'Do not share this code with anyone, including bank staff.',
+      'ago': 40000,
+    },
+    <String, Object?>{
+      'sender': 'VM-AMZNIN',
+      'body': 'Your Amazon package with OTP 8842 is out for delivery and will be '
+          'delivered today by 6 PM.',
+      'ago': 900000,
+    },
+    <String, Object?>{
+      'sender': 'VM-SBIINB',
+      'body': 'Your SBI credit card bill of Rs 12,480 is due on '
+          '${_inDays(2)}. Pay now to avoid late fees.',
+      'ago': 5400000,
+    },
+    <String, Object?>{
+      'sender': '+919845012345',
+      'body': 'Are we still on for dinner on Saturday? Booked the usual place.',
+      'ago': 3600000,
+    },
+  ];
+  for (int i = 0; i < fresh.length; i++) {
+    final Map<String, Object?> f = fresh[i];
+    await store.ingest(
+      externalId: 'fresh_$i',
+      sender: f['sender']! as String,
+      body: f['body']! as String,
+      receivedAt: now - (f['ago']! as int),
+      read: i != 3,
+      engine: engine,
+    );
+  }
+
+  // Star one message so the pinned tier exists.
+  final List<Map<String, Object?>> all = await store.messages(mode: 'newest', limit: 100);
+  if (all.isNotEmpty) {
+    await store.setStarred((all[all.length - 2]['id']! as num).toInt(), true);
+  }
+  await store.rerank();
+
+  final AppState state = AppState(store: store, engine: engine);
+  state.phase = AppPhase.ready;
+  state.localCount = await store.messageCount();
+  state.unreadCount = await store.unreadCount();
+  state.deviceCount = state.localCount;
+  state.synced = true;
+  return state;
+}
+
+String _inDays(int days) {
+  final DateTime d = DateTime.now().add(Duration(days: days));
+  const List<String> months = <String>[
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  return '${d.day} ${months[d.month - 1]} ${d.year}';
+}
+
+Widget wrap(Widget child, Skin skin) {
+  return MaterialApp(
+    debugShowCheckedModeBanner: false,
+    theme: themeFor(skin),
+    home: SkinScope(
+      skin: skin,
+      child: Aurora(child: child),
+    ),
+  );
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUpAll(() async {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    await loadFonts();
+  });
+
+  Future<void> shoot(
+    WidgetTester tester,
+    String name,
+    Size size,
+    WidgetBuilder builder, {
+    Skin skin = Skin.darkSkin,
+  }) async {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(wrap(Builder(builder: builder), skin));
+
+    // Screens load their own data in initState. Those futures are real I/O, and a
+    // testWidgets body runs in a fake-async zone where real I/O never completes —
+    // pumping alone leaves every screen stuck on its spinner. Handing control back
+    // to the real event loop with runAsync lets the queries finish, and the
+    // following pump rebuilds with the results.
+    for (int i = 0; i < 8; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 25)),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+    }
+
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('goldens/$name.png'),
+    );
+
+    // Tear the tree down so periodic timers (the OTP ticker) are cancelled.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+
+  testWidgets('shell at phone width (bottom bar)', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    await shoot(tester, 'shell-390', kPhone, (BuildContext _) => AppShell(state: state));
+  });
+
+  testWidgets('inbox at phone width', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    await shoot(tester, 'inbox-390', kPhone, (BuildContext _) => InboxScreen(state: state));
+  });
+
+  testWidgets('inbox at desktop width (rail layout)', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    await shoot(tester, 'inbox-1440', kDesktop, (BuildContext _) => AppShell(state: state));
+  });
+
+  testWidgets('inbox at desktop width with light theme', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    await shoot(
+      tester,
+      'inbox-1440-light',
+      kDesktop,
+      (BuildContext _) => AppShell(state: state),
+      skin: Skin.lightSkin,
+    );
+  });
+
+  testWidgets('message detail', (WidgetTester tester) async {
+    // Note: every store call in a testWidgets body has to happen inside
+    // runAsync — the fake-async zone never completes a real I/O future, so an
+    // unwrapped query hangs the test rather than failing it.
+    final (AppState state, Map<String, Object?> txn) = (await tester.runAsync(() async {
+      final AppState state = await seed();
+      final List<Map<String, Object?>> rows =
+          await state.store.messages(mode: 'smart', limit: 40);
+      final Map<String, Object?> txn = rows.firstWhere(
+        (Map<String, Object?> r) => (r['txn_amount'] as num?) != null,
+        orElse: () => rows.first,
+      );
+      return (state, txn);
+    }))!;
+    await shoot(
+      tester,
+      'detail-390',
+      kPhone,
+      (BuildContext _) => MessageDetailScreen(state: state, message: txn),
+    );
+  });
+
+  testWidgets('codes', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    await shoot(tester, 'codes-390', kPhone, (BuildContext _) => CodesScreen(state: state));
+  });
+
+  testWidgets('money', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    await shoot(tester, 'money-390', kPhone, (BuildContext _) => MoneyScreen(state: state));
+  });
+
+  testWidgets('reminders', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    await shoot(tester, 'due-390', kPhone, (BuildContext _) => RemindersScreen(state: state));
+  });
+
+  testWidgets('settings', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    await shoot(tester, 'settings-390', kPhone, (BuildContext _) => SettingsScreen(state: state));
+  });
+
+  testWidgets('settings at desktop width', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    await shoot(tester, 'settings-1440', kDesktop, (BuildContext _) => AppShell(state: state));
+  });
+}

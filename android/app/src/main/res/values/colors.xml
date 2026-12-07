@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches Skin.lightSkin.bg, so the window the OS paints before Flutter's
+         first frame is the same colour as the app's own background. -->
+    <color name="smsgrid_launch_bg">#F3F5FA</color>
+    <color name="ic_launcher_background">#070A11</color>
+</resources>
