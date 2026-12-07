@@ -124,9 +124,16 @@ still records what Python produced; `test/reminder_test.dart` asserts what this 
   APK build, and rendered screenshots — not by using the app on a phone. The notification path
   (`AlarmManager` → receiver → notification) compiles and is code-reviewed, but has not rung on a
   real device.
-- **Google Play would reject it.** Play restricts `READ_SMS`/`RECEIVE_SMS` to the default SMS
-  handler, and this app deliberately cannot become one (it must never send or delete messages).
-  Sideloading works; the Play Store does not.
+- **Google Play distribution would need work.** Play restricts `READ_SMS`/`RECEIVE_SMS` to apps that
+  are the device's default SMS handler or that fall into a short list of exceptions (backup, a
+  companion app, OTP verification for the app's own service). An inbox organizer is not on that
+  list, and this APK declares no `SMS_DELIVER` receiver and no `SENDTO` activity, so it cannot be
+  offered as the default handler. Expect Play review to reject the permission declaration as it
+  stands — though Google does grant exceptions case by case, and Microsoft SMS Organizer shipped
+  this exact pattern for years. This is purely a distribution gate: Android itself grants the
+  permission to any app the user approves, so sideloading, F-Droid or the Galaxy Store work as-is.
+  To ship on Play, implement the default-handler surface (SMS_DELIVER, SENDTO, send/delete), which
+  means dropping the "never sends" promise.
 - **New SMS while the app is closed** are picked up by the sweep on next open. There is no background
   isolate; the receiver's buffer only covers the app being alive.
 - **Release builds are not minified.** Dart is AOT-compiled and tree-shaken; R8 is left off to avoid
