@@ -23,7 +23,7 @@ import '../core/rules.dart';
 import '../core/sort.dart';
 
 /// Schema version. Bump this *and* add a branch to [_migrate] for every change.
-const int kSchemaVersion = 2;
+const int kSchemaVersion = 3;
 
 /// Default page size for the inbox. Big enough to fill a tall screen, small
 /// enough that the first frame is not blocked behind a ten-thousand-row query.
@@ -64,6 +64,7 @@ class Store {
   static Future<void> _create(sql.Database db, int version) async {
     await _createV1(db);
     await _applyV2(db);
+    await _applyV3(db);
   }
 
   /// The version 1 shape, byte for byte.
@@ -200,8 +201,22 @@ class Store {
     await db.execute('CREATE INDEX idx_reminders_fingerprint ON reminders(fingerprint)');
   }
 
+  /// Version 3: an index for the query the inbox actually runs.
+  ///
+  /// Every list query filters `deleted = 0` and orders by `rank_tier,
+  /// received_at DESC`, and none of the existing indexes covered that prefix.
+  /// `IF NOT EXISTS` because v1.1.0 shipped at version 2 and this must be a no-op
+  /// on a database that already has it.
+  static Future<void> _applyV3(sql.Database db) async {
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_messages_live_rank '
+      'ON messages(deleted, rank_tier, received_at DESC)',
+    );
+  }
+
   static Future<void> _migrate(sql.Database db, int from, int to) async {
     if (from < 2) await _applyV2(db);
+    if (from < 3) await _applyV3(db);
   }
 
   // -------------------------------------------------------------------------
@@ -231,10 +246,41 @@ class Store {
   // ingest
   // -------------------------------------------------------------------------
 
-  /// Insert one SMS, classify it, write the extracted entities and rank it.
+  /// Import a batch of messages.
   ///
-  /// [externalId] is the platform id, so importing the same message twice is a
-  /// no-op. Returns true when a new row was written.
+  /// One transaction for the batch, not one per message. A first sync on a phone
+  /// with a few thousand SMS was a few thousand separate SQLite transactions —
+  /// each its own fsync — which is the difference between a sweep that takes a
+  /// moment and one that appears hung. The existence check also moves *inside*
+  /// the transaction, so two writers cannot both pass it and then collide on the
+  /// unique index.
+  ///
+  /// Returns how many rows were new.
+  Future<int> ingestMany(
+    List<SmsRecord> records, {
+    required RulesEngine engine,
+    List<UserRule> userRules = const <UserRule>[],
+  }) async {
+    if (records.isEmpty) return 0;
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    return _db.transaction<int>((sql.Transaction txn) async {
+      int inserted = 0;
+      for (final SmsRecord record in records) {
+        final List<Map<String, Object?>> existing = await txn.query(
+          'messages',
+          columns: <String>['id'],
+          where: 'external_id = ?',
+          whereArgs: <Object?>[record.externalId],
+          limit: 1,
+        );
+        if (existing.isNotEmpty) continue;
+        if (await _ingestInTxn(txn, record, engine, userRules, now)) inserted++;
+      }
+      return inserted;
+    });
+  }
+
+  /// Insert one SMS. Convenience wrapper over [ingestMany] for single messages.
   Future<bool> ingest({
     required String externalId,
     required String sender,
@@ -247,95 +293,121 @@ class Store {
     List<UserRule> userRules = const <UserRule>[],
     String? threadName,
   }) async {
-    final List<Map<String, Object?>> existing = await _db.query(
-      'messages',
-      columns: <String>['id'],
-      where: 'external_id = ?',
-      whereArgs: <Object?>[externalId],
-      limit: 1,
+    final int inserted = await ingestMany(
+      <SmsRecord>[
+        SmsRecord(
+          externalId: externalId,
+          sender: sender,
+          body: body,
+          receivedAt: receivedAt,
+          direction: direction,
+          read: read,
+          sim: sim,
+          threadName: threadName,
+        ),
+      ],
+      engine: engine,
+      userRules: userRules,
     );
-    if (existing.isNotEmpty) return false;
+    return inserted > 0;
+  }
 
-    final Classification classification = engine.classify(sender, body, userRules: userRules);
-    final Entities entities = extract(body, category: classification.category, nowMs: receivedAt);
-    final int now = DateTime.now().millisecondsSinceEpoch;
+  /// Classify, extract and write one message inside an existing transaction.
+  Future<bool> _ingestInTxn(
+    sql.Transaction txn,
+    SmsRecord record,
+    RulesEngine engine,
+    List<UserRule> userRules,
+    int now,
+  ) async {
+    final Classification classification =
+        engine.classify(record.sender, record.body, userRules: userRules);
+    final Entities entities = extract(
+      record.body,
+      category: classification.category,
+      nowMs: record.receivedAt,
+    );
 
-    return _db.transaction<bool>((sql.Transaction txn) async {
-      final int threadId = await _ensureThread(
-        txn,
-        address: sender,
-        lastAt: receivedAt,
-        category: classification.category,
-        name: threadName,
-        now: now,
-      );
+    final int threadId = await _ensureThread(
+      txn,
+      address: record.sender,
+      lastAt: record.receivedAt,
+      category: classification.category,
+      name: record.threadName,
+      now: now,
+    );
 
-      final int messageId = await txn.insert('messages', <String, Object?>{
-        'external_id': externalId,
-        'thread_id': threadId,
-        'sender': sender,
-        'body': body,
-        'received_at': receivedAt,
-        'direction': direction,
-        'sim': sim,
-        'category': classification.category,
-        'confidence': classification.confidence,
-        'read': read ? 1 : 0,
-        'created_at': now,
-      });
-
-      for (final CodeEntity code in entities.codes) {
-        await txn.insert('codes', <String, Object?>{
-          'message_id': messageId,
-          'code': code.code,
-          'purpose': code.purpose,
-          'expires_at': code.expiresAt,
-          'used': 0,
-        });
-      }
-
-      final Transaction? t = entities.transaction;
-      if (t != null) {
-        await txn.insert('transactions', <String, Object?>{
-          'message_id': messageId,
-          'direction': t.direction,
-          'amount': t.amount,
-          'currency': t.currency,
-          'account': t.account,
-          'merchant': t.merchant,
-          'category': t.category,
-          'balance': t.balance,
-          'occurred_at': t.occurredAt,
-          'raw': t.raw,
-        });
-      }
-
-      final Reminder? r = entities.reminder;
-      if (r != null) {
-        await _upsertReminder(txn, messageId: messageId, reminder: r, now: now, receivedAt: receivedAt);
-      }
-
-      final Delivery? d = entities.delivery;
-      if (d != null) {
-        await txn.insert('deliveries', <String, Object?>{
-          'message_id': messageId,
-          'courier': d.courier,
-          'tracking_id': d.trackingId,
-          'status': d.status,
-          'eta': d.eta,
-          'merchant': d.merchant,
-        });
-      }
-
-      // A payment that matches an open bill reminder closes it. This is the
-      // difference between a reminder list and a reminder *system*: the app stops
-      // nagging the moment the money actually leaves.
-      if (t != null) {
-        await _resolvePaidReminders(txn, transaction: t, now: now);
-      }
-
-      return true;
+    final int messageId = await txn.insert('messages', <String, Object?>{
+      'external_id': record.externalId,
+      'thread_id': threadId,
+      'sender': record.sender,
+      'body': record.body,
+      'received_at': record.receivedAt,
+      'direction': record.direction,
+      'sim': record.sim,
+      'category': classification.category,
+      'confidence': classification.confidence,
+      'read': record.read ? 1 : 0,
+      'created_at': now,
     });
+
+    for (final CodeEntity code in entities.codes) {
+      await txn.insert('codes', <String, Object?>{
+        'message_id': messageId,
+        'code': code.code,
+        'purpose': code.purpose,
+        'expires_at': code.expiresAt,
+        'used': 0,
+      });
+    }
+
+    final Transaction? t = entities.transaction;
+    if (t != null) {
+      await txn.insert('transactions', <String, Object?>{
+        'message_id': messageId,
+        'direction': t.direction,
+        'amount': t.amount,
+        'currency': t.currency,
+        'account': t.account,
+        'merchant': t.merchant,
+        'category': t.category,
+        'balance': t.balance,
+        'occurred_at': t.occurredAt,
+        'raw': t.raw,
+      });
+    }
+
+    final Reminder? r = entities.reminder;
+    if (r != null) {
+      await _upsertReminder(
+        txn,
+        messageId: messageId,
+        reminder: r,
+        now: now,
+        receivedAt: record.receivedAt,
+      );
+    }
+
+    final Delivery? d = entities.delivery;
+    if (d != null) {
+      await txn.insert('deliveries', <String, Object?>{
+        'message_id': messageId,
+        'courier': d.courier,
+        'tracking_id': d.trackingId,
+        'status': d.status,
+        'eta': d.eta,
+        'merchant': d.merchant,
+      });
+    }
+
+    // A payment that matches an open bill reminder closes it. This is the
+    // difference between a reminder list and a reminder *system*: the app stops
+    // nagging the moment the money actually leaves.
+    if (t != null) {
+      await _resolvePaidReminders(txn, transaction: t, now: now);
+    }
+
+    return true;
   }
 
   Future<int> _ensureThread(
@@ -739,6 +811,53 @@ class Store {
       <Object?>[RankTier.critical],
     );
     return (rows.first['n'] as int?) ?? 0;
+  }
+
+  /// How far the device inbox has been read, in epoch ms.
+  ///
+  /// Deliberately restricted to rows that came from the device. Using
+  /// `MAX(received_at)` over everything meant that loading the demo inbox — whose
+  /// messages are dated months ahead of a fresh install — pushed this window past
+  /// the user's real messages, and nothing older than the demo ever imported.
+  Future<int?> deviceHighWaterMark() async {
+    final List<Map<String, Object?>> rows = await _db.rawQuery(
+      "SELECT MAX(received_at) AS newest FROM messages "
+      "WHERE external_id LIKE 'sms\\_%' ESCAPE '\\'",
+    );
+    final Object? newest = rows.first['newest'];
+    if (newest is int && newest > 0) return newest;
+    return null;
+  }
+
+  /// Soft-delete device messages that no longer exist on the phone.
+  ///
+  /// Call this only with the *complete* set of ids from a full inbox read: passing
+  /// a partial page would delete everything outside the page. Rows are marked
+  /// deleted rather than removed, so a later sync cannot resurrect them and the
+  /// user's "hide" decisions survive.
+  Future<int> reconcileDeviceMessages(Set<String> presentExternalIds) async {
+    final List<Map<String, Object?>> rows = await _db.rawQuery(
+      "SELECT id, external_id FROM messages "
+      "WHERE external_id LIKE 'sms\\_%' ESCAPE '\\' AND deleted = 0",
+    );
+    final List<Object?> gone = <Object?>[
+      for (final Map<String, Object?> row in rows)
+        if (!presentExternalIds.contains(row['external_id'])) row['id'],
+    ];
+    if (gone.isEmpty) return 0;
+    await _db.transaction((sql.Transaction txn) async {
+      // Chunked so a large reconcile cannot blow SQLite's variable limit.
+      for (int i = 0; i < gone.length; i += 400) {
+        final List<Object?> chunk = gone.sublist(i, i + 400 > gone.length ? gone.length : i + 400);
+        final String marks = List<String>.filled(chunk.length, '?').join(',');
+        await txn.rawUpdate(
+          'UPDATE messages SET deleted = 1 WHERE id IN ($marks)',
+          chunk,
+        );
+      }
+    });
+    await rerank();
+    return gone.length;
   }
 
   Future<int> unreadCount() async {
@@ -1180,6 +1299,34 @@ class Store {
   }
 
   Future<void> close() => _db.close();
+}
+
+/// One SMS on its way into the store.
+///
+/// A plain value object rather than a long argument list, because the sweep now
+/// hands over a batch and a nine-parameter positional call repeated in a loop is
+/// how arguments get swapped.
+class SmsRecord {
+  const SmsRecord({
+    required this.externalId,
+    required this.sender,
+    required this.body,
+    required this.receivedAt,
+    this.direction = 'in',
+    this.read = false,
+    this.sim,
+    this.threadName,
+  });
+
+  /// Platform id, prefixed with the source that produced it (`sms_`, `demo_`).
+  final String externalId;
+  final String sender;
+  final String body;
+  final int receivedAt;
+  final String direction;
+  final bool read;
+  final String? sim;
+  final String? threadName;
 }
 
 /// The WHERE/args pair shared by the page query and the count query, so the two

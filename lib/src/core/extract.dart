@@ -317,11 +317,9 @@ bool _codeIsPlausible(String token, String text, int start, int end) {
   final String before = text.substring(start - 6 < 0 ? 0 : start - 6, start);
   final int afterEnd = end + 4 > text.length ? text.length : end + 4;
   final String after = text.substring(end, afterEnd);
-  if (RegExp(r'(?:₹|rs\.?|inr)\s*$', caseSensitive: false).hasMatch(before)) return false;
-  if (RegExp(r'^[.,]\d{2}\b').hasMatch(after)) return false; // money with decimals
-  if (RegExp(r'(?:a/c|acc(?:ount)?|card|xx|\*)\s*$', caseSensitive: false).hasMatch(before)) {
-    return false; // account tail
-  }
+  if (_moneyBeforeCodeRe.hasMatch(before)) return false;
+  if (_decimalAfterCodeRe.hasMatch(after)) return false; // money with decimals
+  if (_accountBeforeCodeRe.hasMatch(before)) return false; // account tail
   return true;
 }
 
@@ -802,10 +800,7 @@ Reminder? extractReminder(String body, {required int nowMs}) {
 int? _reminderDue(String body, int nowMs) {
   final int? parsed = parseDate(body, now: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true));
   if (parsed != null) return parsed;
-  final RegExpMatch? rel = RegExp(
-    r'\b(?:in|within)\s+(\d{1,2})\s*(days?|hrs?|hours?)\b',
-    caseSensitive: false,
-  ).firstMatch(body);
+  final RegExpMatch? rel = _relativeDueRe.firstMatch(body);
   if (rel == null) return null;
   final int n = int.parse(rel.group(1)!);
   final bool days = rel.group(2)!.toLowerCase().startsWith('d');
@@ -838,11 +833,14 @@ String? _billIssuer(String body) {
   final RegExpMatch? m = _billIssuerRe.firstMatch(body);
   if (m == null) return null;
   final String name = m.group(1)!;
-  // Filter on the lowercased form but keep the original spelling: title-casing
-  // turned "SBI" into "Sbi", which is not what the bank calls itself.
+  // Filter on the lowercased form but keep the original spelling: blanket
+  // title-casing turned "SBI" into "Sbi", which is not what the bank calls
+  // itself. A word that is entirely lowercase came from running prose ("your
+  // electricity bill"), so that one does get capitalised.
   final List<String> words = name
       .split(RegExp(r'\s+'))
       .where((String w) => w.isNotEmpty && !_issuerStop.contains(w.toLowerCase()))
+      .map((String w) => w == w.toLowerCase() ? _titleCase(w) : w)
       .toList();
   if (words.isEmpty) return null;
   return words.join(' ');
@@ -910,22 +908,47 @@ final RegExp _trackingRe = RegExp(
 );
 final RegExp _trackingBareRe = RegExp(r'\b(?:FMPC|FMPP|AWB|DLV)[A-Z0-9]{6,16}\b');
 
+/// The courier and status tables, compiled once.
+///
+/// These used to be built inside the detection loops, so every message compiled
+/// eleven courier patterns and seven status patterns — eighteen regex
+/// compilations per message, on a path that runs for every SMS in a sweep.
+final List<(String, RegExp)> _courierPatterns = <(String, RegExp)>[
+  for (final List<String> entry in _couriers) (entry[0], RegExp(entry[1], caseSensitive: false)),
+];
+final List<(String, RegExp)> _statusMatchers = <(String, RegExp)>[
+  for (final List<String> entry in _statusPatterns) (entry[0], RegExp(entry[1], caseSensitive: false)),
+];
+final RegExp _deliveryFromRe = RegExp(r"\b(?:from|for|of)\s+([A-Z][A-Za-z0-9&.'\-]{2,20})");
+final RegExp _shopRe = RegExp(
+  r'\b(amazon|flipkart|myntra|ajio|meesho|nykaa|snapdeal|tatacliq|croma|'
+  r'reliance|ikea|decathlon|swiggy|zomato|blinkit|zepto|bigbasket)\b',
+  caseSensitive: false,
+);
+final RegExp _moneyBeforeCodeRe = RegExp(r'(?:₹|rs\.?|inr)\s*$', caseSensitive: false);
+final RegExp _decimalAfterCodeRe = RegExp(r'^[.,]\d{2}\b');
+final RegExp _accountBeforeCodeRe = RegExp(r'(?:a/c|acc(?:ount)?|card|xx|\*)\s*$', caseSensitive: false);
+final RegExp _relativeDueRe = RegExp(
+  r'\b(?:in|within)\s+(\d{1,2})\s*(days?|hrs?|hours?)\b',
+  caseSensitive: false,
+);
+
 /// Courier, tracking id, status and ETA when the SMS is about a parcel.
 Delivery? extractDelivery(String body, {required int nowMs}) {
   if (body.isEmpty) return null;
 
   String? courier;
-  for (final List<String> entry in _couriers) {
-    if (RegExp(entry[1], caseSensitive: false).hasMatch(body)) {
-      courier = entry[0];
+  for (final (String name, RegExp pattern) in _courierPatterns) {
+    if (pattern.hasMatch(body)) {
+      courier = name;
       break;
     }
   }
 
   String? status;
-  for (final List<String> entry in _statusPatterns) {
-    if (RegExp(entry[1], caseSensitive: false).hasMatch(body)) {
-      status = entry[0];
+  for (final (String name, RegExp pattern) in _statusMatchers) {
+    if (pattern.hasMatch(body)) {
+      status = name;
       break;
     }
   }
@@ -960,19 +983,14 @@ const Set<String> _shopNames = <String>{
 };
 
 String? _deliveryMerchant(String body) {
-  final RegExpMatch? m =
-      RegExp(r"\b(?:from|for|of)\s+([A-Z][A-Za-z0-9&.'\-]{2,20})").firstMatch(body);
+  final RegExpMatch? m = _deliveryFromRe.firstMatch(body);
   if (m != null) {
     final String name = m.group(1)!;
     if (!<String>{'the', 'your', 'order', 'delivery'}.contains(name.toLowerCase())) {
       return _tidyMerchant(name);
     }
   }
-  final RegExpMatch? shop = RegExp(
-    r'\b(amazon|flipkart|myntra|ajio|meesho|nykaa|snapdeal|tatacliq|croma|'
-    r'reliance|ikea|decathlon|swiggy|zomato|blinkit|zepto|bigbasket)\b',
-    caseSensitive: false,
-  ).firstMatch(body);
+  final RegExpMatch? shop = _shopRe.firstMatch(body);
   if (shop != null) {
     final String found = shop.group(1)!.toLowerCase();
     if (_shopNames.contains(found)) return _tidyMerchant(found);

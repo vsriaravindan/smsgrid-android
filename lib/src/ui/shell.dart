@@ -233,16 +233,26 @@ class RoundButton extends StatelessWidget {
       child: InkWell(
         customBorder: const CircleBorder(),
         onTap: onPressed,
-        child: Container(
-          width: 40,
-          height: 40,
-          margin: const EdgeInsets.only(left: 6),
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: skin.surface.withValues(alpha: 0.7),
-            border: Border.all(color: skin.line),
+        // 48x48 of tappable area around a 40px disc: the visual stays restrained
+        // but the target meets the accessibility minimum.
+        child: Padding(
+          padding: const EdgeInsets.only(left: 6),
+          child: SizedBox(
+            width: 48,
+            height: 48,
+            child: Center(
+              child: Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: skin.surface.withValues(alpha: 0.7),
+                  border: Border.all(color: skin.line),
+                ),
+                child: Icon(icon, size: 18, color: tint),
+              ),
+            ),
           ),
-          child: Icon(icon, size: 18, color: tint),
         ),
       ),
     );

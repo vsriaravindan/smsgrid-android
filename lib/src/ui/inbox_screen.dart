@@ -45,6 +45,7 @@ class _InboxScreenState extends State<InboxScreen> {
   int _critical = 0;
   bool _loading = true;
   bool _loadingMore = false;
+  String? _error;
   String _category = 'all';
   String _query = '';
   Timer? _debounce;
@@ -113,11 +114,18 @@ class _InboxScreenState extends State<InboxScreen> {
         _offset = rows.length;
         _counts = counts;
         _critical = critical;
+        _error = null;
         _loading = false;
       });
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
-      setState(() => _loading = false);
+      // A database failure is not an empty inbox. Swallowing it and showing "No
+      // messages yet" told the user their phone had no texts, which is a worse
+      // lie than an error they can retry.
+      setState(() {
+        _error = error.toString();
+        _loading = false;
+      });
     }
   }
 
@@ -236,16 +244,56 @@ class _InboxScreenState extends State<InboxScreen> {
               _load();
             },
           ),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+              child: Glass(
+                radius: 14,
+                padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+                borderColor: skin.danger.withValues(alpha: 0.4),
+                child: Row(
+                  children: <Widget>[
+                    Icon(Icons.error_outline_rounded, size: 16, color: skin.danger),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text('Could not read the local database',
+                              style: Typo.body(skin.text, size: 12.5,
+                                  weight: FontWeight.w600)),
+                          const SizedBox(height: 2),
+                          Text(
+                            _error!,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: Typo.body(skin.textFaint, size: 11),
+                          ),
+                        ],
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _load,
+                      child: Text('Retry', style: Typo.body(skin.accent, size: 12)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
                 : _rows.isEmpty
                     ? EmptyState(
                         icon: _query.isEmpty ? Icons.inbox_rounded : Icons.search_off_rounded,
-                        title: _query.isEmpty ? 'Nothing here yet' : 'No matches',
-                        message: _query.isEmpty
-                            ? 'Grant SMS access and tap sync, or load the demo inbox from Settings to see how the sorting behaves.'
-                            : 'Try a different word, a sender, or an amount like 499.',
+                        title: _error != null
+                            ? 'Could not load messages'
+                            : (_query.isEmpty ? 'Nothing here yet' : 'No matches'),
+                        message: _error != null
+                            ? 'The local database could not be read. Retry above; if it keeps failing, the database may need to be rebuilt.'
+                            : (_query.isEmpty
+                                ? 'Grant SMS access and tap sync, or load the demo inbox from Settings to see how the sorting behaves.'
+                                : 'Try a different word, a sender, or an amount like 499.'),
                         action: _query.isEmpty
                             ? FilledButton.tonal(
                                 onPressed: () async {
@@ -594,9 +642,26 @@ class _MessageRow extends StatelessWidget {
     final double? amount = (row['txn_amount'] as num?)?.toDouble();
     final String? direction = row['txn_direction'] as String?;
 
+    // One announcement per row. Without this, TalkBack reads the avatar initials
+    // as a separate element before the sender ("H D", then "HDFCBK"), and the
+    // unread dot is invisible because it is a bare Container.
+    final String spoken = <String>[
+      senderLabel(sender),
+      categoryLabel(category),
+      if (unread) 'unread' else 'read',
+      if (starred) 'starred',
+      stampLabel(receivedAt),
+      body,
+    ].join('. ');
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: Glass(
+      child: Semantics(
+        label: spoken,
+        button: true,
+        onTap: onTap,
+        child: ExcludeSemantics(
+          child: Glass(
         radius: 16,
         padding: const EdgeInsets.fromLTRB(12, 12, 14, 12),
         onTap: onTap,
@@ -689,6 +754,8 @@ class _MessageRow extends StatelessWidget {
               ),
             ),
           ],
+        ),
+          ),
         ),
       ),
     );

@@ -342,6 +342,12 @@ void main() {
       expect(await store.getSetting('anything'), isNull);
       await store.setSetting('theme_mode', 'dark');
       expect(await store.getSetting('theme_mode'), 'dark');
+
+      // v3 is an index for the live ranked list; it must exist after the upgrade.
+      final List<Map<String, Object?>> indexes = await store.db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_messages_live_rank'",
+      );
+      expect(indexes, hasLength(1), reason: 'v1 -> v3 migration created the index');
     });
   });
 
@@ -421,6 +427,62 @@ void main() {
       final Map<String, Object?> swiggy =
           spend.firstWhere((Map<String, Object?> r) => '${r['name']}'.toLowerCase().contains('swiggy'));
       expect((swiggy['amount'] as num).toDouble(), 500.0);
+    });
+  });
+
+  group('device bookkeeping', () {
+    test('the watermark ignores demo rows and reports device rows only', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, 'Real message', at: now - 5 * kDay, id: 'sms_1');
+      await add(store, 'Demo message', at: now + 30 * kDay, id: 'demo_1');
+
+      expect(await store.deviceHighWaterMark(), now - 5 * kDay,
+          reason: 'the demo row is months in the future and must not count');
+    });
+
+    test('the watermark is null when only demo rows exist', () async {
+      final Store store = await freshStore();
+      await add(store, 'Demo only', at: DateTime.now().millisecondsSinceEpoch, id: 'demo_2');
+      expect(await store.deviceHighWaterMark(), isNull);
+    });
+
+    test('reconcile retires device rows that are gone, and only those', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, 'Kept', at: now, id: 'sms_kept');
+      await add(store, 'Vanished', at: now - 1000, id: 'sms_gone');
+      await add(store, 'Demo', at: now - 2000, id: 'demo_kept');
+
+      final int removed = await store.reconcileDeviceMessages(<String>{'sms_kept'});
+      expect(removed, 1);
+      expect(await store.messageCount(), 2, reason: 'demo row is untouched');
+
+      final List<Map<String, Object?>> left = await store.messages();
+      expect(left.map((Map<String, Object?> r) => r['body']), containsAll(<String>['Kept', 'Demo']));
+    });
+
+    test('a reconciled message does not come back on the next sweep', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, 'Vanished', at: now, id: 'sms_x');
+      await store.reconcileDeviceMessages(<String>{});
+
+      // Re-ingesting the same platform id is a no-op because the row still
+      // exists, just soft-deleted.
+      expect(await add(store, 'Vanished', at: now, id: 'sms_x'), isFalse);
+      expect(await store.messageCount(), 0);
+    });
+
+    test('reconcile copes with a large set without hitting a variable limit', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      for (int i = 0; i < 900; i++) {
+        await add(store, 'Message $i', at: now - i * 1000, id: 'sms_bulk_$i');
+      }
+      final int removed = await store.reconcileDeviceMessages(<String>{});
+      expect(removed, 900);
+      expect(await store.messageCount(), 0);
     });
   });
 

@@ -379,7 +379,10 @@ class _ReminderCard extends StatelessWidget {
                               size: 11,
                             ),
                           ),
-                        if (amount != null) ...<Widget>[
+                        // The title already carries the amount for bills
+                        // ("SBI payment — ₹12,480"); repeating it on the next
+                        // line just adds noise.
+                        if (amount != null && !'${row['title']}'.contains('₹')) ...<Widget>[
                           Text('  ·  ', style: Typo.body(skin.textFaint, size: 11)),
                           Text(money(amount), style: Typo.num(skin.textDim, size: 11)),
                         ],

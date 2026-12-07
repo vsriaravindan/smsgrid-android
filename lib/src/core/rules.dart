@@ -162,6 +162,7 @@ class Classification {
     required this.scores,
     required this.evidence,
     required this.reason,
+    this.fromUserRule = false,
   });
 
   final String category;
@@ -170,8 +171,12 @@ class Classification {
   final List<Evidence> evidence;
   final String reason;
 
-  /// True when the decision came from a user rule rather than the shipped table.
-  bool get fromUserRule => evidence.any((Evidence e) => e.kind.startsWith('user_'));
+  /// True when a user rule *decided* the category, not merely matched one.
+  ///
+  /// The old getter scanned the evidence for a `user_` entry, which reported
+  /// "a user rule was in the room" — including when it lost to stronger body
+  /// evidence, or when a negative weight had been clamped away.
+  final bool fromUserRule;
 }
 
 /// The compiled rule table. Build once with [RulesEngine.fromJson] and reuse.
@@ -413,6 +418,7 @@ class RulesEngine {
     return Classification(
       category: winner,
       confidence: _round(clamped, 4),
+      fromUserRule: userMatches.isNotEmpty && userWinner != null && winner == userWinner,
       scores: <String, double>{
         for (final MapEntry<String, double> e in scores.entries) e.key: _round(e.value, 3),
       },

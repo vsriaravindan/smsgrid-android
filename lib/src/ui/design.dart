@@ -502,7 +502,11 @@ class FilterPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final Skin skin = SkinScope.of(context);
     final Color tint = color ?? skin.accent;
-    return InkWell(
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: count == null ? label : '$label, $count messages',
+      child: InkWell(
       borderRadius: BorderRadius.circular(999),
       onTap: onTap,
       child: AnimatedContainer(
@@ -542,6 +546,7 @@ class FilterPill extends StatelessWidget {
             ],
           ],
         ),
+      ),
       ),
     );
   }

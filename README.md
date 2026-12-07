@@ -7,6 +7,32 @@ tickets and parcels into reminders that actually notify you.
 Everything runs on the phone. There is no account, no server, no analytics, and no `INTERNET`
 permission in the shipped APK.
 
+## What changed in 1.1.1
+
+A correctness pass over the sync engine, found by auditing 1.1.0 rather than by using it.
+
+- **The demo inbox no longer hides real messages.** The incremental sweep asked for
+  `MAX(received_at)` across every row, including demo rows dated months in the future. On a fresh
+  install, loading the demo and then granting SMS access would silently never import real messages
+  older than the newest demo message. The window is now computed over device rows only, and a
+  message dated *after* the newest import is still picked up.
+- **Messages deleted on the phone are retired locally.** A full sweep now reconciles: anything the
+  device no longer reports is soft-deleted, so the database stops drifting. Reconciliation only runs
+  when the read actually covered the whole inbox — a truncated page would otherwise retire
+  everything outside it.
+- **Back-dated messages are found.** A full sweep runs every 24 hours, not just on first run, so
+  restored messages and clock changes cannot sit permanently behind the incremental window.
+- **Import is one transaction, not one per message.** A first sync of a few thousand SMS was a few
+  thousand fsyncs; it is now a single batched transaction, and the existence check moved inside it.
+- **A database failure no longer looks like an empty inbox.** The inbox shows an error with a retry
+  instead of "Nothing here yet", and a failed sync is recoverable rather than replacing the whole UI.
+- **Rows are readable by a screen reader.** Each row is one announcement (sender, category, read
+  state, time, text) instead of the avatar's initials being read first as a separate element.
+- **Icon buttons meet the 48dp tap-target minimum**, and filter pills announce their selection.
+- **The extractor stopped recompiling regexes per message** — 18 compilations per SMS on the
+  delivery path.
+- **Schema v3** adds the index the live ranked list actually needs.
+
 ## What changed in 1.1
 
 This release is a rebuild of the sorting and reminder engines, not a coat of paint.
@@ -86,7 +112,7 @@ export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 
 flutter pub get
 flutter analyze          # clean
-flutter test             # 275 tests
+flutter test             # 289 tests
 flutter build apk --release
 # build/app/outputs/flutter-apk/app-release.apk
 ```
@@ -110,8 +136,9 @@ judging anything.
 | --- | --- | --- |
 | Golden corpus | 223 | 110 category+confidence cases, 110 extraction cases, a coverage check, and 2 rule-table cases. |
 | Sort | 16 | Tier rules, total ordering, and Dart-vs-SQL agreement over every seeded message. |
-| Store | 24 | Real SQLite: idempotent ingest, pagination, `LIKE` escaping, reminder dedupe, payment auto-resolution, mute, migration from v1, demo-data removal. |
+| Store | 29 | Real SQLite: idempotent ingest, batching, pagination, `LIKE` escaping, reminder dedupe, payment auto-resolution, mute, the device watermark, reconciliation, migration from v1 to v3. |
 | Reminders | 12 | What must *not* become a reminder, and what must. |
+| Sync | 9 | The whole sweep through a fake platform bridge: window, batching, reconcile, truncation guard, error recovery. |
 
 Note on parity: reminders deliberately **diverge** from the Python reference. The reference turns a
 chat about tickets into a travel reminder and a completed SIP debit into a pending bill. The fixture

@@ -42,6 +42,10 @@ enum SortMode { smart, newest }
 const String _kThemeKey = 'theme_mode';
 const String _kSortKey = 'sort_mode';
 const String _kNotifyKey = 'notify_enabled';
+const String _kFullSweepKey = 'last_full_sweep';
+
+/// How often a sync re-reads the entire inbox instead of only what is new.
+const Duration kFullSweepEvery = Duration(hours: 24);
 
 // ignore_for_file: prefer_initializing_formals
 class AppState extends ChangeNotifier {
@@ -66,6 +70,12 @@ class AppState extends ChangeNotifier {
 
   /// Messages ingested in the last sweep, for the "Imported N" hint.
   int lastImported = 0;
+
+  /// Messages the last full sweep found gone from the device.
+  int lastRemoved = 0;
+
+  /// A recoverable failure from the last sync. Cleared on the next success.
+  String? lastError;
   int deviceCount = 0;
   int localCount = 0;
   int unreadCount = 0;
@@ -209,15 +219,43 @@ class AppState extends ChangeNotifier {
       // carry a synthesised id, while the ContentResolver sweep below carries the
       // platform id. Ingesting both would store one physical SMS twice.
       await _bridge.drainPending();
-      final int? since = full ? null : await _newestLocalTimestamp();
+
+      // A full sweep every so often, not only on first run: restored messages,
+      // a clock change or a back-dated SMS all sit behind the incremental window.
+      final bool mustSweepEverything = full || await _fullSweepDue();
+      final int? mark = mustSweepEverything ? null : await store.deviceHighWaterMark();
+      // Overlap by a minute. Device timestamps arrive out of order, and two SMS
+      // can share a millisecond; `ingest` is keyed on the platform id, so
+      // re-reading a handful costs one lookup each and never duplicates a row.
+      final int? since = mark == null ? null : mark - 60000;
       final List<DeviceSms> fromInbox = await _bridge.readInbox(limit: limit, since: since);
 
-      int imported = 0;
-      for (final DeviceSms sms in fromInbox) {
-        if (await _ingestOne(sms, rules)) imported++;
+      lastImported = await store.ingestMany(
+        <SmsRecord>[
+          for (final DeviceSms sms in fromInbox)
+            SmsRecord(
+              externalId: 'sms_${sms.id}',
+              sender: sms.address,
+              body: sms.body,
+              receivedAt: sms.date,
+              read: sms.read,
+            ),
+        ],
+        engine: engine,
+        userRules: rules,
+      );
+      lastRemoved = 0;
+
+      // Reconcile only when this read saw the whole inbox. Reconciling against a
+      // partial page would mark every message outside the page as deleted.
+      final bool readEverything = since == null && fromInbox.length < limit;
+      if (readEverything) {
+        lastRemoved = await store.reconcileDeviceMessages(
+          <String>{for (final DeviceSms sms in fromInbox) 'sms_${sms.id}'},
+        );
+        await store.setSetting(_kFullSweepKey, '${DateTime.now().millisecondsSinceEpoch}');
       }
 
-      lastImported = imported;
       synced = true;
       await store.resolveDeliveredParcels();
       await store.rerank();
@@ -229,30 +267,32 @@ class AppState extends ChangeNotifier {
       }
       phase = AppPhase.ready;
       error = null;
+      lastError = null;
       await scheduleReminders();
     } on SmsPermissionException catch (e) {
       phase = AppPhase.needsPermission;
       error = e.message;
     } catch (e) {
-      phase = AppPhase.error;
-      error = e.toString();
+      // A failed sync is not a failed app: the database may be mid-upgrade, or a
+      // provider may have refused the cursor. Keep whatever is already sorted on
+      // screen and surface the failure as recoverable, rather than replacing the
+      // whole UI with an error page.
+      lastError = e.toString();
+      if (!isReady) {
+        phase = AppPhase.error;
+        error = e.toString();
+      }
     } finally {
       busy = false;
       notifyListeners();
     }
   }
 
-  Future<int?> _newestLocalTimestamp() async {
-    final List<Map<String, Object?>> rows = await store.db.rawQuery(
-      'SELECT MAX(received_at) AS newest FROM messages',
-    );
-    final Object? newest = rows.first['newest'];
-    if (newest is int && newest > 0) {
-      // Overlap by a minute: SMS timestamps can arrive out of order, and the
-      // ingest is keyed on external id so re-reading a few costs nothing.
-      return newest - 60000;
-    }
-    return null;
+  Future<bool> _fullSweepDue() async {
+    final String? raw = await store.getSetting(_kFullSweepKey);
+    final int? last = int.tryParse(raw ?? '');
+    if (last == null) return true;
+    return DateTime.now().millisecondsSinceEpoch - last > kFullSweepEvery.inMilliseconds;
   }
 
   /// Delete just the seeded demo rows.
@@ -338,6 +378,7 @@ class AppState extends ChangeNotifier {
       await refreshCounts();
       phase = AppPhase.ready;
       error = null;
+      lastError = null;
       await scheduleReminders();
     } catch (e) {
       error = e.toString();
@@ -351,18 +392,6 @@ class AppState extends ChangeNotifier {
     if (iso == null) return DateTime.now().millisecondsSinceEpoch;
     return DateTime.tryParse(iso)?.millisecondsSinceEpoch ??
         DateTime.now().millisecondsSinceEpoch;
-  }
-
-  Future<bool> _ingestOne(DeviceSms sms, List<UserRule> rules) {
-    return store.ingest(
-      externalId: 'sms_${sms.id}',
-      sender: sms.address,
-      body: sms.body,
-      receivedAt: sms.date,
-      read: sms.read,
-      engine: engine,
-      userRules: rules,
-    );
   }
 
   /// Poll the native SMS buffer while the app is in the foreground.
