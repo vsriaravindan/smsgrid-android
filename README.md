@@ -118,7 +118,8 @@ flutter pub get
 flutter analyze          # clean
 flutter test             # 290 tests
 flutter build apk --release
-# build/app/outputs/flutter-apk/app-release.apk
+./tool/sign_release.sh   # re-signs with real v1 + v2 + v3
+# build/app/outputs/flutter-apk/app-release-signed.apk
 ```
 
 ### Seeing the UI
@@ -167,6 +168,10 @@ still records what Python produced; `test/reminder_test.dart` asserts what this 
   means dropping the "never sends" promise.
 - **New SMS while the app is closed** are picked up by the sweep on next open. There is no background
   isolate; the receiver's buffer only covers the app being alive.
+- **Gradle's APK is only v2/v3 signed.** Because `minSdk` is 24, AGP writes a v1 *stub*
+  (`X-Android-APK-Signed: 2, 3`). Some installers and OEM package verifiers reject that with
+  "package is invalid", so `tool/sign_release.sh` re-signs with a real JAR signature too. The
+  published APKs are the re-signed ones.
 - **Release builds are not minified.** Dart is AOT-compiled and tree-shaken; R8 is left off to avoid
   shipping an unverifiable obfuscation change on a build that cannot be smoke-tested on a device.
 - **`package:flutter/material.dart` is deprecated** in this Flutter version in favour of a successor
