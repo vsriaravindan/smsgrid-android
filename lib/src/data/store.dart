@@ -23,7 +23,7 @@ import '../core/rules.dart';
 import '../core/sort.dart';
 
 /// Schema version. Bump this *and* add a branch to [_migrate] for every change.
-const int kSchemaVersion = 4;
+const int kSchemaVersion = 5;
 
 /// Default page size for the inbox. Big enough to fill a tall screen, small
 /// enough that the first frame is not blocked behind a ten-thousand-row query.
@@ -66,6 +66,7 @@ class Store {
     await _applyV2(db);
     await _applyV3(db);
     await _applyV4(db);
+    await _applyV5(db);
   }
 
   /// The version 1 shape, byte for byte.
@@ -221,6 +222,14 @@ class Store {
   /// available limit is not a balance. Version 1 could only store an amount, a
   /// direction and one `balance` column, so "Avl Lmt" and "Avl Bal" landed in the
   /// same field and the ledger added a card's remaining limit to its spending.
+  /// Content identity, so a message seen twice under two id schemes is stored once.
+  static Future<void> _applyV5(sql.Database db) async {
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_messages_content '
+      'ON messages(sender, received_at)',
+    );
+  }
+
   static Future<void> _applyV4(sql.Database db) async {
     await db.execute("ALTER TABLE transactions ADD COLUMN kind TEXT NOT NULL DEFAULT 'spend'");
     await db.execute("ALTER TABLE transactions ADD COLUMN instrument TEXT");
@@ -236,6 +245,7 @@ class Store {
     if (from < 2) await _applyV2(db);
     if (from < 3) await _applyV3(db);
     if (from < 4) await _applyV4(db);
+    if (from < 5) await _applyV5(db);
   }
 
   // -------------------------------------------------------------------------
@@ -285,11 +295,22 @@ class Store {
     return _db.transaction<int>((sql.Transaction txn) async {
       int inserted = 0;
       for (final SmsRecord record in records) {
+        // Two dedupe keys on purpose.
+        //
+        // The ContentResolver sweep names a row by the provider's `_id`, while the
+        // live receiver can only name it by sender and timestamp. The same SMS
+        // therefore arrives under two different external ids, and matching on that
+        // alone would store every message twice whenever both paths ran.
         final List<Map<String, Object?>> existing = await txn.query(
           'messages',
           columns: <String>['id'],
-          where: 'external_id = ?',
-          whereArgs: <Object?>[record.externalId],
+          where: 'external_id = ? OR (sender = ? AND received_at = ? AND body = ?)',
+          whereArgs: <Object?>[
+            record.externalId,
+            record.sender,
+            record.receivedAt,
+            record.body,
+          ],
           limit: 1,
         );
         if (existing.isNotEmpty) continue;
@@ -973,6 +994,7 @@ class Store {
       SELECT COALESCE(SUM(CASE WHEN direction = 'debit' AND kind = 'spend' THEN amount END), 0) AS debit,
              COALESCE(SUM(CASE WHEN direction = 'credit' THEN amount END), 0) AS credit,
              COALESCE(SUM(CASE WHEN kind = 'card_payment' THEN amount END), 0) AS card_payments,
+             COALESCE(SUM(CASE WHEN kind = 'loan_payment' THEN amount END), 0) AS loan_payments,
              COUNT(*) AS count
         FROM transactions $where
     ''', args);
@@ -983,6 +1005,7 @@ class Store {
       'debit': debit,
       'credit': credit,
       'card_payments': (row['card_payments'] as num?)?.toDouble() ?? 0,
+      'loan_payments': (row['loan_payments'] as num?)?.toDouble() ?? 0,
       'net': credit - debit,
       'count': (row['count'] as int?) ?? 0,
     };

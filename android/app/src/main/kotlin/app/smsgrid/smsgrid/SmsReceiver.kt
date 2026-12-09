@@ -20,12 +20,23 @@ class SmsReceiver : BroadcastReceiver() {
         if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
         val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
 
+        // One broadcast can carry several PDUs of a single concatenated SMS. Joined
+        // by sender, they are one message; treated separately they were stored
+        // several times and rang several times for one text.
+        val bySender = LinkedHashMap<String, StringBuilder>()
+        var timestamp = 0L
         for (message in messages) {
             val body = message.messageBody ?: continue
             if (body.isEmpty()) continue
             val sender = message.originatingAddress ?: ""
-            val timestamp = message.timestampMillis
+            bySender.getOrPut(sender) { StringBuilder() }.append(body)
+            if (message.timestampMillis > timestamp) timestamp = message.timestampMillis
+        }
+        if (bySender.isEmpty()) return
+        if (timestamp == 0L) timestamp = System.currentTimeMillis()
 
+        for ((sender, builder) in bySender) {
+            val body = builder.toString()
             SmsBridge.deliver(
                 id = "${sender}_$timestamp",
                 address = sender,

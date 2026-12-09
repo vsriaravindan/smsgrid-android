@@ -493,6 +493,43 @@ void main() {
     });
   });
 
+  group('dedupe across id schemes', () {
+    test('the same SMS under two ids is stored once', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      const String body = 'Rs 100 debited from A/c XX11 at SWIGGY';
+      // The ContentResolver sweep names the row by the provider's _id...
+      await add(store, body, at: now, id: 'sms_4821');
+      // ...while the live receiver can only name it by sender and timestamp.
+      await add(store, body, at: now, id: 'sms_VM-HDFCBK_$now');
+      expect(await store.messageCount(), 1,
+          reason: 'two deliveries of one SMS must not both be stored');
+    });
+
+    test('genuinely different messages are both kept', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, 'Rs 100 debited', at: now, id: 'sms_a');
+      await add(store, 'Rs 200 debited', at: now, id: 'sms_b');
+      expect(await store.messageCount(), 2);
+    });
+  });
+
+  group('instalments', () {
+    test('a loan payment is reported, and is not counted as spending', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store,
+          'Dear Customer, We have received a payment of INR 5223.00 with Receipt ID '
+          'pay_X, on 03-Dec-2026 against your Loan A/C no. 13143062 Credit Saison',
+          at: now, id: 'loan');
+      final Map<String, Object?> summary = await store.ledgerSummary();
+      expect(summary['debit'], 0.0, reason: 'an EMI is not a purchase');
+      expect(summary['loan_payments'], 5223.0,
+          reason: 'but it must not vanish from the ledger either');
+    });
+  });
+
   group('counts', () {
     test('category counts describe the searched view, not the whole inbox', () async {
       final Store store = await freshStore();

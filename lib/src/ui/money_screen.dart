@@ -109,6 +109,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
     final double credit = ((_summary['credit'] as num?) ?? 0).toDouble();
     final double net = ((_summary['net'] as num?) ?? 0).toDouble();
     final double cardPayments = ((_summary['card_payments'] as num?) ?? 0).toDouble();
+    final double loanPayments = ((_summary['loan_payments'] as num?) ?? 0).toDouble();
     final int count = ((_summary['count'] as num?) ?? 0).toInt();
     final List<double> series = _dailySeries();
 
@@ -197,6 +198,29 @@ class _MoneyScreenState extends State<MoneyScreen> {
                               const SizedBox(height: 2),
                               Text(
                                 'Card bill payments are money out, but not spending.',
+                                style: Typo.body(skin.textFaint, size: 10.5),
+                              ),
+                            ],
+                            if (loanPayments > 0) ...<Widget>[
+                              const SizedBox(height: 10),
+                              Row(
+                                children: <Widget>[
+                                  Icon(Icons.account_balance_rounded,
+                                      size: 14, color: skin.accent2),
+                                  const SizedBox(width: 7),
+                                  Text('Loan instalments',
+                                      style: Typo.body(skin.textFaint, size: 11.5)),
+                                  const Spacer(),
+                                  Text(
+                                    money(loanPayments),
+                                    style: Typo.num(skin.textDim, size: 13,
+                                        weight: FontWeight.w600),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'An EMI pays down a loan; it is not a purchase.',
                                 style: Typo.body(skin.textFaint, size: 10.5),
                               ),
                             ],

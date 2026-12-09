@@ -1292,6 +1292,8 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
     switch (kind) {
       case 'card_payment':
         return 'Paid ${money(amount)} to card';
+      case 'loan_payment':
+        return 'Loan payment ${money(amount)}';
       case 'wallet_topup':
         return '${money(amount)} added to wallet';
       case 'income':

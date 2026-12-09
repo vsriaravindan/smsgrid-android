@@ -472,12 +472,42 @@ class AppState extends ChangeNotifier {
     _watchTimer = null;
   }
 
-  /// Treat a buffered arrival as a signal, then run the normal sweep.
+  /// Ingest messages the native receiver buffered.
+  ///
+  /// The arrivals are written directly rather than used as a hint to run a sweep.
+  /// A receiver fires before the system SMS app has necessarily written the row
+  /// into the provider, and draining clears the native buffer — so treating it as
+  /// a mere signal could discard a message the sweep then fails to find.
   Future<void> drainPending() async {
     if (!isReady || busy) return;
     final List<DeviceSms> arrivals = await _bridge.drainPending();
     if (arrivals.isEmpty) return;
-    await syncInbox();
+    final int before = await store.messageCount();
+    final List<UserRule> arrivalRules = await store.userRules();
+    lastImported = await store.ingestMany(
+      <SmsRecord>[
+        for (final DeviceSms sms in arrivals)
+          SmsRecord(
+            externalId: 'sms_${sms.id}',
+            sender: sms.address,
+            body: sms.body,
+            receivedAt: sms.date,
+            read: sms.read,
+          ),
+      ],
+      engine: engine,
+      userRules: arrivalRules,
+    );
+    final int after = await store.messageCount();
+    if (after != before) {
+      // Tell the inbox to refresh; without this the list sat stale until the user
+      // pulled it by hand, which is the complaint this whole timer exists for.
+      dataVersion++;
+    }
+    await store.rerank();
+    await refreshCounts();
+    await scheduleReminders();
+    notifyListeners();
   }
 
   Future<void> refreshCounts() async {
