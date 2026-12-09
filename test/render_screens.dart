@@ -512,11 +512,51 @@ void main() {
 
   testWidgets('settings', (WidgetTester tester) async {
     final AppState state = (await tester.runAsync(seed))!;
+    _pretendDeviceReport(state);
     await shoot(tester, 'settings-390', kPhone, (BuildContext _) => SettingsScreen(state: state));
   });
 
   testWidgets('settings at desktop width', (WidgetTester tester) async {
     final AppState state = (await tester.runAsync(seed))!;
-    await shoot(tester, 'settings-1440', kDesktop, (BuildContext _) => AppShell(state: state));
+    _pretendDeviceReport(state);
+    await shoot(tester, 'settings-1440', kDesktop,
+        (BuildContext _) => AppShell(state: state, initialIndex: 3));
   });
+
+  // The one state the owner keeps reporting: every requirement met, the role
+  // prompt opened, the default unchanged. A screenshot of that is the only way to
+  // see the diagnostic card without the phone it is describing.
+  testWidgets('settings with a failing requirement', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    _pretendDeviceReport(state, hasWapPushReceiver: false);
+    // Taller than a phone: the checklist it is meant to show sits below the
+    // fold at 844, and a screenshot of the top half proves nothing about it.
+    await shoot(tester, 'settings-role-broken-tall', const Size(390, 1180),
+        (BuildContext _) => SettingsScreen(state: state));
+  });
+}
+
+/// A device report shaped like a real phone, for the settings screenshots.
+///
+/// Every field here is what `SmsRoles.report()` returns on a phone that meets the
+/// requirements: the demo database cannot answer the PackageManager, so without
+/// this the diagnostic card renders as nothing and the screenshot proves nothing.
+void _pretendDeviceReport(AppState state, {bool hasWapPushReceiver = true}) {
+  state.roleReport = <String, Object?>{
+    'sdk': 34,
+    'package': 'app.smsgrid.smsgrid',
+    'isDefault': false,
+    'currentDefaultSms': 'com.samsung.android.messaging',
+    'roleAvailable': true,
+    'roleHeld': false,
+    'hasSendToActivity': true,
+    'hasDeliverReceiver': true,
+    'hasWapPushReceiver': hasWapPushReceiver,
+    'hasRespondService': true,
+    'hasReadSms': true,
+    'roleRequestResolves': true,
+    'roleRequestResolver': 'com.google.android.permissioncontroller',
+  };
+  state.currentDefaultSms = 'com.samsung.android.messaging';
+  state.lastRoleOutcome = 'role_prompt';
 }

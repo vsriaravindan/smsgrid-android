@@ -9,6 +9,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
+import '../core/role_outcome.dart';
 import '../core/rules.dart' as core;
 import 'design.dart';
 import 'shell.dart';
@@ -214,22 +215,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               final String outcome =
                                   await state.requestDefaultSmsApp();
                               if (!context.mounted) return;
-                              // Say what happened. A button that reports nothing is
-                              // indistinguishable from one that does nothing.
-                              final String message = switch (outcome) {
-                                'role_prompt' =>
-                                  'Android is asking you to confirm. Choose SMSGrid.',
-                                'already_default' => 'SMSGrid is already the default.',
-                                'change_dialog' =>
-                                  'Choose SMSGrid in the dialog Android opened.',
-                                _ when outcome.startsWith('role_error') ||
-                                        outcome.contains('settings') =>
-                                  'Android would not offer the choice. The checks below '
-                                      'show which requirement it objects to.',
-                                _ => 'Nothing opened. The checks below show why.',
-                              };
+                              // Say what happened, in the words the phone's own
+                              // checklist justifies. A button that reports
+                              // nothing is indistinguishable from one that does
+                              // nothing, and this one cannot be tested on a
+                              // device from here.
                               ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text(message)),
+                                SnackBar(
+                                  content: Text(
+                                    roleOutcomeMessage(
+                                      outcome: outcome,
+                                      isDefault: state.isDefaultSmsApp,
+                                      currentDefault: state.currentDefaultSms,
+                                      report: state.roleReport,
+                                    ),
+                                  ),
+                                  duration: const Duration(seconds: 8),
+                                ),
                               );
                             },
                             child: const Text('Set as default SMS app'),
@@ -240,10 +242,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           Padding(
                             padding: const EdgeInsets.only(bottom: 8),
                             child: Text(
-                              'Android currently uses: ${_prettyPackage(state.currentDefaultSms)}',
+                              'Android currently uses: ${prettySmsPackage(state.currentDefaultSms)}',
                               style: Typo.body(skin.textFaint, size: 11, height: 1.4),
                             ),
                           ),
+                        // The snackbar is gone in eight seconds; the owner
+                        // reports what the app says, so the last attempt has to
+                        // stay on screen until the role actually changes.
+                        if (state.lastRoleOutcome.isNotEmpty) ...<Widget>[
+                          Container(
+                            width: double.infinity,
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 9, vertical: 7),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(9),
+                              color: skin.warning.withValues(alpha: 0.08),
+                              border: Border.all(
+                                  color: skin.warning.withValues(alpha: 0.22)),
+                            ),
+                            child: Text(
+                              roleAttemptLine(
+                                outcome: state.lastRoleOutcome,
+                                isDefault: state.isDefaultSmsApp,
+                                currentDefault: state.currentDefaultSms,
+                                report: state.roleReport,
+                              ),
+                              style: Typo.code(skin.textDim, size: 10.5, weight: FontWeight.w400),
+                            ),
+                          ),
+                        ],
                         // A direct route into Android's own screen. Some OEM skins
                         // swallow the role prompt entirely; this is the path they
                         // cannot intercept.
@@ -687,19 +715,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 /// Requirement-by-requirement report from the device's own PackageManager.
 ///
 /// When Android refuses to offer the SMS role, this is the only way to find out
-/// which of the four required components it is unhappy with.
-/// Package names are not user-facing; a few are worth translating.
-String _prettyPackage(String pkg) {
-  if (pkg == 'none') return 'no app at all';
-  return switch (pkg) {
-    'com.google.android.apps.messaging' => 'Google Messages',
-    'com.android.mms' => 'Messages (system)',
-    'com.samsung.android.messaging' => 'Samsung Messages',
-    'com.miui.smsextra' || 'com.android.mms.service' => 'the system SMS app',
-    _ => pkg,
-  };
-}
-
+/// which of the four required components it is unhappy with. The labels and the
+/// hints come from `core/role_outcome.dart`, where they are tested.
 class _RoleChecklist extends StatelessWidget {
   const _RoleChecklist({required this.state, required this.skin});
 
@@ -709,52 +726,48 @@ class _RoleChecklist extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final Map<String, Object?> r = state.roleReport;
-    final List<(String, bool)> checks = <(String, bool)>[
-      ('Compose activity (sms:)', r['hasSendToActivity'] == true),
-      ('SMS delivery receiver', r['hasDeliverReceiver'] == true),
-      ('MMS receiver', r['hasWapPushReceiver'] == true),
-      ('Reply service', r['hasRespondService'] == true),
-    ];
-    final bool roleAvailable = r['roleAvailable'] == true;
+    final List<RoleCheck> checks = roleChecks(r);
+    final String resolver = '${r['roleRequestResolver'] ?? ''}';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text('Device checks',
-            style: Typo.label(skin.textFaint)),
+        Text('Device checks', style: Typo.label(skin.textFaint)),
         const SizedBox(height: 6),
-        for (final (String label, bool ok) in checks)
+        for (final RoleCheck check in checks)
           Padding(
             padding: const EdgeInsets.only(bottom: 3),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Icon(ok ? Icons.check_rounded : Icons.close_rounded,
-                    size: 13, color: ok ? skin.positive : skin.danger),
+                Padding(
+                  padding: const EdgeInsets.only(top: 1),
+                  child: Icon(check.ok ? Icons.check_rounded : Icons.close_rounded,
+                      size: 13, color: check.ok ? skin.positive : skin.danger),
+                ),
                 const SizedBox(width: 6),
                 Expanded(
-                  child: Text(label,
-                      style: Typo.body(skin.textDim, size: 11, height: 1.35)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(check.label,
+                          style: Typo.body(skin.textDim, size: 11, height: 1.35)),
+                      // A failed row that says what to do is the difference
+                      // between a diagnosis and a red cross.
+                      if (!check.ok && check.hint != null)
+                        Text(check.hint!,
+                            style: Typo.body(skin.danger, size: 10, height: 1.35)),
+                    ],
+                  ),
                 ),
               ],
             ),
           ),
-        Padding(
-          padding: const EdgeInsets.only(bottom: 3),
-          child: Row(
-            children: <Widget>[
-              Icon(roleAvailable ? Icons.check_rounded : Icons.close_rounded,
-                  size: 13, color: roleAvailable ? skin.positive : skin.danger),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  'Android offers the SMS role on this device',
-                  style: Typo.body(skin.textDim, size: 11, height: 1.35),
-                ),
-              ),
-            ],
-          ),
+        const SizedBox(height: 2),
+        Text(
+          'Android ${r['sdk'] ?? '?'} · '
+          '${resolver.isEmpty ? 'nothing answers the role prompt' : 'prompt: $resolver'}',
+          style: Typo.body(skin.textFaint, size: 10, height: 1.35),
         ),
-        Text('Android ${r['sdk'] ?? '?'}',
-            style: Typo.body(skin.textFaint, size: 10)),
       ],
     );
   }

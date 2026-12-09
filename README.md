@@ -58,13 +58,22 @@ marketing. Only codes from the last ten minutes notify, capped at three per swee
 a first sync reads years of history and must not ring the phone hundreds of times.
 
 **It can be your default SMS app.** Android only offers an app in *Settings → Default
-apps → SMS app* when it declares three components, and all three are now present:
+apps → SMS app* when it declares four components, and all four are now present:
 
-- an activity that answers `sms:` / `smsto:` intents (the new compose screen),
+- an activity that answers `sms:` / `smsto:` / `mms:` / `mmsto:` intents (the compose
+  screen),
 - a `SMS_DELIVER` receiver that writes incoming messages into the system SMS store
   — as the default handler, nobody else will, so a message that is not written is a
   message lost from the phone,
-- a `RESPOND_VIA_MESSAGE` service for "Reply" on a heads-up notification.
+- a `RESPOND_VIA_MESSAGE` service for "Reply" on a heads-up notification,
+- a `WAP_PUSH_DELIVER` receiver, which Android requires of every default SMS app.
+  It exists **only** to qualify: SMSGrid does not parse MMS, so a picture message
+  that arrives while SMSGrid is default is not saved. The receiver now posts one
+  notification saying exactly that, because silence would look like no MMS arrived.
+
+Settings → Messages shows the device's own verdict requirement by requirement, the
+package Android currently uses, and the last attempt's result, so a phone that hides
+the role prompt can be identified instead of guessed at.
 
 Sending exists now, because a default SMS app that cannot answer a `sms:` intent is
 broken. It happens only from the compose screen, with a recipient and draft the user
@@ -228,8 +237,13 @@ still records what Python produced; `test/reminder_test.dart` asserts what this 
   stands — though Google does grant exceptions case by case, and Microsoft SMS Organizer shipped
   this exact pattern for years. This is purely a distribution gate: Android itself grants the
   permission to any app the user approves, so sideloading, F-Droid or the Galaxy Store work as-is.
-  To ship on Play, implement the default-handler surface (SMS_DELIVER, SENDTO, send/delete), which
-  means dropping the "never sends" promise.
+  The default-handler surface (SMS_DELIVER, WAP_PUSH_DELIVER, SENDTO, RESPOND_VIA_MESSAGE) is
+  implemented, and the app can send from the compose screen, so the exception case is a real
+  argument to make — but an inbox organizer is still not one of Play's listed exceptions.
+- **MMS is not supported.** The `WAP_PUSH_DELIVER` receiver is declared because Android
+  requires it of a default SMS app, not because SMSGrid can read MMS. While SMSGrid is the
+  default app, incoming picture messages are not fetched or saved; the receiver posts a
+  notification saying so. If you receive MMS, keep another messaging app as the default.
 - **New SMS while the app is closed** are picked up by the sweep on next open. There is no background
   isolate; the receiver's buffer only covers the app being alive.
 - **Gradle's APK is only v2/v3 signed.** Because `minSdk` is 24, AGP writes a v1 *stub*

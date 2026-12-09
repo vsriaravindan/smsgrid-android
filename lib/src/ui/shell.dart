@@ -22,16 +22,21 @@ import 'reminders_screen.dart';
 import 'settings_screen.dart';
 
 class AppShell extends StatefulWidget {
-  const AppShell({super.key, required this.state});
+  const AppShell({super.key, required this.state, this.initialIndex = 0});
 
   final AppState state;
+
+  /// Which tab opens first. Always the inbox in the app; the screenshot harness
+  /// needs to reach Settings at desktop width, and tapping through four
+  /// destinations to capture one of them would show the last tap, not the screen.
+  final int initialIndex;
 
   @override
   State<AppShell> createState() => _AppShellState();
 }
 
 class _AppShellState extends State<AppShell> {
-  int _index = 0;
+  late int _index = widget.initialIndex;
 
   @override
   void initState() {

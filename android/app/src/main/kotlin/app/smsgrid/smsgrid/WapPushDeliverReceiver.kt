@@ -12,15 +12,25 @@ import android.content.Intent
  * one set, and leaving any of them out keeps the app out of
  * Settings → Default apps → SMS app.
  *
- * Parsing MMS (downloading the PDU, resolving the parts) is not implemented. This
- * acknowledges the push and notifies nothing, rather than pretending to support
- * MMS it cannot display. Silence is the honest behaviour here; a message shown
- * wrongly is worse than one not shown at all.
+ * Parsing MMS (downloading the PDU, resolving the parts) is not implemented, and
+ * this app does not claim it. The push is therefore *not* fetched, which means the
+ * picture message is not saved anywhere: as the default handler nobody else can
+ * save it either. Dropping it in silence would be the one dishonest option — the
+ * phone would look as if no MMS had arrived at all — so the receiver says so once,
+ * with the same stable notification id for every push, and moves on.
  */
 class WapPushDeliverReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != "android.provider.Telephony.WAP_PUSH_DELIVER") return
-        // Deliberately no-op beyond stopping the system retry loop.
+        // A fixed timestamp keeps the id stable, so a burst of pushes collapses
+        // into one notification instead of a stack of the same bad news.
+        Notifier.message(
+            context,
+            "MMS not supported",
+            "A picture message arrived and SMSGrid cannot open it, so it was not " +
+                "saved. Set your old messaging app back as default if you receive MMS.",
+            0L,
+        )
     }
 }

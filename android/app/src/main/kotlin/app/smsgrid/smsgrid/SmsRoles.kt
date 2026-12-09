@@ -62,6 +62,19 @@ object SmsRoles {
                     openDefaultAppsSettings(context, "role_error:${error.javaClass.simpleName}")
                 }
             }
+            // Android 10 and up with the role missing is unusual, but it is a
+            // device fact the owner needs to see rather than an app failure:
+            // say so and fall back to the older dialog.
+            return try {
+                context.startActivity(
+                    Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT).apply {
+                        putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, context.packageName)
+                    }
+                )
+                "change_dialog_no_role"
+            } catch (error: Exception) {
+                openDefaultAppsSettings(context, "role_unavailable")
+            }
         }
 
         // Android 9 and older: the only mechanism is the system's own change dialog.
@@ -127,6 +140,29 @@ object SmsRoles {
             null
         }
 
+        // Does anything actually answer the role prompt? If nothing does, the
+        // button will fall through no matter how eligible the app is, and that
+        // is a fact about the phone, not about this APK.
+        val roleIntent = if (manager != null && manager.isRoleAvailable(RoleManager.ROLE_SMS)) {
+            manager.createRequestRoleIntent(RoleManager.ROLE_SMS)
+        } else {
+            null
+        }
+        val resolver = roleIntent?.let {
+            try {
+                pm.resolveActivity(it, 0)?.activityInfo?.packageName
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        fun granted(permission: String): Boolean = try {
+            context.checkSelfPermission(permission) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        } catch (_: Exception) {
+            false
+        }
+
         return mapOf(
             "sdk" to Build.VERSION.SDK_INT,
             "package" to pkg,
@@ -138,6 +174,13 @@ object SmsRoles {
             "hasDeliverReceiver" to receives(deliver),
             "hasWapPushReceiver" to receives(wap),
             "hasRespondService" to services(respond),
+            "roleRequestResolves" to (resolver != null),
+            "roleRequestResolver" to resolver,
+            // Not part of the role's requirements, but a default SMS app with no
+            // SMS permission is a working-looking app that cannot read anything.
+            "hasReadSms" to granted(android.Manifest.permission.READ_SMS),
+            "hasReceiveSms" to granted(android.Manifest.permission.RECEIVE_SMS),
+            "hasSendSms" to granted(android.Manifest.permission.SEND_SMS),
         )
     }
 

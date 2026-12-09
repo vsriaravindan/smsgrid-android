@@ -24,11 +24,29 @@ import '../core/rules.dart';
 import '../core/sort.dart';
 
 /// Schema version. Bump this *and* add a branch to [_migrate] for every change.
-const int kSchemaVersion = 6;
+const int kSchemaVersion = 7;
 
 /// Default page size for the inbox. Big enough to fill a tall screen, small
 /// enough that the first frame is not blocked behind a ten-thousand-row query.
 const int kDefaultPageSize = 60;
+
+/// What a card row's message links say the card is, collected for the v7 fold.
+///
+/// `keys` is distinct [CardId.key]s, `tails` the non-empty tails among them, and
+/// `label` the single name the messages gave the card, if they agreed on one.
+/// Keeping all three lets the repair ask "do the messages speak with one voice?"
+/// rather than trusting the first message it happens to read.
+class _CardEvidence {
+  const _CardEvidence({
+    required this.keys,
+    required this.tails,
+    this.label,
+  });
+
+  final Set<String> keys;
+  final Set<String> tails;
+  final String? label;
+}
 
 class Store {
   Store._(this._db);
@@ -63,12 +81,10 @@ class Store {
   // -------------------------------------------------------------------------
 
   static Future<void> _create(sql.Database db, int version) async {
-    await _createV1(db);
-    await _applyV2(db);
-    await _applyV3(db);
-    await _applyV4(db);
-    await _applyV5(db);
-    await _applyV6(db);
+    // Version 7 adds no columns, so the v6 shape is the current shape. There is
+    // nothing to repair on an empty database: the fold in [_applyV7] exists for
+    // rows an older build minted, and a fresh install has none.
+    await createV6Schema(db);
   }
 
   /// The version 1 shape, byte for byte.
@@ -78,6 +94,21 @@ class Store {
   /// cannot disagree with the code under test.
   @visibleForTesting
   static Future<void> createV1Schema(sql.Database db) => _createV1(db);
+
+  /// The version 6 shape, including the card tables.
+  ///
+  /// Exposed for the same reason as [createV1Schema]: the v7 repair can only be
+  /// tested against a database that really holds v6 card rows, because the
+  /// evidence it reasons about is the messages those rows point at.
+  @visibleForTesting
+  static Future<void> createV6Schema(sql.Database db) async {
+    await _createV1(db);
+    await _applyV2(db);
+    await _applyV3(db);
+    await _applyV4(db);
+    await _applyV5(db);
+    await _applyV6(db);
+  }
 
   static Future<void> _createV1(sql.Database db) async {
     await db.execute('''
@@ -297,12 +328,381 @@ class Store {
     );
   }
 
+  // ---------------------------------------------------------------------------
+  // version 7: one card row per card
+  // ---------------------------------------------------------------------------
+
+  /// Version 7: fold fragmented credit-card rows onto the card their own
+  /// messages name.
+  ///
+  /// Older builds read a card's four-digit tail from *any* number in the SMS, so
+  /// a bank account number minted a phantom card beside the real one. The rows
+  /// that were minted still point at the message that created them, and that
+  /// text says which card the row was always meant to be — so the repair uses
+  /// the evidence, never the issuer alone. The owner really holds two ICICI
+  /// cards (XX5005 Amazon Pay and XX2000 Coral), and a merge on issuer would
+  /// silently move one card's debt onto the other.
+  ///
+  /// The fix is idempotent: it only ever removes rows it has reasoned about
+  /// (merged or empty), so a second run finds nothing left to do.
+  static Future<void> _applyV7(sql.Database db) async {
+    await db.transaction<void>((sql.Transaction txn) async {
+      final List<Map<String, Object?>> cards = await txn.query(
+        'cards',
+        columns: <String>['id'],
+        orderBy: 'id ASC',
+      );
+      for (final Map<String, Object?> card in cards) {
+        final int id = (card['id']! as num).toInt();
+        // Re-read every row: an earlier fold in this loop may have consumed it.
+        final Map<String, Object?>? source = await _cardById(txn, id);
+        if (source == null) continue;
+        final String issuer = source['issuer']! as String;
+        final _CardEvidence evidence = await _evidenceFor(txn, id, issuer);
+        final int? target = await _mergeTargetFor(txn, source, evidence);
+        if (target == null || target == id) continue;
+        await _foldInto(txn, source: source, targetId: target, evidence: evidence);
+      }
+
+      // Empty rows *last*: the genuine card a phantom folds into may itself
+      // hold no bills yet, and deleting it first would leave the phantom with
+      // nowhere to go. Once the fold has run, a row still holding nothing is
+      // residue — `ensureCard` is reachable only from the bill and payment
+      // inserts, so a card that was ever used has data.
+      await _deleteEmptyCards(txn);
+    });
+  }
+
+  /// Repairs card rows created by pre-v7 builds. Exposed for the idempotence
+  /// test: the version bump guarantees one run, and this proves a second run
+  /// cannot move anything.
+  @visibleForTesting
+  static Future<void> repairCardsV7(sql.Database db) => _applyV7(db);
+
+  /// Remove card rows that hold no bill and no payment.
+  ///
+  /// Deliberately narrow. A row with data is evidence of a card and is never
+  /// deleted here; only a row that could not be displayed as anything but an
+  /// empty tile goes, and that is exactly a row with zero of both.
+  static Future<void> _deleteEmptyCards(sql.DatabaseExecutor db) async {
+    await db.rawDelete('''
+      DELETE FROM cards
+       WHERE id NOT IN (SELECT card_id FROM card_bills)
+         AND id NOT IN (SELECT card_id FROM card_payments)
+    ''');
+  }
+
+  static Future<Map<String, Object?>?> _cardById(
+    sql.DatabaseExecutor db,
+    int id,
+  ) async {
+    final List<Map<String, Object?>> rows = await db.query(
+      'cards',
+      where: 'id = ?',
+      whereArgs: <Object?>[id],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.first;
+  }
+
+  static Future<int?> _cardIdFor(
+    sql.DatabaseExecutor db,
+    String issuer,
+    String last4,
+  ) async {
+    final List<Map<String, Object?>> rows = await db.query(
+      'cards',
+      columns: <String>['id'],
+      // COALESCE because `last4` is nullable and SQLite's UNIQUE treats two
+      // NULLs as distinct, so a NULL row and an '' row can both exist.
+      where: "issuer = ? AND COALESCE(last4, '') = ?",
+      whereArgs: <Object?>[issuer, last4],
+      orderBy: 'id ASC',
+      limit: 1,
+    );
+    return rows.isEmpty ? null : (rows.first['id']! as num).toInt();
+  }
+
+  /// What a card row's own message links say the card is.
+  ///
+  /// The stored `last4` cannot settle this — it is the value the old build got
+  /// wrong — so only the text of the messages the row's bills and payments
+  /// point at is allowed to overrule it.
+  static Future<_CardEvidence> _evidenceFor(
+    sql.DatabaseExecutor db,
+    int cardId,
+    String issuer,
+  ) async {
+    final List<Map<String, Object?>> rows = await db.rawQuery('''
+      SELECT DISTINCT m.body AS body
+        FROM messages m
+       WHERE m.id IN (
+             SELECT message_id FROM card_bills
+              WHERE card_id = ? AND message_id IS NOT NULL
+             UNION
+             SELECT message_id FROM card_payments
+              WHERE card_id = ? AND message_id IS NOT NULL
+           )
+    ''', <Object?>[cardId, cardId]);
+
+    final Set<String> keys = <String>{};
+    final Set<String> tails = <String>{};
+    final Set<String> labels = <String>{};
+    for (final Map<String, Object?> row in rows) {
+      final String? body = row['body'] as String?;
+      if (body == null) continue;
+      final CardId? seen = cardOf(body);
+      // A message about a different issuer in this row is noise: it cannot name
+      // this card, so it must not be allowed to choose a merge target.
+      if (seen == null || seen.issuer != issuer) continue;
+      keys.add(seen.key);
+      final String? tail = seen.last4;
+      if (tail != null && tail.isNotEmpty) tails.add(tail);
+      final String? label = seen.label;
+      if (label != null) labels.add(label);
+    }
+    return _CardEvidence(
+      keys: keys,
+      tails: tails,
+      label: labels.length == 1 ? labels.single : null,
+    );
+  }
+
+  /// Where this row belongs, or null when the evidence cannot justify a move.
+  static Future<int?> _mergeTargetFor(
+    sql.DatabaseExecutor db,
+    Map<String, Object?> source,
+    _CardEvidence evidence,
+  ) async {
+    final String issuer = source['issuer']! as String;
+    final String? last4 = source['last4'] as String?;
+    final bool hasTail = last4 != null && last4.isNotEmpty;
+
+    if (hasTail) {
+      // A tailed row is presumed genuine — two of the owner's ICICI cards share
+      // an issuer and differ only here. It is demoted to a phantom only when
+      // *every* piece of its evidence names one other tail that already has a
+      // row: the row says 3202, all of its messages say 5005.
+      if (evidence.keys.length != 1 || evidence.tails.length != 1) return null;
+      final String derived = evidence.tails.single;
+      if (derived == last4) return null;
+      return _cardIdFor(db, issuer, derived);
+    }
+
+    if (evidence.tails.length > 1) {
+      // The row's messages disagree about which card it is, so no target can be
+      // chosen without guessing. Leave it alone.
+      return null;
+    }
+    if (evidence.tails.length == 1) {
+      // A numberless row whose messages name one tail *is* that card. Create the
+      // row if the messages are the first mention of it.
+      final String derived = evidence.tails.single;
+      final int? existing = await _cardIdFor(db, issuer, derived);
+      if (existing != null) return existing;
+      return _insertCard(db, issuer: issuer, last4: derived, label: evidence.label);
+    }
+
+    // No tail anywhere in the evidence. One tailed card at this issuer is the
+    // only card it could belong to; two or more make a numberless alert
+    // unattributable — the owner's two ICICI cards — and guessing would move
+    // one card's bill onto the other. Leave it where it is. Empty rows are not
+    // counted: they are residue deleted below, and counting one would make a
+    // second run of this repair merge what the first run left alone.
+    final List<Map<String, Object?>> tailed = await db.query(
+      'cards',
+      columns: <String>['id'],
+      where: "issuer = ? AND COALESCE(last4, '') <> ''"
+          ' AND (EXISTS (SELECT 1 FROM card_bills b WHERE b.card_id = cards.id)'
+          ' OR EXISTS (SELECT 1 FROM card_payments p WHERE p.card_id = cards.id))',
+      whereArgs: <Object?>[issuer],
+      orderBy: 'id ASC',
+    );
+    return tailed.length == 1 ? (tailed.single['id']! as num).toInt() : null;
+  }
+
+  static Future<int> _insertCard(
+    sql.DatabaseExecutor db, {
+    required String issuer,
+    required String last4,
+    String? label,
+  }) {
+    return db.insert('cards', <String, Object?>{
+      'issuer': issuer,
+      'last4': last4,
+      'label': label,
+      'created_at': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+
+  /// Move every bill, payment and piece of metadata from one card row to
+  /// another, then delete the source.
+  static Future<void> _foldInto(
+    sql.DatabaseExecutor db, {
+    required Map<String, Object?> source,
+    required int targetId,
+    required _CardEvidence evidence,
+  }) async {
+    final int sourceId = (source['id']! as num).toInt();
+    if (sourceId == targetId) return;
+    final Map<String, Object?>? target = await _cardById(db, targetId);
+    if (target == null) return;
+
+    // Copy what the phantom row may be the only one to know: the billing day it
+    // learned from a due date, and a name the target lacks.
+    final Object? targetCycleDay = target['cycle_day'];
+    final Object? sourceCycleDay = source['cycle_day'];
+    final String? targetLabel = target['label'] as String?;
+    final String? sourceLabel = (source['label'] as String?) ?? evidence.label;
+    final Map<String, Object?> patch = <String, Object?>{};
+    if (targetCycleDay == null && sourceCycleDay != null) {
+      patch['cycle_day'] = sourceCycleDay;
+    }
+    if (targetLabel == null && sourceLabel != null) patch['label'] = sourceLabel;
+    if (patch.isNotEmpty) {
+      await db.update(
+        'cards',
+        patch,
+        where: 'id = ?',
+        whereArgs: <Object?>[targetId],
+      );
+    }
+
+    await _moveBills(db, from: sourceId, to: targetId);
+
+    // The payment identity includes the card, so a moved repayment must carry
+    // the target's key. Left as it was, the same repayment would count once per
+    // card and the outstanding would drop twice.
+    final Map<String, Object?>? folded = await _cardById(db, targetId);
+    if (folded != null) {
+      final CardId identity = CardId(
+        issuer: folded['issuer']! as String,
+        last4: folded['last4'] as String?,
+        label: folded['label'] as String?,
+      );
+      await _movePayments(db, from: sourceId, to: targetId, identity: identity);
+    }
+
+    await db.delete('cards', where: 'id = ?', whereArgs: <Object?>[sourceId]);
+  }
+
+  /// Re-point bills, keeping one row per (card, cycle).
+  static Future<void> _moveBills(
+    sql.DatabaseExecutor db, {
+    required int from,
+    required int to,
+  }) async {
+    final List<Map<String, Object?>> bills = await db.query(
+      'card_bills',
+      columns: <String>['id', 'cycle_key', 'due_amount', 'updated_at'],
+      where: 'card_id = ?',
+      whereArgs: <Object?>[from],
+    );
+    for (final Map<String, Object?> bill in bills) {
+      final int billId = (bill['id']! as num).toInt();
+      final String cycle = bill['cycle_key']! as String;
+      final List<Map<String, Object?>> existing = await db.query(
+        'card_bills',
+        columns: <String>['id', 'due_amount', 'updated_at'],
+        where: 'card_id = ? AND cycle_key = ?',
+        whereArgs: <Object?>[to, cycle],
+        limit: 1,
+      );
+      if (existing.isEmpty) {
+        await db.update(
+          'card_bills',
+          <String, Object?>{'card_id': to},
+          where: 'id = ?',
+          whereArgs: <Object?>[billId],
+        );
+        continue;
+      }
+      if (_billWins(bill, existing.first)) {
+        // The target's copy is stale: drop it, then move the newer row over.
+        await db.delete(
+          'card_bills',
+          where: 'id = ?',
+          whereArgs: <Object?>[existing.first['id']],
+        );
+        await db.update(
+          'card_bills',
+          <String, Object?>{'card_id': to},
+          where: 'id = ?',
+          whereArgs: <Object?>[billId],
+        );
+      } else {
+        await db.delete('card_bills', where: 'id = ?', whereArgs: <Object?>[billId]);
+      }
+    }
+  }
+
+  /// Whether [candidate] should replace [incumbent] for one (card, cycle).
+  ///
+  /// Newer `updated_at` wins; the due amount breaks a tie because two
+  /// announcements of one bill can share a millisecond.
+  static bool _billWins(
+    Map<String, Object?> candidate,
+    Map<String, Object?> incumbent,
+  ) {
+    final int candidateAt = (candidate['updated_at'] as num?)?.toInt() ?? 0;
+    final int incumbentAt = (incumbent['updated_at'] as num?)?.toInt() ?? 0;
+    if (candidateAt != incumbentAt) return candidateAt > incumbentAt;
+    final double candidateDue = (candidate['due_amount'] as num?)?.toDouble() ?? 0;
+    final double incumbentDue = (incumbent['due_amount'] as num?)?.toDouble() ?? 0;
+    return candidateDue > incumbentDue;
+  }
+
+  /// Re-point payments and rewrite their dedupe keys for the target card.
+  static Future<void> _movePayments(
+    sql.DatabaseExecutor db, {
+    required int from,
+    required int to,
+    required CardId identity,
+  }) async {
+    final List<Map<String, Object?>> payments = await db.query(
+      'card_payments',
+      columns: <String>['id', 'amount', 'paid_at'],
+      where: 'card_id = ?',
+      whereArgs: <Object?>[from],
+    );
+    for (final Map<String, Object?> payment in payments) {
+      final int paymentId = (payment['id']! as num).toInt();
+      final double amount = (payment['amount']! as num).toDouble();
+      final int paidAt = (payment['paid_at']! as num).toInt();
+      final String key = paymentKey(identity, amount, paidAt);
+      final List<Map<String, Object?>> existing = await db.query(
+        'card_payments',
+        columns: <String>['id'],
+        where: 'card_id = ? AND dedupe_key = ?',
+        whereArgs: <Object?>[to, key],
+        limit: 1,
+      );
+      if (existing.isNotEmpty) {
+        // The same repayment is already on the target under its new key; the
+        // moved copy is the duplicate.
+        await db.delete(
+          'card_payments',
+          where: 'id = ?',
+          whereArgs: <Object?>[paymentId],
+        );
+        continue;
+      }
+      await db.update(
+        'card_payments',
+        <String, Object?>{'card_id': to, 'dedupe_key': key},
+        where: 'id = ?',
+        whereArgs: <Object?>[paymentId],
+      );
+    }
+  }
+
   static Future<void> _migrate(sql.Database db, int from, int to) async {
     if (from < 2) await _applyV2(db);
     if (from < 3) await _applyV3(db);
     if (from < 4) await _applyV4(db);
     if (from < 5) await _applyV5(db);
     if (from < 6) await _applyV6(db);
+    if (from < 7) await _applyV7(db);
   }
 
   // -------------------------------------------------------------------------
