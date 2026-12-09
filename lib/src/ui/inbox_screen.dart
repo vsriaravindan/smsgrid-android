@@ -50,6 +50,10 @@ class _InboxScreenState extends State<InboxScreen> {
   /// Ids under selection. Empty means normal browsing.
   final Set<int> _selected = <int>{};
   bool get _selecting => _selected.isNotEmpty;
+
+  /// Live one-time codes, surfaced in the inbox so a code is one tap away instead
+  /// of living behind a tab of its own.
+  List<Map<String, Object?>> _codes = <Map<String, Object?>>[];
   bool _loadingMore = false;
   String? _error;
   String _category = 'all';
@@ -131,7 +135,11 @@ class _InboxScreenState extends State<InboxScreen> {
           await widget.state.store.countsByCategory(search: query);
       final int critical = await widget.state.store.criticalCount();
       if (!mounted) return;
+      final List<Map<String, Object?>> codes = await widget.state.store
+          .activeCodes(nowMs: DateTime.now().millisecondsSinceEpoch);
+      if (!mounted) return;
       setState(() {
+        _codes = codes;
         _rows = rows;
         _total = total;
         _offset = rows.length;
@@ -278,7 +286,16 @@ class _InboxScreenState extends State<InboxScreen> {
     final Skin skin = SkinScope.of(context);
     final AppState state = widget.state;
 
-    return PageFrame(
+    // Android's back gesture (a swipe from either edge) used to leave the app
+    // entirely while a selection was open, which loses the selection and the place
+    // you were in. While selecting, back means "cancel the selection".
+    return PopScope(
+      canPop: !_selecting,
+      onPopInvokedWithResult: (bool didPop, Object? result) {
+        if (didPop) return;
+        if (_selecting) setState(_selected.clear);
+      },
+      child: PageFrame(
       child: Column(
         children: <Widget>[
           ScreenHeader(
@@ -339,6 +356,8 @@ class _InboxScreenState extends State<InboxScreen> {
                 skin: skin,
               ),
             ),
+          if (_codes.isNotEmpty && !_selecting)
+            _CodesBanner(codes: _codes, skin: skin),
           _StatusStrip(state: state, skin: skin, critical: _critical),
           if (_selecting)
             _SelectionBar(
@@ -462,6 +481,7 @@ class _InboxScreenState extends State<InboxScreen> {
                       ),
           ),
         ],
+      ),
       ),
     );
   }
@@ -617,6 +637,114 @@ class _FilterRow extends StatelessWidget {
 }
 
 /// The actions available on a selection, in place of the category filters.
+/// Live one-time codes, at the top of the inbox where they are needed.
+///
+/// A code has a life of minutes and belongs where the user already is. Giving it
+/// a tab of its own meant noticing the tab, then going there.
+class _CodesBanner extends StatelessWidget {
+  const _CodesBanner({required this.codes, required this.skin});
+
+  final List<Map<String, Object?>> codes;
+  final Skin skin;
+
+  @override
+  Widget build(BuildContext context) {
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
+      child: Glass(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        glow: skin.accent2,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(Icons.password_rounded, size: 14, color: skin.accent2),
+                const SizedBox(width: 6),
+                Text('LIVE ${codes.length == 1 ? 'CODE' : 'CODES'}',
+                    style: Typo.label(skin.textFaint)),
+              ],
+            ),
+            const SizedBox(height: 7),
+            for (final Map<String, Object?> c in codes.take(3))
+              _CodeRow(code: c, skin: skin, now: now),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CodeRow extends StatelessWidget {
+  const _CodeRow({required this.code, required this.skin, required this.now});
+
+  final Map<String, Object?> code;
+  final Skin skin;
+  final int now;
+
+  @override
+  Widget build(BuildContext context) {
+    final String value = '${code['code'] ?? ''}';
+    final String sender = '${code['sender'] ?? ''}';
+    final int expires = ((code['expires_at'] as num?) ?? 0).toInt();
+    final int left = ((expires - now) / 60000).ceil().clamp(0, 99);
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        children: <Widget>[
+          // The code in the largest weight on the row: it is the whole point.
+          Text(
+            value,
+            style: Typo.num(skin.text, size: 17, weight: FontWeight.w700),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              left <= 1 ? '$sender · expiring' : '$sender · ${left}m left',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Typo.body(
+                left <= 1 ? skin.warning : skin.textFaint,
+                size: 10.5,
+              ),
+            ),
+          ),
+          _CopyButton(value: value, skin: skin),
+        ],
+      ),
+    );
+  }
+}
+
+class _CopyButton extends StatelessWidget {
+  const _CopyButton({required this.value, required this.skin});
+
+  final String value;
+  final Skin skin;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextButton.icon(
+      onPressed: () async {
+        await Clipboard.setData(ClipboardData(text: value));
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Copied $value')),
+        );
+      },
+      icon: const Icon(Icons.copy_rounded, size: 13),
+      label: Text('Copy', style: Typo.body(skin.accent, size: 10.5)),
+      style: TextButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        minimumSize: const Size(0, 28),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+    );
+  }
+}
+
 class _SelectionBar extends StatelessWidget {
   const _SelectionBar({
     required this.count,

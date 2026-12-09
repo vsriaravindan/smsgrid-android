@@ -230,6 +230,31 @@ const List<String> _walletBrands = <String>[
   'mobikwik', 'amazon pay', 'paytm', 'freecharge', 'phonepe wallet', 'jiowallet',
 ];
 
+/// Language that asks for money rather than reporting it.
+///
+/// "kindly ignore if already paid" is the giveaway: the sender cannot know whether
+/// it happened, so the message is a request. So is "is the last day to pay".
+/// The phrasing that only ever appears when money is being *requested*.
+///
+/// "to avoid late fee" is deliberately absent: it is bolted onto genuine spend
+/// alerts too ("Rs 1,899 spent at FLIPKART ... pay now to avoid late fee"), and
+/// treating it as a reminder made a real purchase disappear.
+final RegExp _payableNoticeRe = RegExp(
+  r'ignore\s+if\s+(?:already\s+)?paid'
+  r'|last\s+day\s+to\s+pay'
+  r'|to\s+pay\s+your\s+bill'
+  r'|pay\s+your\s+bill\s+instantly'
+  r'|pay\s+before\s+the\s+due\s+date',
+  caseSensitive: false,
+);
+
+/// A verb that reports something as done, so the message is not merely a request.
+final RegExp _completedMoveRe = RegExp(
+  r'\bspent\b|\bpurchased?\b|\bdebited\b|\bwithdrawn\b|\bpaid\s+(?:to|at|via)\b'
+  r'|\bpayment\s+of\b.*\b(?:received|successful)\b|\bhas\s+been\s+credited\b',
+  caseSensitive: false,
+);
+
 /// The lender talking about its own books, which inverts the verb.
 final RegExp _lenderVoiceRe = RegExp(
   r'\bwe\s+have\s+received\s+a\s+payment\b',
@@ -651,6 +676,14 @@ Transaction? extractTransaction(
   final double? availableLimit = availableLimitOf(body);
   final double? balance = balanceOf(body);
   final double? dueAmount = dueAmountOf(body);
+  // A reminder that a bill is payable is not a payment. Without this, "30-Nov-2026
+  // is the last day to pay ICICI Credit card bill of Rs. 95818.62 ... Kindly ignore
+  // if already paid" was recorded as having *spent* 95,818.62 — a phantom debit for
+  // every nudge the bank sent.
+  // Both halves matter: a payable phrase with no completed movement is a request,
+  // but a payable phrase attached to "spent at FLIPKART" is still a purchase.
+  if (_payableNoticeRe.hasMatch(body) && !_completedMoveRe.hasMatch(body)) return null;
+
   final String masked = _mask(body);
 
   final RegExpMatch? debit = _debitVerbs.firstMatch(masked);

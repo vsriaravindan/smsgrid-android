@@ -280,6 +280,59 @@ void main() {
 
   _realDeviceCases();
 
+  group('bill payment reminders are not spending', () {
+    // Straight off the owner's phone. A reminder that a card bill is due was being
+    // recorded as a purchase of the bill amount, which is where the phantom
+    // "- deducted" entries came from.
+    test('"last day to pay ... bill of Rs X, ignore if already paid"', () {
+      expect(
+        extractTransaction(
+          '30-Nov-2026 is the last day to pay ICICI Credit card bill of Rs. 95818.62. '
+          'To pay your bill instantly, use the Kotak Bank App. Kindly ignore if '
+          'already paid.',
+          nowMs: kNow,
+        ),
+        isNull,
+        reason: 'a request to pay is not a payment',
+      );
+    });
+
+    test('the same wording for a SLICE card', () {
+      expect(
+        extractTransaction(
+          '20-Nov-2026 is the last day to pay SLICE Credit Card bill of Rs. 21699.69. '
+          'To pay your bill instantly, use the Kotak Bank App. Kindly ignore if '
+          'already paid.',
+          nowMs: kNow,
+        ),
+        isNull,
+      );
+    });
+
+    test('a real spend that merely adds a nudge still counts', () {
+      // The mirror image of the bug above: "pay now to avoid late fee" is bolted
+      // onto genuine purchase alerts, and treating it as a reminder made a real
+      // purchase disappear.
+      final Transaction t = extractTransaction(
+        'Rs 1,899.00 spent on your YES BANK Card XX8820 at FLIPKART on 26-Nov-26. '
+        'Available limit Rs 58,100.00. Pay now to avoid late fee.',
+        nowMs: kNow,
+      )!;
+      expect(t.amount, 1899.0);
+      expect(t.direction, 'debit');
+    });
+
+    test('"kindly ignore if already paid" is never money moved', () {
+      expect(
+        extractTransaction(
+          'Reminder: pay Rs.5,000 towards your credit card. Kindly ignore if already paid.',
+          nowMs: kNow,
+        ),
+        isNull,
+      );
+    });
+  });
+
   group('the reported bug, end to end', () {
     test('₹100 on a ₹1,00,000 limit never becomes −₹99,900', () {
       final Transaction t = parse(

@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 
 import '../app_state.dart';
 import 'design.dart';
+import 'cards_screen.dart';
 import 'daily_spend_screen.dart';
 import 'format.dart';
 import 'money_detail_screen.dart';
@@ -52,6 +53,15 @@ class _MoneyScreenState extends State<MoneyScreen> {
           loader: () => widget.state.store
               .transactionsOfKind(kind, sinceMs: _sinceMs()),
         ),
+      ),
+    );
+    await _load();
+  }
+
+  Future<void> _openCards() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => CardsScreen(state: widget.state),
       ),
     );
     await _load();
@@ -356,9 +366,14 @@ class _MoneyScreenState extends State<MoneyScreen> {
                       ],
                       if (_cards.isNotEmpty) ...<Widget>[
                         const SizedBox(height: 18),
-                        const SectionHeader(
+                        SectionHeader(
                           title: 'Cards',
                           caption: 'Available limit is credit, not a balance.',
+                          trailing: TextButton(
+                            onPressed: _openCards,
+                            child: Text('Bills & due dates',
+                                style: Typo.body(skin.accent, size: 11.5)),
+                          ),
                         ),
                         Glass(
                           padding: const EdgeInsets.symmetric(vertical: 4),

@@ -1125,14 +1125,34 @@ class Store {
   /// Find or create the card row, always by (issuer, last4).
   Future<int> ensureCard(CardId card, {sql.DatabaseExecutor? executor}) async {
     final sql.DatabaseExecutor db = executor ?? _db;
+    final bool hasTail = card.last4 != null && card.last4!.isNotEmpty;
+
     final List<Map<String, Object?>> found = await db.query(
       'cards',
       columns: <String>['id'],
       where: 'issuer = ? AND COALESCE(last4, \'\') = ?',
-      whereArgs: <Object?>[card.issuer, card.last4 ?? ''],
+      whereArgs: <Object?>[card.issuer, hasTail ? card.last4 : ''],
       limit: 1,
     );
     if (found.isNotEmpty) return (found.first['id']! as num).toInt();
+
+    // A message that names the issuer but not the card belongs to the card you
+    // already have for that issuer — not to a brand new card. Minting one per
+    // numberless alert is how four cards became fourteen.
+    if (!hasTail) {
+      final List<Map<String, Object?>> sameIssuer = await db.query(
+        'cards',
+        columns: <String>['id'],
+        where: 'issuer = ?',
+        whereArgs: <Object?>[card.issuer],
+        orderBy: 'id ASC',
+        limit: 2,
+      );
+      if (sameIssuer.length == 1) {
+        return (sameIssuer.first['id']! as num).toInt();
+      }
+    }
+
     return db.insert('cards', <String, Object?>{
       'issuer': card.issuer,
       'last4': card.last4,

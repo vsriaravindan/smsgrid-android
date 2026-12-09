@@ -14,8 +14,6 @@ library;
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
-import 'cards_screen.dart';
-import 'codes_screen.dart';
 import 'compose_screen.dart';
 import 'design.dart';
 import 'inbox_screen.dart';
@@ -69,28 +67,24 @@ class _AppShellState extends State<AppShell> {
 
   static const List<_Dest> _destinations = <_Dest>[
     _Dest('Inbox', Icons.inbox_outlined, Icons.inbox_rounded),
-    _Dest('Codes', Icons.password_outlined, Icons.password_rounded),
     _Dest(
       'Money',
       Icons.account_balance_wallet_outlined,
       Icons.account_balance_wallet_rounded,
     ),
-    _Dest('Cards', Icons.credit_card_outlined, Icons.credit_card_rounded),
     _Dest('Due', Icons.event_note_outlined, Icons.event_note_rounded),
-    _Dest('Settings', Icons.tune_outlined, Icons.tune_rounded),
+    // A mechanical gear rather than the stock sliders: settings reads as
+    // engineering, which is what this app is.
+    _Dest('Settings', Icons.settings_outlined, Icons.settings_rounded),
   ];
 
   Widget _screen(int index) {
     switch (index) {
       case 1:
-        return CodesScreen(state: widget.state);
-      case 2:
         return MoneyScreen(state: widget.state);
-      case 3:
-        return CardsScreen(state: widget.state);
-      case 4:
+      case 2:
         return RemindersScreen(state: widget.state);
-      case 5:
+      case 3:
         return SettingsScreen(state: widget.state);
       default:
         return InboxScreen(state: widget.state);

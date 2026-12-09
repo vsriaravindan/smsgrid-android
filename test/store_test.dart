@@ -659,6 +659,90 @@ void main() {
     });
   });
 
+  group('card identity does not fragment', () {
+    test('numberless alerts attach to the card you already have', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store,
+          'Kotak Bank Credit Card XX5678 total amount due is Rs.6,000 due 20-12-2026.',
+          at: now - 7200000, id: 'k1');
+      // Same issuer, no number: must not become a second "KOTAK" card.
+      await add(store,
+          '15-Dec-2026 is the last day to pay Kotak credit card bill of Rs.6,000. '
+          'Kindly ignore if already paid.',
+          at: now - 3600000, id: 'k2');
+      expect(await store.cardCycles(), hasLength(1),
+          reason: '4 real cards must stay 4, not grow a card per alert');
+    });
+
+    test('two genuine cards at one issuer stay two', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store,
+          'ICICI Bank Credit Card XX5005 total amount due is Rs.60,000 due 25-12-2026.',
+          at: now - 7200000, id: 'a');
+      await add(store,
+          'ICICI Bank Credit Card XX2000 total amount due is Rs.32,975.40 due 20-12-2026.',
+          at: now - 3600000, id: 'b');
+      expect(await store.cardCycles(), hasLength(2));
+    });
+
+    test('an account number is never mistaken for a card tail', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store,
+          'Rs 500 debited from your ICICI Bank A/c XX3202 towards credit card '
+          'payment.', at: now, id: 'acct');
+      final List<Map<String, Object?>> cycles = await store.cardCycles();
+      // If a card was created it must not be keyed on the account's 3202.
+      for (final Map<String, Object?> c in cycles) {
+        expect(c['last4'], isNot('3202'), reason: 'that is a bank account');
+      }
+    });
+  });
+
+  group('cycle rollover', () {
+    test('a new statement starts a new bill instead of editing the old one', () async {
+      final Store store = await freshStore();
+      final int nov = DateTime.utc(2026, 11, 5, 12).millisecondsSinceEpoch;
+      final int dec = DateTime.utc(2026, 12, 5, 12).millisecondsSinceEpoch;
+
+      await add(store,
+          'ICICI Bank Credit Card XX5005 statement for Nov 2026. Total amount due '
+          'Rs.95,818.62 due date 30-11-2026.',
+          at: nov, id: 'nov');
+      await add(store,
+          'ICICI Bank Credit Card XX5005 statement for Dec 2026. Total amount due '
+          'Rs.20,918.62 due date 30-12-2026.',
+          at: dec, id: 'dec');
+
+      final List<Map<String, Object?>> cycles = await store.cardCycles();
+      expect(cycles, hasLength(1), reason: 'the tile shows the current cycle');
+      expect((cycles.single['cycle_key'] as String), '2026-12');
+      expect((cycles.single['due_amount'] as num).toDouble(), 20918.62,
+          reason: "the December bill, not November's");
+    });
+
+    test('a payment against the old cycle does not reduce the new bill', () async {
+      final Store store = await freshStore();
+      final int nov = DateTime.utc(2026, 11, 5, 12).millisecondsSinceEpoch;
+      final int dec = DateTime.utc(2026, 12, 5, 12).millisecondsSinceEpoch;
+      await add(store,
+          'ICICI Bank Credit Card XX5005 total amount due Rs.95,818.62 due date '
+          '30-11-2026.', at: nov, id: 'nov');
+      await add(store, 'Payment of Rs 95,818.62 received on your ICICI Credit Card '
+          'XX5005.', at: nov + 86400000, id: 'pay-nov');
+      await add(store,
+          'ICICI Bank Credit Card XX5005 total amount due Rs.20,918.62 due date '
+          '30-12-2026.', at: dec, id: 'dec');
+
+      final Map<String, Object?> c = (await store.cardCycles()).single;
+      expect((c['cycle_key'] as String), '2026-12');
+      expect((c['paid'] as num).toDouble(), 0.0,
+          reason: 'November\'s payment settled November, not December');
+    });
+  });
+
   group('counts', () {
     test('category counts describe the searched view, not the whole inbox', () async {
       final Store store = await freshStore();

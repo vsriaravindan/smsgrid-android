@@ -404,7 +404,7 @@ void main() {
         (BuildContext _) => CardsScreen(state: state));
   });
 
-  testWidgets('codes', (WidgetTester tester) async {
+  testWidgets('codes-legacy', (WidgetTester tester) async {
     final AppState state = (await tester.runAsync(seed))!;
     await shoot(tester, 'codes-390', kPhone, (BuildContext _) => CodesScreen(state: state));
   });

@@ -44,18 +44,21 @@ class CardId {
 /// contains two tails and only one is the card. Taking the first four digits in
 /// the message attributed the payment to the bank account.
 final RegExp _cardTailRe = RegExp(
-  r'card[^0-9]{0,18}(?:xx|x{2,6})?\s*(\d{4})\b',
+  // Bounded tightly: "card" then at most a few words, and never across "A/c",
+  // which introduces an *account* number rather than a card number.
+  r'card\s*(?:no\.?|number)?\s*(?:xx|x{2,6})?\s*(\d{4})\b',
   caseSensitive: false,
 );
-final RegExp _xxTailRe = RegExp(r'\b[xX]{2,6}(\d{4})\b');
 
 /// Recognise the card. Issuers are the ones this app is actually used with.
 CardId? cardOf(String body) {
   final String low = body.toLowerCase();
   final bool cardWord = RegExp(r'\bcard\b').hasMatch(low);
 
-  final String? tail =
-      _cardTailRe.firstMatch(body)?.group(1) ?? _xxTailRe.firstMatch(body)?.group(1);
+  // The tail must sit near the word "card". Falling back to any XX1234 in the
+  // message picked up account numbers, and each wrong tail became its own card —
+  // that is how four real cards became fourteen.
+  final String? tail = _cardTailRe.firstMatch(body)?.group(1);
 
   String? issuer;
   if (RegExp(r'\bslice\b').hasMatch(low)) {
