@@ -604,6 +604,61 @@ void main() {
     });
   });
 
+  group('drill-down queries', () {
+    test('a total opens the rows behind it', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store,
+          'ICICI Bank Credit Card XX5005: Payment of Rs.6,000.00 received. Thank you.',
+          at: now, id: 'p1');
+      await add(store, 'Rs 200 debited from A/c XX11 at SWIGGY', at: now, id: 's1');
+
+      final List<Map<String, Object?>> rows =
+          await store.transactionsOfKind('card_payment');
+      expect(rows, hasLength(1), reason: 'the query must actually execute');
+      expect((rows.single['amount'] as num).toDouble(), 6000.0);
+      expect(rows.single['body'], isNotNull, reason: 'joined message text for context');
+    });
+
+    test('a chart bar opens that day', () async {
+      final Store store = await freshStore();
+      final int day = DateTime.utc(2026, 12, 5, 10).millisecondsSinceEpoch;
+      await add(store, 'Rs 100 debited from A/c XX11 at SWIGGY', at: day, id: 'a');
+      await add(store, 'Rs 50 debited from A/c XX11 at CROMA', at: day + 3600000, id: 'b');
+
+      final List<Map<String, Object?>> rows = await store.spendOnDay(
+        dayStartMs: DateTime.utc(2026, 12, 5).millisecondsSinceEpoch,
+        dayEndMs: DateTime.utc(2026, 12, 6).millisecondsSinceEpoch,
+      );
+      expect(rows, hasLength(2));
+      final double total = rows.fold<double>(
+          0, (double s, Map<String, Object?> r) => s + (r['amount']! as num).toDouble());
+      expect(total, 150.0);
+    });
+
+    test('bulk actions cover every selected row', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      for (int i = 0; i < 5; i++) {
+        await add(store, 'Message $i', at: now + i, id: 'm$i');
+      }
+      final List<Map<String, Object?>> all = await store.messages(limit: 50, offset: 0);
+      final List<int> ids =
+          all.map((Map<String, Object?> r) => (r['id']! as num).toInt()).toList();
+
+      await store.markMany(ids, read: true);
+      expect(await store.unreadCount(), 0);
+
+      await store.starMany(ids, starred: true);
+      final List<Map<String, Object?>> starred =
+          await store.messages(starred: true, limit: 50, offset: 0);
+      expect(starred, hasLength(5));
+
+      expect(await store.deleteMany(ids), 5);
+      expect(await store.messageCount(), 0);
+    });
+  });
+
   group('counts', () {
     test('category counts describe the searched view, not the whole inbox', () async {
       final Store store = await freshStore();
