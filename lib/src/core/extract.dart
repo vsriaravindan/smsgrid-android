@@ -398,8 +398,12 @@ final RegExp _billWords = RegExp(
 /// due date invented from an unrelated number in the sentence. Requiring a
 /// carrier word is the difference between a booking and a friend texting you.
 final RegExp _carrierWords = RegExp(
+  // Brand names, not just transport nouns: "AbhiBus" has no standalone "bus"
+  // token, so a list that only knows the word missed the booking entirely and
+  // it fell through to the appointment branch on the words "booking confirmed".
   r'\b(?:train|flight|bus|boarding|coach|irctc|indigo|vistara|spicejet|akasa|'
-  r'redbus|makemytrip|air\s?india|railway|airlines)\b',
+  r'redbus|abhibus|makemytrip|goibibo|ixigo|cleartrip|yatra|easemytrip|'
+  r'confirmtkt|air\s?india|railway|airlines)\b',
   caseSensitive: false,
 );
 
@@ -554,7 +558,8 @@ String? _billIssuer(String body) {
 
 final RegExp _travelCarrierRe = RegExp(
   r'\b(train|flight|bus|indigo|air india|vistara|spicejet|akasa|irctc|'
-  r'redbus|makemytrip)\b',
+  r'redbus|abhibus|makemytrip|goibibo|ixigo|cleartrip|yatra|easemytrip|'
+  r'confirmtkt)\b',
   caseSensitive: false,
 );
 

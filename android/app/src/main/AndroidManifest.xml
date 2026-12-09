@@ -11,6 +11,10 @@
     <!-- Needed only to be *eligible* as the default SMS app. Without SEND_SMS and
          the three components below, Android does not offer SMSGrid in the default
          app chooser at all. The app still sends only when the user asks it to. -->
+    <!-- Contact names, so a sender shows as "Aravind" instead of "+91 98...", and
+         so the compose screen can pick a recipient by name. Names are read on
+         the device and never leave it; no contact is stored in the database. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS"/>
     <!-- Fingerprint/facial unlock, used only to reveal a balance when the owner
          switches that on. No biometric data is stored by the app. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC"/>

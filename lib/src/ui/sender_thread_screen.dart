@@ -1,0 +1,373 @@
+/// One sender's conversation: every stored message from one address.
+///
+/// The inbox folds a run of messages from one number into a single line; this is
+/// what that line opens. Oldest at the top and newest at the bottom, like every
+/// chat the owner has used, and every bubble is *incoming* — SMSGrid cannot read
+/// the phone's sent folder, so a right-aligned "you" bubble would be inventing
+/// messages the app never saw.
+library;
+
+// ignore_for_file: deprecated_member_use
+// `package:flutter/material.dart` is deprecated in favour of a successor
+// package that is newer than this app's dependency floor. Migrating is a
+// separate change from this one; suppressing it locally keeps `analyze`
+// honest about everything else.
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../app_state.dart';
+import '../core/money.dart' show firstRupeeAmount;
+import 'compose_screen.dart';
+import 'design.dart';
+import 'format.dart';
+import 'inbox_screen.dart';
+import 'shell.dart';
+
+/// How far back one conversation loads.
+///
+/// `messagesFromSender` applies its LIMIT to an oldest-first order, so a small
+/// cap would keep the *old* end of a busy thread and drop the messages the user
+/// opened it to read. 2,000 is far past any sender on a phone and still a
+/// single cheap query.
+const int kThreadLimit = 2000;
+
+class SenderThreadScreen extends StatefulWidget {
+  const SenderThreadScreen({
+    super.key,
+    required this.state,
+    required this.address,
+  });
+
+  final AppState state;
+
+  /// The raw sender address exactly as the inbox row carried it.
+  ///
+  /// Raw, not the prettified label: `messagesFromSender` matches on equality,
+  /// so "HDFCBK" would find nothing when the row stores "VM-HDFCBK".
+  final String address;
+
+  @override
+  State<SenderThreadScreen> createState() => _SenderThreadScreenState();
+}
+
+class _SenderThreadScreenState extends State<SenderThreadScreen> {
+  final ScrollController _scroll = ScrollController();
+
+  List<Map<String, Object?>> _rows = <Map<String, Object?>>[];
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load(initial: true);
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// Read the conversation. [initial] also lands the list on the newest message.
+  ///
+  /// The contact lookup is awaited before the first paint so the title does not
+  /// flicker from the address to a saved name a frame later.
+  Future<void> _load({bool initial = false}) async {
+    try {
+      final List<Map<String, Object?>> rows =
+          await widget.state.store.messagesFromSender(widget.address, limit: kThreadLimit);
+      await widget.state.resolveContactNames(<String>[widget.address]);
+      if (!mounted) return;
+      setState(() {
+        _rows = rows;
+        _error = null;
+        _loading = false;
+      });
+      if (initial) _jumpToBottom();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error.toString();
+        _loading = false;
+      });
+    }
+  }
+
+  /// Jump, never animate: opening a 200-message thread has to spend zero time
+  /// scrolling past history to reach the message that prompted the tap.
+  ///
+  /// A lazy list only knows the extent of the children it has built, so the first
+  /// jump can stop at an estimate. The follow-up jump, one frame later, lands on
+  /// the true newest bubble once the tail has been laid out.
+  void _jumpToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scroll.hasClients) return;
+        final double extent = _scroll.position.maxScrollExtent;
+        if (_scroll.position.pixels >= extent - 1) return;
+        _scroll.jumpTo(extent);
+      });
+    });
+  }
+
+  /// Open one message, marking it read on the way — the same contract the inbox
+  /// row has, so the unread count drops when a bubble is actually looked at.
+  Future<void> _open(Map<String, Object?> row) async {
+    final int id = ((row['id'] as num?) ?? 0).toInt();
+    await widget.state.store.markRead(id);
+    if (!mounted) return;
+    setState(() {
+      // The list owns its copies, so reflect the read state locally rather than
+      // re-running the query the user is looking at.
+      for (final Map<String, Object?> r in _rows) {
+        if (((r['id'] as num?) ?? 0).toInt() == id) r['read'] = 1;
+      }
+    });
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => MessageDetailScreen(
+          state: widget.state,
+          message: row,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    await _load();
+  }
+
+  Future<void> _compose() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ComposeScreen(
+          state: widget.state,
+          initialTo: widget.address,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Skin skin = SkinScope.of(context);
+    final String title = senderThreadTitle(
+      widget.address,
+      contactName: widget.state.contactNameFor(widget.address),
+    );
+    return Aurora(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: PageFrame(
+          child: Column(
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 16, 6),
+                child: Row(
+                  children: <Widget>[
+                    RoundButton(
+                      icon: Icons.arrow_back_rounded,
+                      tooltip: 'Back',
+                      onPressed: () => Navigator.of(context).maybePop(),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Typo.title(skin.text, size: 17),
+                          ),
+                          if (!_loading)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Text(
+                                messageCountLabel(_rows.length),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Typo.body(skin.textDim, size: 11.5),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    RoundButton(
+                      icon: Icons.edit_rounded,
+                      tooltip: 'Compose to $title',
+                      onPressed: _compose,
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(child: _body(skin, title)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _body(Skin skin, String title) {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+    }
+    if (_error != null) {
+      return EmptyState(
+        icon: Icons.error_outline_rounded,
+        title: 'Could not load this conversation',
+        message: _error!,
+        action: FilledButton.tonal(
+          onPressed: () {
+            setState(() => _loading = true);
+            _load(initial: true);
+          },
+          child: const Text('Retry'),
+        ),
+      );
+    }
+    if (_rows.isEmpty) {
+      return EmptyState(
+        icon: Icons.forum_outlined,
+        title: 'No messages',
+        message: 'Nothing from $title is stored on this phone. A sync will '
+            'bring over anything the device still has.',
+      );
+    }
+    return ListView.builder(
+      controller: _scroll,
+      padding: const EdgeInsets.fromLTRB(14, 6, 14, 24),
+      itemCount: _rows.length,
+      itemBuilder: (BuildContext context, int index) {
+        final Map<String, Object?> row = _rows[index];
+        return _SenderBubble(
+          row: row,
+          skin: skin,
+          onTap: () => _open(row),
+        );
+      },
+    );
+  }
+}
+
+/// One incoming message, left-aligned because nothing on the right would be
+/// something this app sent.
+class _SenderBubble extends StatelessWidget {
+  const _SenderBubble({
+    required this.row,
+    required this.skin,
+    required this.onTap,
+  });
+
+  final Map<String, Object?> row;
+  final Skin skin;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final String category = (row['category'] as String?) ?? 'personal';
+    final Color accent = skin.categoryColor(category);
+    final String body = (row['body'] as String?) ?? '';
+    final int receivedAt = (row['received_at'] as num?)?.toInt() ?? 0;
+    final bool unread = ((row['read'] as num?)?.toInt() ?? 0) == 0;
+    final double? amount = firstRupeeAmount(body);
+    // A bubble may run to 84% of the window, capped so a desktop-width page does
+    // not turn one SMS into a 1,000-character line.
+    final double maxWidth = (MediaQuery.sizeOf(context).width * 0.84).clamp(220.0, 620.0);
+
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Glass(
+            radius: 16,
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+            borderColor: unread ? accent.withValues(alpha: 0.32) : null,
+            onTap: onTap,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  body,
+                  style: Typo.body(skin.text, size: 13.5, height: 1.5),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: <Widget>[
+                    CategoryChip(category, dense: true),
+                    if (amount != null) ...<Widget>[
+                      const SizedBox(width: 6),
+                      // The figure is whatever the extracted money helper sees
+                      // first; no sign, because the bubble does not know whether
+                      // the sender meant a debit or a credit.
+                      Text(
+                        money(amount),
+                        style: Typo.num(skin.textDim, size: 12),
+                      ),
+                    ],
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        bubbleTimeLabel(receivedAt),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.right,
+                        style: Typo.body(skin.textFaint, size: 10.5),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Pure helpers
+//
+// Kept at the top level, with no BuildContext, so the day arithmetic and the
+// naming rules are unit-tested directly rather than only by eye.
+// ---------------------------------------------------------------------------
+
+/// The friendliest title a conversation can have.
+///
+/// A saved contact name wins; otherwise the raw address is shown exactly as it
+/// arrived. The raw form is deliberate: it is what the owner would need in order
+/// to copy, block or search for the sender, and the inbox's prettified label
+/// ("HDFCBK" for "VM-HDFCBK") is a different string.
+String senderThreadTitle(String address, {String? contactName}) {
+  final String name = contactName?.trim() ?? '';
+  if (name.isNotEmpty) return name;
+  final String raw = address.trim();
+  return raw.isEmpty ? 'Unknown sender' : raw;
+}
+
+/// `<N> messages`, the caption under the title.
+String messageCountLabel(int count) =>
+    '$count ${count == 1 ? 'message' : 'messages'}';
+
+/// The stamp inside a bubble.
+///
+/// A list row can get away with "9:12 AM" because it sits in a day bucket; a
+/// bubble cannot, because a conversation spans weeks and the clock alone would be
+/// ambiguous. Today keeps just the time, yesterday and the rest of the week add
+/// the day name, and anything older adds the date — all through [dayLabel] and
+/// [clockTime], the same formatters the inbox already uses.
+String bubbleTimeLabel(int epochMs, {int? nowMs}) {
+  final int now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+  final String day = dayLabel(epochMs, nowMs: now);
+  if (day == 'Today') return clockTime(epochMs);
+  return '$day, ${clockTime(epochMs)}';
+}

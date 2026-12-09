@@ -246,9 +246,7 @@ BillNotice? billOf(String body, {required int nowMs}) {
   }
 
   final int anchor = dueAt ?? nowMs;
-  final DateTime when = DateTime.fromMillisecondsSinceEpoch(anchor);
-  final String cycle =
-      '${when.year}-${when.month.toString().padLeft(2, '0')}';
+  final String cycle = cycleKeyOf(anchor);
 
   return BillNotice(card: card, dueAmount: amount, minimumDue: minimum, dueAt: dueAt, cycleKey: cycle);
 }
@@ -313,6 +311,36 @@ PaymentNotice? paymentOf(String body, {required int nowMs}) {
   if (amount <= 0) return null;
 
   return PaymentNotice(card: card, amount: amount, source: source);
+}
+
+/// The cycle key ("2026-12") a moment belongs to.
+///
+/// Bills are keyed by the month their *due date* falls in. A repayment used to be
+/// keyed by the month the money left, which is not the same thing as soon as
+/// someone pays a December bill on 2 January: the payment landed in 2026-01, the
+/// bill stayed in 2026-12, and the card showed the same debt forever. Everything
+/// that names a cycle now goes through here.
+String cycleKeyOf(int epochMs) {
+  final DateTime d = DateTime.fromMillisecondsSinceEpoch(epochMs);
+  return '${d.year}-${d.month.toString().padLeft(2, '0')}';
+}
+
+/// Whether a settled bill should stop being the card's headline figure.
+///
+/// A card that bills on the 5th gets a new statement every month. Once the last
+/// one is paid and its due date is comfortably past, showing that number as "due"
+/// is wrong — the card is *between* statements. Ten days matches the grace window
+/// the reminder tiers use, so "past due" means the same thing everywhere.
+bool billAwaitsNextCycle({
+  required String cycleKey,
+  int? dueAt,
+  required double outstanding,
+  required int nowMs,
+  int graceMs = 10 * 86400000,
+}) {
+  if (outstanding > 0.005) return false;
+  if (dueAt == null) return cycleKeyOf(nowMs).compareTo(cycleKey) > 0;
+  return nowMs > dueAt + graceMs;
 }
 
 /// Day bucket, so the two halves of one payment collide and two payments on

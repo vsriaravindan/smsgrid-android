@@ -174,10 +174,12 @@ remembered.
 - **No network code.** The release manifest has no `INTERNET` permission.
 - **Backup is off.** `allowBackup="false"` plus `dataExtractionRules` exclude the message database
   from both cloud backup and device-to-device transfer.
-- **Two permissions at runtime.** SMS, and notifications if you want reminders. `READ_CONTACTS`,
-  which the previous build declared and never used, is gone.
-- **Read-only on your messages.** The app never sends, deletes or edits an SMS. "Hide" removes a
-  message from SMSGrid's own database only.
+- **Three permissions, each asked for where it is needed.** SMS (the inbox), notifications (if you
+  want reminders), and contacts — asked only when you open the recipient picker, used only to show
+  a name instead of a number. Contacts are never stored in the database.
+- **Sends only what you wrote.** No automatic reply, no scheduled send, no invented draft. A message
+  you send is also written into the phone's Sent folder when SMSGrid is the default SMS app, because
+  nobody else would keep a copy. "Hide" removes a message from SMSGrid's own database only.
 
 ## Build and test
 

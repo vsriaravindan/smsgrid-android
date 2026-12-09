@@ -26,11 +26,13 @@ import 'package:smsgrid/src/core/rules.dart';
 import 'package:smsgrid/src/data/store.dart';
 import 'package:smsgrid/src/ui/cards_screen.dart';
 import 'package:smsgrid/src/ui/codes_screen.dart';
+import 'package:smsgrid/src/ui/daily_spend_screen.dart';
 import 'package:smsgrid/src/ui/design.dart';
 import 'package:smsgrid/src/ui/compose_screen.dart';
 import 'package:smsgrid/src/ui/inbox_screen.dart';
 import 'package:smsgrid/src/ui/money_screen.dart';
 import 'package:smsgrid/src/ui/reminders_screen.dart';
+import 'package:smsgrid/src/ui/sender_thread_screen.dart';
 import 'package:smsgrid/src/ui/settings_screen.dart';
 import 'package:smsgrid/src/ui/shell.dart';
 
@@ -508,6 +510,45 @@ void main() {
   testWidgets('reminders', (WidgetTester tester) async {
     final AppState state = (await tester.runAsync(seed))!;
     await shoot(tester, 'due-390', kPhone, (BuildContext _) => RemindersScreen(state: state));
+  });
+
+  // The conversation view: the answer to "show me the older messages from this
+  // sender" has to be visible, not just asserted.
+  testWidgets('a sender conversation', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    final List<Map<String, Object?>>? rows = await tester.runAsync(
+      () => state.store.messages(mode: 'newest', limit: 60),
+    );
+    String address = '';
+    if (rows != null) {
+      final Map<String, int> counts = <String, int>{};
+      for (final Map<String, Object?> row in rows) {
+        final String sender = '${row['sender'] ?? ''}';
+        counts[sender] = (counts[sender] ?? 0) + 1;
+      }
+      final List<MapEntry<String, int>> ranked = counts.entries.toList()
+        ..sort((MapEntry<String, int> a, MapEntry<String, int> b) =>
+            b.value.compareTo(a.value));
+      if (ranked.isNotEmpty) address = ranked.first.key;
+    }
+    if (address.isEmpty) return;
+    await shoot(tester, 'sender-thread-390', kPhone,
+        (BuildContext _) => SenderThreadScreen(state: state, address: address));
+  });
+
+  testWidgets('the chart history screen', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    await shoot(tester, 'daily-spend-390', kPhone,
+        (BuildContext _) => DailySpendScreen(state: state));
+  });
+
+  testWidgets('a card detail page', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    final List<Map<String, Object?>>? cycles =
+        await tester.runAsync(() => state.store.cardCycles());
+    if (cycles == null || cycles.isEmpty) return;
+    await shoot(tester, 'card-detail-390', kPhone,
+        (BuildContext _) => CardDetailScreen(state: state, row: cycles.first));
   });
 
   testWidgets('settings', (WidgetTester tester) async {

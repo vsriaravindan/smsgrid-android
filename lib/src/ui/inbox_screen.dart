@@ -25,6 +25,7 @@ import '../data/store.dart';
 import 'compose_screen.dart';
 import 'design.dart';
 import 'format.dart';
+import 'sender_thread_screen.dart';
 import 'shell.dart';
 
 class InboxScreen extends StatefulWidget {
@@ -154,6 +155,7 @@ class _InboxScreenState extends State<InboxScreen> {
         _error = null;
         _loading = false;
       });
+      _resolveNames(rows);
     } catch (error) {
       if (!mounted) return;
       // A database failure is not an empty inbox. Swallowing it and showing "No
@@ -186,6 +188,7 @@ class _InboxScreenState extends State<InboxScreen> {
         _offset += next.length;
         _loadingMore = false;
       });
+      _resolveNames(next);
     } catch (_) {
       if (!mounted) return;
       setState(() => _loadingMore = false);
@@ -211,6 +214,37 @@ class _InboxScreenState extends State<InboxScreen> {
         ),
       ),
     );
+    await _load(silent: true);
+    await widget.state.refreshCounts();
+  }
+
+  /// Ask the platform for the display names of the senders just drawn.
+  ///
+  /// Once per load, not per row or per rebuild: a contact lookup is a platform
+  /// query per address, and the answer cannot change while the row is on screen.
+  /// Failures are swallowed inside `resolveContactNames`, so a device without a
+  /// contacts provider simply keeps showing the raw addresses it already had.
+  void _resolveNames(List<Map<String, Object?>> rows) {
+    final List<String> senders = <String>[
+      for (final Map<String, Object?> row in rows)
+        if (((row['sender'] as String?) ?? '').isNotEmpty) row['sender']! as String,
+    ];
+    if (senders.isEmpty) return;
+    unawaited(widget.state.resolveContactNames(senders));
+  }
+
+  /// Open the whole conversation with one sender.
+  ///
+  /// Deliberately separate from [_open]: the row body still opens the single
+  /// message it always did. Only the avatar and the sender name lead here, which
+  /// is the affordance Google Messages taught everyone to expect.
+  Future<void> _openThread(String address) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SenderThreadScreen(state: widget.state, address: address),
+      ),
+    );
+    if (!mounted) return;
     await _load(silent: true);
     await widget.state.refreshCounts();
   }
@@ -468,6 +502,8 @@ class _InboxScreenState extends State<InboxScreen> {
                         loadingMore: _loadingMore,
                         total: _total,
                         skin: skin,
+                        contactNameFor: state.contactNameFor,
+                        onOpenThread: _openThread,
                         onTap: (Map<String, Object?> row) {
                           final int id = ((row['id'] as num?) ?? 0).toInt();
                           if (_selecting) {
@@ -644,7 +680,85 @@ class _FilterRow extends StatelessWidget {
   }
 }
 
-/// The actions available on a selection, in place of the category filters.
+/// The nearest journey that has not left yet, plus what the banner needs to say.
+///
+/// [travel] comes from `upcomingTravel`, which keeps a six-hour grace window so
+/// a boarding card does not vanish the minute the train leaves. That window is
+/// right for the reminder list but wrong for a banner: "departing" on a journey
+/// that left five hours ago is a lie. This filters to the future and returns
+/// null when there is nothing left to announce. The store sorts by `due_at`, but
+/// the helper sorts again so a caller (or a test) can pass any order and still
+/// get the nearest journey.
+TravelBannerSummary? travelBannerSummary(
+  List<Map<String, Object?>> travel,
+  int nowMs,
+) {
+  final List<Map<String, Object?>> future = <Map<String, Object?>>[
+    for (final Map<String, Object?> t in travel)
+      if (((t['due_at'] as num?)?.toInt() ?? 0) > nowMs) t,
+  ];
+  if (future.isEmpty) return null;
+  future.sort(
+    (Map<String, Object?> a, Map<String, Object?> b) =>
+        (((a['due_at'] as num?)?.toInt() ?? 0))
+            .compareTo(((b['due_at'] as num?)?.toInt() ?? 0)),
+  );
+  final Map<String, Object?> nearest = future.first;
+  final int dueAt = ((nearest['due_at'] as num?)?.toInt() ?? 0);
+  return TravelBannerSummary(
+    journey: nearest,
+    moreCount: future.length - 1,
+    countdown: travelCountdown(dueAt, nowMs: nowMs),
+    carrier: travelCarrierOf(nearest),
+  );
+}
+
+/// "today", "tomorrow", "in 3 days" — the unit a traveller plans in.
+///
+/// Calendar days rather than rounded hours: a 7pm train tomorrow is "tomorrow"
+/// even when it is 25 hours away, and a 1am flight is "tomorrow" at 11pm
+/// tonight. Both would read as "today" to a naive hour count.
+String travelCountdown(int dueMs, {required int nowMs}) {
+  final DateTime due = DateTime.fromMillisecondsSinceEpoch(dueMs);
+  final DateTime now = DateTime.fromMillisecondsSinceEpoch(nowMs);
+  final DateTime dueDay = DateTime(due.year, due.month, due.day);
+  final DateTime today = DateTime(now.year, now.month, now.day);
+  final int days = dueDay.difference(today).inDays;
+  if (days <= 0) return 'today';
+  if (days == 1) return 'tomorrow';
+  return 'in $days days';
+}
+
+/// The company running the journey, from the reminder title the extractor built.
+///
+/// `extractReminder` titles travel as `<carrier> · PNR <pnr>` ("Train · PNR
+/// 4512879032"), so the head of the title is the only carrier field stored. A
+/// journey with no title would otherwise render a button that just says "Open".
+String travelCarrierOf(Map<String, Object?> journey) {
+  final String title = '${journey['title'] ?? ''}'.trim();
+  if (title.isEmpty) return 'journey';
+  final String head = title.split('·').first.trim();
+  return head.isEmpty ? 'journey' : head;
+}
+
+/// What the travel banner renders, with the day arithmetic already done.
+class TravelBannerSummary {
+  const TravelBannerSummary({
+    required this.journey,
+    required this.moreCount,
+    required this.countdown,
+    required this.carrier,
+  });
+
+  /// The soonest journey that has not departed.
+  final Map<String, Object?> journey;
+
+  /// Journeys beyond [journey]; the banner shows "+N more" when this is > 0.
+  final int moreCount;
+  final String countdown;
+  final String carrier;
+}
+
 /// An upcoming journey, at the top of the inbox.
 ///
 /// Missing a boarding time is the one failure this app can prevent that cannot be
@@ -663,7 +777,11 @@ class _TravelBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final int now = DateTime.now().millisecondsSinceEpoch;
-    final Map<String, Object?> t = travel.first;
+    final TravelBannerSummary? summary = travelBannerSummary(travel, now);
+    // Every journey in the grace window has already left: no banner rather than
+    // a stale one.
+    if (summary == null) return const SizedBox.shrink();
+    final Map<String, Object?> t = summary.journey;
     final int dueAt = ((t['due_at'] as num?) ?? 0).toInt();
     final String title = '${t['title'] ?? 'Upcoming journey'}';
     final String notes = '${t['notes'] ?? ''}';
@@ -676,76 +794,108 @@ class _TravelBanner extends StatelessWidget {
         (pnr == null
             ? null
             : 'https://www.indianrail.gov.in/enquiry/PNR/PnrEnquiry.html?locale=en&inputPnrNo=$pnr');
+    final String when = '${summary.countdown} · ${absoluteTime(dueAt)}'
+        '${summary.moreCount > 0 ? ' · +${summary.moreCount} more' : ''}';
 
-    final Duration until = Duration(milliseconds: dueAt - now);
-    final String when = until.isNegative
-        ? 'departing'
-        : (until.inHours < 24
-            ? 'in ${until.inHours}h ${until.inMinutes % 60}m'
-            : 'in ${until.inDays}d');
+    // One handler shared by the ink and the semantics node: a Semantics marked
+    // `button` with no `onTap` is announced as a button TalkBack cannot press.
+    Future<void> openJourney() async {
+      if (link != null) {
+        final Uri uri = Uri.parse(link);
+        if (await canLaunchUrl(uri)) {
+          await launchUrl(uri, mode: LaunchMode.externalApplication);
+          return;
+        }
+      }
+      // No link reachable: show the booking SMS instead of doing nothing.
+      final int? id = (t['message_id_ref'] as num?)?.toInt();
+      if (id == null || !context.mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (BuildContext _) => MessageDetailScreen(
+            state: state,
+            message: <String, Object?>{
+              'id': id,
+              'sender': t['sender'] ?? '',
+              'body': t['body'] ?? '',
+              'received_at': t['received_at'] ?? 0,
+              'category': 'order',
+              'starred': 0,
+              'read': 1,
+            },
+          ),
+        ),
+      );
+    }
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
       child: Glass(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         glow: skin.warning,
-        child: InkWell(
-          onTap: () async {
-            if (link != null) {
-              final Uri uri = Uri.parse(link);
-              if (await canLaunchUrl(uri)) {
-                await launchUrl(uri, mode: LaunchMode.externalApplication);
-                return;
-              }
-            }
-            // No link reachable: show the booking SMS instead of doing nothing.
-            final int? id = (t['message_id_ref'] as num?)?.toInt();
-            if (id == null || !context.mounted) return;
-            await Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (BuildContext _) => MessageDetailScreen(
-                  state: state,
-                  message: <String, Object?>{
-                    'id': id,
-                    'sender': t['sender'] ?? '',
-                    'body': t['body'] ?? '',
-                    'received_at': t['received_at'] ?? 0,
-                    'category': 'order',
-                    'starred': 0,
-                    'read': 1,
-                  },
-                ),
-              ),
-            );
-          },
-          child: Row(
-            children: <Widget>[
-              Icon(Icons.train_rounded, size: 18, color: skin.warning),
-              const SizedBox(width: 9),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Typo.body(skin.text, size: 12.5,
-                          weight: FontWeight.w600),
+        child: Semantics(
+          button: true,
+          label: 'Upcoming journey: $title, ${summary.countdown}. '
+              'Open ${summary.carrier}.',
+          onTap: openJourney,
+          child: ExcludeSemantics(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(20),
+              onTap: openJourney,
+              child: Row(
+                children: <Widget>[
+                  Icon(Icons.train_rounded, size: 18, color: skin.warning),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Typo.body(skin.text, size: 12.5,
+                              weight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          when,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Typo.body(skin.warning, size: 10.5),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '$when · ${absoluteTime(dueAt)}'
-                      '${travel.length > 1 ? ' · +${travel.length - 1} more' : ''}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Typo.body(skin.warning, size: 10.5),
+                  ),
+                  const SizedBox(width: 8),
+                  // A named button, not a bare icon: "this opens the operator"
+                  // has to be readable without tapping it first.
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: skin.warning.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: skin.warning.withValues(alpha: 0.32),
+                      ),
                     ),
-                  ],
-                ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(
+                          'Open ${summary.carrier}',
+                          style: Typo.body(skin.warning, size: 10,
+                              weight: FontWeight.w600, height: 1.2),
+                        ),
+                        const SizedBox(width: 3),
+                        Icon(Icons.open_in_new_rounded,
+                            size: 11, color: skin.warning),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-              Icon(Icons.open_in_new_rounded, size: 14, color: skin.textFaint),
-            ],
+            ),
           ),
         ),
       ),
@@ -985,6 +1135,8 @@ class _MessageList extends StatelessWidget {
     required this.skin,
     required this.onTap,
     required this.onRefresh,
+    required this.contactNameFor,
+    required this.onOpenThread,
     this.selectedIds,
     this.onSelect,
   });
@@ -997,6 +1149,14 @@ class _MessageList extends StatelessWidget {
   final Skin skin;
   final ValueChanged<Map<String, Object?>> onTap;
   final Future<void> Function() onRefresh;
+
+  /// Contact lookup, passed as a function so a row can show a saved name
+  /// without every row holding the AppState.
+  final String? Function(String) contactNameFor;
+
+  /// Opens the whole conversation with one sender. The row body still opens the
+  /// single message; only the avatar and the name call this.
+  final ValueChanged<String> onOpenThread;
 
   /// Null when not selecting; rows then render exactly as before.
   final Set<int>? selectedIds;
@@ -1089,17 +1249,26 @@ class _MessageList extends StatelessWidget {
               rows: item.group!,
               skin: skin,
               onTap: onTap,
+              contactNameFor: contactNameFor,
+              onOpenThread: onOpenThread,
             );
           }
           final Map<String, Object?> row = item.row!;
+          final String sender = (row['sender'] as String?) ?? '';
           return Stagger(
             index: index,
             child: _MessageRow(
               row: row,
               skin: skin,
+              contactName: contactNameFor(sender),
               selected: selectedIds
                   ?.contains(((row['id'] as num?) ?? 0).toInt()),
               onTap: () => onTap(row),
+              // In selection mode the avatar and the name keep selecting, so a
+              // tap that used to toggle a checkbox never opens a whole screen.
+              onOpenThread: selectedIds == null
+                  ? () => onOpenThread(sender)
+                  : null,
               onLongPress: onSelect == null
                   ? null
                   : () => onSelect!(((row['id'] as num?) ?? 0).toInt()),
@@ -1140,11 +1309,19 @@ class _Item {
 /// The newest message keeps its full row above this; the rest are reachable by
 /// tapping here, so a sender that sends ten alerts does not own the screen.
 class _SenderGroup extends StatefulWidget {
-  const _SenderGroup({required this.rows, required this.skin, required this.onTap});
+  const _SenderGroup({
+    required this.rows,
+    required this.skin,
+    required this.onTap,
+    required this.contactNameFor,
+    required this.onOpenThread,
+  });
 
   final List<Map<String, Object?>> rows;
   final Skin skin;
   final ValueChanged<Map<String, Object?>> onTap;
+  final String? Function(String) contactNameFor;
+  final ValueChanged<String> onOpenThread;
 
   @override
   State<_SenderGroup> createState() => _SenderGroupState();
@@ -1196,7 +1373,11 @@ class _SenderGroupState extends State<_SenderGroup> {
                 child: _MessageRow(
                   row: r,
                   skin: skin,
+                  contactName:
+                      widget.contactNameFor((r['sender'] as String?) ?? ''),
                   onTap: () => widget.onTap(r),
+                  onOpenThread: () =>
+                      widget.onOpenThread((r['sender'] as String?) ?? ''),
                 ),
               ),
         ],
@@ -1258,6 +1439,8 @@ class _MessageRow extends StatelessWidget {
     required this.row,
     required this.skin,
     required this.onTap,
+    this.contactName,
+    this.onOpenThread,
     this.selected,
     this.onLongPress,
   });
@@ -1265,6 +1448,14 @@ class _MessageRow extends StatelessWidget {
   final Map<String, Object?> row;
   final Skin skin;
   final VoidCallback onTap;
+
+  /// The phone's name for this sender, when one was resolved. Null keeps the
+  /// row exactly as it looked before names existed.
+  final String? contactName;
+
+  /// Opens the conversation with this sender. Null while selecting, so the
+  /// avatar and the name fall through to the row's selection tap.
+  final VoidCallback? onOpenThread;
 
   /// Null when not in selection mode.
   final bool? selected;
@@ -1285,11 +1476,15 @@ class _MessageRow extends StatelessWidget {
     final double? amount = (row['txn_amount'] as num?)?.toDouble();
     final String? direction = row['txn_direction'] as String?;
 
+    final String? name =
+        (contactName?.trim().isNotEmpty ?? false) ? contactName!.trim() : null;
+    final String display = name ?? senderLabel(sender);
+
     // One announcement per row. Without this, TalkBack reads the avatar initials
     // as a separate element before the sender ("H D", then "HDFCBK"), and the
     // unread dot is invisible because it is a bare Container.
     final String spoken = <String>[
-      senderLabel(sender),
+      display,
       categoryLabel(category),
       if (unread) 'unread' else 'read',
       if (starred) 'starred',
@@ -1316,7 +1511,17 @@ class _MessageRow extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            SenderAvatar(address: sender, color: accent, size: 40),
+            // The avatar is the conversation affordance: same 40x40 disc and
+            // the same list height, now with a tooltip and a tap target. The
+            // row body keeps opening the single message.
+            Tooltip(
+              message: 'See all from $display',
+              child: InkWell(
+                borderRadius: BorderRadius.circular(14),
+                onTap: onOpenThread,
+                child: SenderAvatar(address: sender, color: accent, size: 40),
+              ),
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -1325,16 +1530,12 @@ class _MessageRow extends StatelessWidget {
                   Row(
                     children: <Widget>[
                       Flexible(
-                        child: Text(
-                          senderLabel(sender),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Typo.body(
-                            unread ? skin.text : skin.textDim,
-                            size: 14,
-                            weight: unread ? FontWeight.w600 : FontWeight.w500,
-                            height: 1.2,
-                          ),
+                        child: _SenderName(
+                          name: display,
+                          address: name == null ? null : sender,
+                          skin: skin,
+                          unread: unread,
+                          onTap: onOpenThread,
                         ),
                       ),
                       if (starred) ...<Widget>[
@@ -1405,6 +1606,80 @@ class _MessageRow extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// The sender line: the saved contact name when there is one, with the raw
+/// address in a smaller weight beside it.
+///
+/// The address stays on the same line on purpose. A second line under the name
+/// would add ~14px to every row that has a contact name, and the list's rhythm —
+/// and its goldens — depend on every row keeping one height. Inline, the address
+/// can disappear into an ellipsis on a narrow phone instead of forcing the row
+/// taller. Without a name this returns the exact [Text] the row drew before.
+class _SenderName extends StatelessWidget {
+  const _SenderName({
+    required this.name,
+    required this.address,
+    required this.skin,
+    required this.unread,
+    required this.onTap,
+  });
+
+  final String name;
+
+  /// Null when the name is not from contacts, or is the address itself.
+  final String? address;
+  final Skin skin;
+  final bool unread;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget nameText = Text(
+      name,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: Typo.body(
+        unread ? skin.text : skin.textDim,
+        size: 14,
+        weight: unread ? FontWeight.w600 : FontWeight.w500,
+        height: 1.2,
+      ),
+    );
+    final bool showAddress =
+        address != null && address!.isNotEmpty && address != name;
+    return _makeTappable(
+      showAddress
+          ? Row(
+              children: <Widget>[
+                Flexible(flex: 3, child: nameText),
+                const SizedBox(width: 6),
+                Flexible(
+                  flex: 2,
+                  child: Text(
+                    address!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Typo.body(skin.textFaint, size: 10.5, height: 1.2),
+                  ),
+                ),
+              ],
+            )
+          : nameText,
+      onTap,
+    );
+  }
+
+  /// A tap on the name opens the conversation; the opaque hit test keeps the
+  /// target the width of the text rather than a hairline of glyphs.
+  static Widget _makeTappable(Widget child, VoidCallback? onTap) {
+    if (onTap == null) return child;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: child,
     );
   }
 }

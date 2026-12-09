@@ -255,7 +255,7 @@ class _PermissionScreen extends StatelessWidget {
                     const SizedBox(height: 22),
                     for (final (String, String) item in <(String, String)>[
                       ('Runs entirely on this phone', 'No account, no server, no telemetry'),
-                      ('Reads SMS only', 'It never sends, deletes or edits a message'),
+                      ('Sends only what you write', 'No drafts, no automatic replies'),
                       ('Backups are off', 'Your message database is excluded from cloud backup'),
                     ])
                       Padding(

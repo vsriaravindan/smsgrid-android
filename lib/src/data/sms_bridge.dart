@@ -53,10 +53,85 @@ class SmsSendException implements Exception {
 }
 
 class SmsBridge {
-  SmsBridge({MethodChannel? channel})
-      : _channel = channel ?? const MethodChannel('app.smsgrid/sms');
+  SmsBridge({MethodChannel? channel, this.onRoleReturned})
+      : _channel = channel ?? const MethodChannel('app.smsgrid/sms') {
+    _registerRoleCallback();
+  }
+
+  /// Listen for the native side saying the owner came back from the chooser.
+  ///
+  /// Registered only when somebody is listening, and only when a binding exists:
+  /// a plain `test()` body constructs this class without `WidgetsFlutterBinding`,
+  /// where `setMethodCallHandler` asserts. Registering unconditionally turned
+  /// every data test that happens to build a bridge into a failure.
+  void _registerRoleCallback() {
+    if (onRoleReturned == null) return;
+    try {
+      _channel.setMethodCallHandler(_handleNativeCall);
+    } catch (_) {
+      // No binding: no role request can arrive, and nothing to report it to.
+    }
+  }
+
+  /// Called when the owner returns from the system role screen.
+  final void Function(Map<String, Object?> result)? onRoleReturned;
 
   final MethodChannel _channel;
+
+  Future<Object?> _handleNativeCall(MethodCall call) async {
+    if (call.method == 'roleRequestReturned') {
+      final Map<Object?, Object?> raw =
+          (call.arguments as Map<Object?, Object?>?) ?? <Object?, Object?>{};
+      onRoleReturned?.call(
+        raw.map((Object? k, Object? v) => MapEntry('$k', v)),
+      );
+    }
+    return null;
+  }
+
+  /// Display names for sender addresses, keyed by the address as stored.
+  ///
+  /// Empty when READ_CONTACTS is denied: the app then keeps showing the number,
+  /// which is the honest fallback rather than a blank row.
+  Future<Map<String, String>> lookupContacts(List<String> numbers) async {
+    if (numbers.isEmpty) return <String, String>{};
+    try {
+      final Map<Object?, Object?>? raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'lookupContacts',
+        <String, dynamic>{'numbers': numbers},
+      );
+      if (raw == null) return <String, String>{};
+      return raw.map((Object? k, Object? v) => MapEntry('$k', '$v'));
+    } on MissingPluginException {
+      return <String, String>{};
+    } on PlatformException {
+      return <String, String>{};
+    }
+  }
+
+  /// Contacts matching [query], for the compose screen's picker.
+  Future<List<({String name, String number})>> searchContacts(String query,
+      {int limit = 30}) async {
+    try {
+      final List<Object?>? raw = await _channel.invokeMethod<List<Object?>>(
+        'searchContacts',
+        <String, dynamic>{'query': query, 'limit': limit},
+      );
+      if (raw == null) return const <({String name, String number})>[];
+      return <({String name, String number})>[
+        for (final Object? item in raw)
+          if (item is Map)
+            (
+              name: '${item['name'] ?? ''}',
+              number: '${item['number'] ?? ''}',
+            ),
+      ];
+    } on MissingPluginException {
+      return const <({String name, String number})>[];
+    } on PlatformException {
+      return const <({String name, String number})>[];
+    }
+  }
 
   /// Read inbox messages, newest first.
   ///

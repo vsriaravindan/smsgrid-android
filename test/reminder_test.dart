@@ -89,6 +89,35 @@ void main() {
       expect(r?.kind, 'travel');
     });
 
+    test('an IRCTC booking confirmation', () {
+      // The wording IRCTC actually sends: the carrier word is "Train", the
+      // journey date is spelled out, and the PNR is the whole point.
+      final Reminder? r = reminderFor(
+          'Dear Passenger, your Ticket has been Booked. PNR: 4512879032, '
+          'Train: 12627 KARNATAKA EXP, Journey Date: 25-Dec-2026, Coach: S3, '
+          'Seat: 42. Happy Journey!');
+      expect(r?.kind, 'travel');
+      expect(r?.dueAt, isNotNull);
+      expect(r?.pnr, '4512879032');
+    });
+
+    test('a RedBus booking confirmation', () {
+      final Reminder? r = reminderFor(
+          'Your RedBus ticket is confirmed! PNR RB1234567, Journey date '
+          '25 Dec 2026 at 22:30, Bengaluru to Chennai. Have a safe journey.');
+      expect(r?.kind, 'travel');
+      expect(r?.dueAt, isNotNull);
+    });
+
+    test('an AbhiBus booking from a brand with no word boundary', () {
+      // "AbhiBus" has no standalone "bus" token, so a carrier list that only
+      // knows the word "bus" misses the brand entirely.
+      final Reminder? r = reminderFor(
+          'AbhiBus: Booking confirmed. Your ticket for 25 Dec 2026 21:00 '
+          'from Hyderabad to Vijayawada. PNR AB1234567.');
+      expect(r?.kind, 'travel');
+    });
+
     test('an appointment with a date', () {
       final Reminder? r = reminderFor(
           'Your appointment with Dr. Rao is confirmed for 12 Dec 2026 at 9:30 am.');

@@ -15,9 +15,19 @@ library;
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
+import '../core/sort.dart' show kOverdueGraceMs;
 import 'design.dart';
 import 'format.dart';
 import 'shell.dart';
+
+/// How long a missed due date keeps its "overdue" standing on this page.
+///
+/// Deliberately the rank tier's grace window ([kOverdueGraceMs] in
+/// `core/sort.dart`) instead of a second number: the inbox already stops calling
+/// a reminder overdue after ten days, and this page must not disagree with it
+/// about what "past due" means. Ten days is also the point where a date stops
+/// being news — two weeks of silence is an answer, not a backlog.
+const int kDueOverdueGraceMs = kOverdueGraceMs;
 
 class RemindersScreen extends StatefulWidget {
   const RemindersScreen({super.key, required this.state});
@@ -135,7 +145,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
           ScreenHeader(
             title: 'Due',
             caption: _tab == 0
-                ? '${_items.where((Map<String, Object?> r) => (r['status'] as String?) == 'pending').length} open'
+                ? dueCaption(_items, nowMs: DateTime.now().millisecondsSinceEpoch)
                 : '${_parcels.length} parcels',
             actions: <Widget>[
               RoundButton(
@@ -182,6 +192,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
                 : _tab == 0
                     ? _ReminderList(
                         items: _items,
+                        showSettled: _showDone,
                         skin: skin,
                         state: widget.state,
                         onChanged: _afterChange,
@@ -202,19 +213,44 @@ class _RemindersScreenState extends State<RemindersScreen> {
 class _ReminderList extends StatelessWidget {
   const _ReminderList({
     required this.items,
+    required this.showSettled,
     required this.skin,
     required this.state,
     required this.onChanged,
   });
 
   final List<Map<String, Object?>> items;
+
+  /// Whether the header's history toggle is on. It governs [DueGroup.older] as
+  /// well as [DueGroup.settled]: a reminder ignored for a fortnight is history
+  /// too, and showing it by default is how the page stopped being about now.
+  final bool showSettled;
+
   final Skin skin;
   final AppState state;
   final Future<void> Function() onChanged;
 
   @override
   Widget build(BuildContext context) {
-    if (items.isEmpty) {
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    final Map<DueGroup, List<Map<String, Object?>>> byGroup =
+        <DueGroup, List<Map<String, Object?>>>{
+      for (final DueGroup group in DueGroup.values) group: <Map<String, Object?>>[],
+    };
+    for (final Map<String, Object?> row in items) {
+      final DueGroup group = dueGroupOf(
+        status: (row['status'] as String?) ?? '',
+        dueAt: (row['due_at'] as num?)?.toInt(),
+        nowMs: now,
+      );
+      byGroup[group]!.add(row);
+    }
+    // Declaration order is draw order, so overdue is already at the top.
+    final List<DueGroup> groups = <DueGroup>[
+      for (final DueGroup group in DueGroup.values)
+        if (byGroup[group]!.isNotEmpty && (showSettled || !group.isHistory)) group,
+    ];
+    if (groups.isEmpty) {
       return const EmptyState(
         icon: Icons.event_available_rounded,
         title: 'Nothing due',
@@ -222,19 +258,13 @@ class _ReminderList extends StatelessWidget {
             'Bills, tickets and appointments found in your messages land here with their due date. Add your own with the + button.',
       );
     }
-    final int now = DateTime.now().millisecondsSinceEpoch;
-    final List<_Group> groups = <_Group>[];
-    for (final _Bucket bucket in _Bucket.values) {
-      final List<Map<String, Object?>> rows =
-          items.where((Map<String, Object?> r) => bucket.matches(r, now)).toList();
-      if (rows.isNotEmpty) groups.add(_Group(bucket, rows));
-    }
 
     return ListView.builder(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
       itemCount: groups.length,
       itemBuilder: (BuildContext context, int index) {
-        final _Group group = groups[index];
+        final DueGroup group = groups[index];
+        final List<Map<String, Object?>> rows = byGroup[group]!;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -242,17 +272,23 @@ class _ReminderList extends StatelessWidget {
               padding: EdgeInsets.fromLTRB(4, index == 0 ? 0 : 14, 4, 8),
               child: Row(
                 children: <Widget>[
-                  Text(group.bucket.label.toUpperCase(),
-                      style: Typo.label(group.bucket.color(skin), size: 10.5)),
+                  Text(group.label.toUpperCase(),
+                      style: Typo.label(group.color(skin), size: 10.5)),
                   const SizedBox(width: 8),
-                  Text('${group.rows.length}', style: Typo.num(skin.textFaint, size: 10.5)),
+                  Text('${rows.length}', style: Typo.num(skin.textFaint, size: 10.5)),
                 ],
               ),
             ),
-            for (final Map<String, Object?> row in group.rows)
+            for (final Map<String, Object?> row in rows)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
-                child: _ReminderCard(row: row, skin: skin, state: state, onChanged: onChanged),
+                child: _ReminderCard(
+                  row: row,
+                  group: group,
+                  skin: skin,
+                  state: state,
+                  onChanged: onChanged,
+                ),
               ),
           ],
         );
@@ -261,62 +297,137 @@ class _ReminderList extends StatelessWidget {
   }
 }
 
-enum _Bucket {
+/// A section of the Due tab, declared in drawing order.
+///
+/// What is late comes first because it is the only thing on the page that has
+/// already cost the owner something. [older] exists so that silence stays
+/// reachable without competing for attention: it is history, not work.
+enum DueGroup {
+  /// Pending and past due by no more than [kDueOverdueGraceMs].
   overdue('Overdue'),
-  today('Today'),
-  week('This week'),
-  later('Later'),
-  settled('Settled');
 
-  const _Bucket(this.label);
+  /// Pending and due within the next 24 hours.
+  today('Today'),
+
+  /// Pending and due within the next week.
+  week('This week'),
+
+  /// Pending with a date further out, or with no date at all.
+  later('Later'),
+
+  /// Pending and ignored past [kDueOverdueGraceMs]. Demoted, never scolded.
+  older('Older'),
+
+  /// No longer pending: paid, done or otherwise closed.
+  settled('Settled'),
+
+  /// A status this build cannot classify, so it is not drawn at all.
+  none('');
+
+  const DueGroup(this.label);
+
+  /// Section heading. Empty for [none], which has no heading because it is
+  /// never drawn.
   final String label;
 
   Color color(Skin skin) {
     switch (this) {
-      case _Bucket.overdue:
+      case DueGroup.overdue:
         return skin.danger;
-      case _Bucket.today:
+      case DueGroup.today:
         return skin.warning;
-      case _Bucket.settled:
+      case DueGroup.settled:
         return skin.textFaint;
+      case DueGroup.older:
+        return skin.textDim;
       default:
         return skin.accent;
     }
   }
 
-  bool matches(Map<String, Object?> row, int now) {
-    final String? status = row['status'] as String?;
-    final bool pending = status == 'pending';
-    if (this == _Bucket.settled) return !pending;
-    if (!pending) return false;
-    final int? due = (row['due_at'] as num?)?.toInt();
-    if (due == null) return this == _Bucket.later;
-    if (due < now) return this == _Bucket.overdue;
-    final int delta = due - now;
-    if (delta < 86400000) return this == _Bucket.today;
-    if (delta < 7 * 86400000) return this == _Bucket.week;
-    return this == _Bucket.later;
-  }
+  /// Whether the section is history: only shown while the toggle is on, so the
+  /// default view is what is actually current.
+  bool get isHistory => this == DueGroup.older || this == DueGroup.settled;
 }
 
-class _Group {
-  const _Group(this.bucket, this.rows);
-  final _Bucket bucket;
-  final List<Map<String, Object?>> rows;
+/// Which section of the Due tab a reminder belongs in.
+///
+/// Pure and top-level on purpose: the sections, the header caption and the tests
+/// have to agree on what "overdue" means, and they only keep agreeing if one
+/// function decides it from an explicit clock.
+///
+/// A pending reminder past its date is [DueGroup.overdue] until
+/// [kDueOverdueGraceMs] has passed and [DueGroup.older] afterwards. A reminder
+/// that is no longer pending is [DueGroup.settled] — it needs no decision, so it
+/// cannot be late.
+DueGroup dueGroupOf({
+  required String status,
+  int? dueAt,
+  required int nowMs,
+}) {
+  if (status.isEmpty) return DueGroup.none;
+  if (status != 'pending') return DueGroup.settled;
+  if (dueAt == null) return DueGroup.later;
+  final int delta = dueAt - nowMs;
+  if (delta < 0) {
+    return -delta > kDueOverdueGraceMs ? DueGroup.older : DueGroup.overdue;
+  }
+  if (delta < 86400000) return DueGroup.today;
+  if (delta < 7 * 86400000) return DueGroup.week;
+  return DueGroup.later;
+}
+
+/// The Due tab's one-line summary: what is current, and how much of it is late.
+///
+/// Counts exactly what the default view draws, so the caption cannot promise a
+/// section that is not there. Reminders past the grace window are neither
+/// active nor overdue — demoting them is the point. The overdue tail is omitted
+/// at zero to keep the caption to one short phrase at phone width.
+String dueCaption(List<Map<String, Object?>> rows, {required int nowMs}) {
+  int active = 0;
+  int overdue = 0;
+  for (final Map<String, Object?> row in rows) {
+    final DueGroup group = dueGroupOf(
+      status: (row['status'] as String?) ?? '',
+      dueAt: (row['due_at'] as num?)?.toInt(),
+      nowMs: nowMs,
+    );
+    if (group.isHistory || group == DueGroup.none) continue;
+    active++;
+    if (group == DueGroup.overdue) overdue++;
+  }
+  return overdue == 0 ? '$active active' : '$active active · $overdue overdue';
 }
 
 class _ReminderCard extends StatelessWidget {
   const _ReminderCard({
     required this.row,
+    required this.group,
     required this.skin,
     required this.state,
     required this.onChanged,
   });
 
   final Map<String, Object?> row;
+
+  /// The section this card was drawn under, which is the single source of its
+  /// colour: a card must look like the heading it sits beneath.
+  final DueGroup group;
+
   final Skin skin;
   final AppState state;
   final Future<void> Function() onChanged;
+
+  /// The date line under the title.
+  ///
+  /// Past the grace window the plain date replaces "12 days overdue": the count
+  /// is the scolding this page exists to stop, and the date is all the owner
+  /// still needs to decide whether the thing was actually dealt with.
+  String _whenText(int due) {
+    if (((row['status'] as String?) ?? '') == 'paid') return 'Paid';
+    if (group.isHistory) return absoluteTime(due);
+    return dueLabel(due);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -326,7 +437,8 @@ class _ReminderCard extends StatelessWidget {
     final double? amount = (row['amount'] as num?)?.toDouble();
     final int id = (row['id']! as num).toInt();
     final bool pending = status == 'pending';
-    final bool overdue = pending && due != null && due < DateTime.now().millisecondsSinceEpoch;
+    final bool overdue = group == DueGroup.overdue;
+    final Color tint = overdue ? skin.danger : (group.isHistory ? skin.textDim : skin.accent);
 
     return Glass(
       radius: 16,
@@ -342,13 +454,9 @@ class _ReminderCard extends StatelessWidget {
                 height: 32,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(10),
-                  color: (overdue ? skin.danger : skin.accent).withValues(alpha: 0.10),
+                  color: tint.withValues(alpha: 0.10),
                 ),
-                child: Icon(
-                  _iconFor(kind),
-                  size: 15,
-                  color: overdue ? skin.danger : skin.accent,
-                ),
+                child: Icon(_iconFor(kind), size: 15, color: tint),
               ),
               const SizedBox(width: 11),
               Expanded(
@@ -371,13 +479,8 @@ class _ReminderCard extends StatelessWidget {
                       children: <Widget>[
                         if (due != null)
                           Text(
-                            status == 'paid'
-                                ? 'Paid'
-                                : (pending ? dueLabel(due) : absoluteTime(due)),
-                            style: Typo.body(
-                              overdue ? skin.danger : skin.textFaint,
-                              size: 11,
-                            ),
+                            _whenText(due),
+                            style: Typo.body(overdue ? skin.danger : skin.textFaint, size: 11),
                           ),
                         // The title already carries the amount for bills
                         // ("SBI payment — ₹12,480"); repeating it on the next
@@ -471,7 +574,7 @@ class _ReminderCard extends StatelessWidget {
                     child: Text('+1 day', style: Typo.body(skin.textDim, size: 12)),
                   ),
                   const Spacer(),
-                  if (status == 'pending' && overdue)
+                  if (overdue)
                     Text('overdue', style: Typo.body(skin.danger, size: 10.5)),
                 ],
               ),

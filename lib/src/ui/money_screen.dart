@@ -9,6 +9,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
+import '../core/cards.dart';
 import 'design.dart';
 import 'cards_screen.dart';
 import 'daily_spend_screen.dart';
@@ -48,6 +49,17 @@ String _tileSigned(num value) {
 class _MoneyScreenState extends State<MoneyScreen> {
   Future<void> _openTxnMessage(
       BuildContext context, Map<String, Object?> row) async {
+    final int? messageId = (row['message_id_ref'] as num?)?.toInt();
+    if (messageId == null) {
+      // The row exists but its source message is gone (deleted, or imported
+      // before ids were recorded). Show what was parsed instead of nothing.
+      await showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        builder: (BuildContext context) => _TxnSheet(row: row),
+      );
+      return;
+    }
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (BuildContext _) => MessageDetailScreen(
@@ -57,7 +69,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
             'sender': row['sender'] ?? '',
             'body': row['body'] ?? '',
             'received_at': row['received_at'] ?? row['occurred_at'] ?? 0,
-            'category': row['category'] ?? 'transaction',
+            'category': row['message_category'] ?? 'transaction',
             'starred': row['starred'] ?? 0,
             'read': 1,
           },
@@ -79,6 +91,45 @@ class _MoneyScreenState extends State<MoneyScreen> {
       ),
     );
     await _load();
+  }
+
+  Future<void> _openCardDetail(Map<String, Object?> card) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => CardDetailScreen(state: widget.state, row: card),
+      ),
+    );
+    await _load();
+  }
+
+  /// The rows behind one slice of "Where it went".
+  Future<void> _openCategory(String name) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => MoneyDetailScreen(
+          state: widget.state,
+          title: titleCase(name.replaceAll('_', ' ')),
+          caption: 'Every payment in this category. Tap one to read the SMS.',
+          loader: () => widget.state.store
+              .transactions(category: name, sinceMs: _sinceMs()),
+        ),
+      ),
+    );
+  }
+
+  /// The rows behind one merchant.
+  Future<void> _openMerchant(String name) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => MoneyDetailScreen(
+          state: widget.state,
+          title: name,
+          caption: 'Every payment to this merchant. Tap one to read the SMS.',
+          loader: () => widget.state.store
+              .transactions(merchant: name, sinceMs: _sinceMs()),
+        ),
+      ),
+    );
   }
 
   Future<void> _openCards() async {
@@ -108,8 +159,8 @@ class _MoneyScreenState extends State<MoneyScreen> {
   List<Map<String, Object?>> _byDay = <Map<String, Object?>>[];
   List<Map<String, Object?>> _merchants = <Map<String, Object?>>[];
   List<Map<String, Object?>> _transactions = <Map<String, Object?>>[];
-  Map<String, Object?> _balance = <String, Object?>{};
-  List<Map<String, Object?>> _cards = <Map<String, Object?>>[];
+  List<Map<String, Object?>> _accounts = <Map<String, Object?>>[];
+  List<Map<String, Object?>> _cardCycles = <Map<String, Object?>>[];
   bool _loading = true;
 
   @override
@@ -132,8 +183,15 @@ class _MoneyScreenState extends State<MoneyScreen> {
         await widget.state.store.merchantSpend(sinceMs: since);
     final List<Map<String, Object?>> transactions =
         await widget.state.store.transactions(sinceMs: since);
-    final Map<String, Object?> balance = await widget.state.store.latestBalance();
-    final List<Map<String, Object?>> cards = await widget.state.store.cardLimits();
+    // Every account, not just the last one to speak: the owner holds more than
+    // one, and a single tile silently swapped a savings balance for whatever
+    // message arrived most recently.
+    final List<Map<String, Object?>> accounts =
+        await widget.state.store.latestBalances();
+    // Cards come from the card tables, not from the transaction ledger: a limit
+    // is credit and a statement is a debt, and neither belongs in "accounts".
+    final List<Map<String, Object?>> cardCycles =
+        await widget.state.store.cardCycles();
     if (!mounted) return;
     setState(() {
       _summary = summary;
@@ -141,8 +199,8 @@ class _MoneyScreenState extends State<MoneyScreen> {
       _byDay = byDay;
       _merchants = merchants;
       _transactions = transactions;
-      _balance = balance;
-      _cards = cards;
+      _accounts = accounts;
+      _cardCycles = cardCycles;
       _loading = false;
     });
   }
@@ -325,54 +383,83 @@ class _MoneyScreenState extends State<MoneyScreen> {
                                 style: Typo.body(skin.textFaint, size: 10.5),
                               ),
                             ],
-                            if (_balance['balance'] != null) ...<Widget>[
-                              const SizedBox(height: 14),
-                              Hairline(opacity: 0.6),
-                              const SizedBox(height: 12),
-                              Row(
-                                children: <Widget>[
-                                  Icon(Icons.account_balance_rounded,
-                                      size: 14, color: skin.textFaint),
-                                  const SizedBox(width: 7),
-                                  Text(
-                                    <String>[
-                                      if ((_balance['account'] as String?)?.isNotEmpty == true)
-                                        'Account balance ${_balance['account']}',
-                                      if ((_balance['account'] as String?)?.isNotEmpty != true)
-                                        'Last reported balance',
-                                    ].first,
-                                    style: Typo.body(skin.textFaint, size: 11.5),
-                                  ),
-                                  const Spacer(),
-                                  if (widget.state.biometricLock &&
-                                      !widget.state.balanceUnlocked)
-                                    TextButton.icon(
-                                      onPressed: () async {
-                                        await widget.state.unlockBalance();
-                                      },
-                                      icon: const Icon(Icons.fingerprint_rounded,
-                                          size: 16),
-                                      label: Text('Reveal',
-                                          style: Typo.body(skin.accent, size: 12)),
-                                      style: TextButton.styleFrom(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 8),
-                                        minimumSize: const Size(0, 32),
-                                      ),
-                                    )
-                                  else
-                                    Text(
-                                      _masked(state.numbersHidden,
-                                          money((_balance['balance'] as num).toDouble())),
-                                      style: Typo.num(skin.text, size: 15,
-                                          weight: FontWeight.w700),
-                                    ),
-                                ],
-                              ),
-                            ],
                           ],
                         ),
                       ),
+                      // Balances live outside the hero card, as their own
+                      // section: they are a different question from "what did I
+                      // spend", and there can be more than one.
+                      if (_accounts.isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 18),
+                        SectionHeader(
+                          title: 'Accounts',
+                          caption: _accounts.length == 1
+                              ? 'Balance from your bank messages'
+                              : '${_accounts.length} accounts, each with its own balance',
+                          trailing: widget.state.biometricLock &&
+                                  !widget.state.balanceUnlocked
+                              ? TextButton.icon(
+                                  onPressed: () async {
+                                    await widget.state.unlockBalance();
+                                  },
+                                  icon: const Icon(Icons.fingerprint_rounded, size: 15),
+                                  label: Text('Reveal',
+                                      style: Typo.body(skin.accent, size: 11.5)),
+                                )
+                              : null,
+                        ),
+                        Glass(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Column(
+                            children: <Widget>[
+                              for (final Map<String, Object?> account in _accounts)
+                                _AccountRow(
+                                  row: account,
+                                  skin: skin,
+                                  hidden: state.numbersHidden,
+                                  last: account == _accounts.last,
+                                ),
+                            ],
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6, left: 4),
+                          child: Text(
+                            'Savings and current accounts only — card limits and '
+                            'statement dues are below, under Cards.',
+                            style: Typo.body(skin.textFaint, size: 10, height: 1.4),
+                          ),
+                        ),
+                      ],
+                      // Cards sit under Money but are their own kind of thing: a
+                      // statement is a debt with a date, a balance is money you
+                      // hold. Each tile opens the card's own page.
+                      if (_cardCycles.isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 18),
+                        SectionHeader(
+                          title: 'Cards',
+                          caption: 'Statement dues — not spending, and not a balance.',
+                          trailing: TextButton(
+                            onPressed: _openCards,
+                            child: Text('Bills & due dates',
+                                style: Typo.body(skin.accent, size: 11.5)),
+                          ),
+                        ),
+                        Glass(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Column(
+                            children: <Widget>[
+                              for (final Map<String, Object?> card in _cardCycles)
+                                _CardTile(
+                                  row: card,
+                                  skin: skin,
+                                  hidden: state.numbersHidden,
+                                  onTap: () => _openCardDetail(card),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
                       if (debit > 0) ...<Widget>[
                         const SizedBox(height: 18),
                         SectionHeader(
@@ -408,67 +495,6 @@ class _MoneyScreenState extends State<MoneyScreen> {
                           ),
                         ),
                       ],
-                      if (_cards.isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 18),
-                        SectionHeader(
-                          title: 'Cards',
-                          caption: 'Available limit is credit, not a balance.',
-                          trailing: TextButton(
-                            onPressed: _openCards,
-                            child: Text('Bills & due dates',
-                                style: Typo.body(skin.accent, size: 11.5)),
-                          ),
-                        ),
-                        Glass(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          child: Column(
-                            children: <Widget>[
-                              for (final Map<String, Object?> card in _cards)
-                                Padding(
-                                  padding:
-                                      const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                                  child: Row(
-                                    children: <Widget>[
-                                      Icon(Icons.credit_card_rounded,
-                                          size: 15, color: skin.accent2),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: <Widget>[
-                                            Text(
-                                              '${card['account'] ?? 'Card'}',
-                                              style: Typo.body(skin.text, size: 13,
-                                                  weight: FontWeight.w500),
-                                            ),
-                                            Text(
-                                              '${dayLabel(((card['occurred_at'] as num?) ?? 0).toInt())}'
-                                              '${card['due_amount'] != null ? ' · due ${money((card['due_amount'] as num).toDouble())}' : ''}',
-                                              style: Typo.body(skin.textFaint, size: 10.5),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      Column(
-                                        crossAxisAlignment: CrossAxisAlignment.end,
-                                        children: <Widget>[
-                                          Text(
-                                            _masked(state.numbersHidden,
-                                                money((card['available_limit'] as num).toDouble())),
-                                            style: Typo.num(skin.text, size: 13,
-                                                weight: FontWeight.w600),
-                                          ),
-                                          Text('available',
-                                              style: Typo.body(skin.textFaint, size: 9.5)),
-                                        ],
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ],
                       if (_byCategory.isNotEmpty) ...<Widget>[
                         const SizedBox(height: 18),
                         const SectionHeader(title: 'Where it went'),
@@ -486,6 +512,8 @@ class _MoneyScreenState extends State<MoneyScreen> {
                                   peak: ((_byCategory.first['amount'] as num?) ?? 1).toDouble(),
                                   skin: skin,
                                   index: i,
+                                  onTap: () => _openCategory(
+                                      '${_byCategory[i]['name'] ?? 'other'}'),
                                 ),
                             ],
                           ),
@@ -499,7 +527,13 @@ class _MoneyScreenState extends State<MoneyScreen> {
                           child: Column(
                             children: <Widget>[
                               for (int i = 0; i < _merchants.length; i++)
-                                _MerchantRow(index: i, row: _merchants[i], skin: skin),
+                                _MerchantRow(
+                                  index: i,
+                                  row: _merchants[i],
+                                  skin: skin,
+                                  onTap: () =>
+                                      _openMerchant('${_merchants[i]['name'] ?? 'Unknown'}'),
+                                ),
                             ],
                           ),
                         ),
@@ -529,9 +563,9 @@ class _MoneyScreenState extends State<MoneyScreen> {
                                   row: _transactions[i],
                                   skin: skin,
                                   first: i == 0,
-                                  onTap: (_transactions[i]['message_id_ref'] as num?) == null
-                                      ? null
-                                      : () => _openTxnMessage(context, _transactions[i]),
+                                  // Never a dead tap: a row with no message id
+                                  // still has parsed fields worth showing.
+                                  onTap: () => _openTxnMessage(context, _transactions[i]),
                                 ),
                             ],
                           ),
@@ -551,12 +585,14 @@ class _CategoryRow extends StatelessWidget {
     required this.peak,
     required this.skin,
     required this.index,
+    required this.onTap,
   });
 
   final Map<String, Object?> row;
   final double peak;
   final Skin skin;
   final int index;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -571,8 +607,11 @@ class _CategoryRow extends StatelessWidget {
     ];
     final Color color = palette[(index < 0 ? 0 : index) % palette.length];
     final double fraction = peak <= 0 ? 0 : (amount / peak).clamp(0.0, 1.0);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 9),
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Padding(
+      padding: const EdgeInsets.only(bottom: 9, top: 2),
       child: Row(
         children: <Widget>[
           SizedBox(
@@ -629,20 +668,29 @@ class _CategoryRow extends StatelessWidget {
           ),
         ],
       ),
+      ),
     );
   }
 }
 
 class _MerchantRow extends StatelessWidget {
-  const _MerchantRow({required this.index, required this.row, required this.skin});
+  const _MerchantRow({
+    required this.index,
+    required this.row,
+    required this.skin,
+    required this.onTap,
+  });
 
   final int index;
   final Map<String, Object?> row;
   final Skin skin;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
       child: Row(
         children: <Widget>[
@@ -665,7 +713,217 @@ class _MerchantRow extends StatelessWidget {
             money(((row['amount'] as num?) ?? 0).toDouble()),
             style: Typo.num(skin.text, size: 13, weight: FontWeight.w600),
           ),
+          const SizedBox(width: 6),
+          Icon(Icons.chevron_right_rounded, size: 15, color: skin.textFaint),
         ],
+      ),
+      ),
+    );
+  }
+}
+
+/// What was parsed from a movement whose source SMS is no longer available.
+class _TxnSheet extends StatelessWidget {
+  const _TxnSheet({required this.row});
+
+  final Map<String, Object?> row;
+
+  @override
+  Widget build(BuildContext context) {
+    final Skin skin = SkinScope.of(context);
+    final bool credit = (row['direction'] as String?) == 'credit';
+    final int at = ((row['occurred_at'] as num?) ?? 0).toInt();
+    final List<(String, String)> facts = <(String, String)>[
+      ('Amount', '${credit ? '+' : '−'}${money(((row['amount'] as num?) ?? 0).toDouble())}'),
+      ('When', dayLabel(at)),
+      if ((row['merchant'] as String?)?.trim().isNotEmpty == true)
+        ('Merchant', '${row['merchant']}'),
+      if ((row['account'] as String?)?.trim().isNotEmpty == true)
+        ('Account', '${row['account']}'),
+      if ((row['method'] as String?)?.trim().isNotEmpty == true)
+        ('Method', '${row['method']}'),
+      if ((row['instrument'] as String?)?.trim().isNotEmpty == true)
+        ('Instrument', '${row['instrument']}'),
+      if ((row['kind'] as String?)?.trim().isNotEmpty == true)
+        ('Kind', '${row['kind']}'),
+      if ((row['category'] as String?)?.trim().isNotEmpty == true)
+        ('Category', '${row['category']}'),
+    ];
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text('Parsed from a bank SMS', style: Typo.title(skin.text, size: 16)),
+            const SizedBox(height: 4),
+            Text(
+              'The original message is no longer in the inbox, so this is what '
+              'SMSGrid understood from it.',
+              style: Typo.body(skin.textFaint, size: 11.5, height: 1.45),
+            ),
+            const SizedBox(height: 14),
+            for (final (String label, String value) in facts)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 7),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    SizedBox(
+                      width: 92,
+                      child: Text(label, style: Typo.body(skin.textFaint, size: 12)),
+                    ),
+                    Expanded(
+                      child: Text(value,
+                          style: Typo.body(skin.text, size: 12.5,
+                              weight: FontWeight.w500)),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One account and the last balance a bank message reported for it.
+class _AccountRow extends StatelessWidget {
+  const _AccountRow({
+    required this.row,
+    required this.skin,
+    required this.hidden,
+    required this.last,
+  });
+
+  final Map<String, Object?> row;
+  final Skin skin;
+  final bool hidden;
+  final bool last;
+
+  @override
+  Widget build(BuildContext context) {
+    final String raw = (row['account'] as String?)?.trim() ?? '';
+    final String name = raw.isEmpty ? 'Account' : raw;
+    final int at = ((row['occurred_at'] as num?) ?? 0).toInt();
+    final double balance = ((row['balance'] as num?) ?? 0).toDouble();
+    return Column(
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          child: Row(
+            children: <Widget>[
+              Icon(Icons.account_balance_rounded, size: 15, color: skin.accent3),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Typo.body(skin.text, size: 13,
+                            weight: FontWeight.w500)),
+                    Text('as of ${dayLabel(at)}',
+                        style: Typo.body(skin.textFaint, size: 10.5)),
+                  ],
+                ),
+              ),
+              Text(hidden ? kHiddenMoney : money(balance),
+                  style: Typo.num(skin.text, size: 14, weight: FontWeight.w700)),
+            ],
+          ),
+        ),
+        if (!last) Divider(height: 1, color: skin.lineSoft),
+      ],
+    );
+  }
+}
+
+/// One credit card in the Money list, opening its own page.
+class _CardTile extends StatelessWidget {
+  const _CardTile({
+    required this.row,
+    required this.skin,
+    required this.hidden,
+    required this.onTap,
+  });
+
+  final Map<String, Object?> row;
+  final Skin skin;
+  final bool hidden;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final String issuer = '${row['issuer'] ?? 'card'}'.toUpperCase();
+    final String? last4 = row['last4'] as String?;
+    final String? label = row['label'] as String?;
+    final String name = <String>[
+      issuer,
+      if (last4 != null && last4.isNotEmpty) last4,
+      if (label != null && label.isNotEmpty) label,
+    ].join(' · ');
+
+    final String cycle = (row['cycle_key'] as String?) ?? '';
+    final int? dueAt = (row['due_at'] as num?)?.toInt();
+    final double outstanding =
+        ((row['outstanding'] as num?) ?? 0).toDouble();
+    // A settled statement that is more than ten days past its due date is
+    // history: the card is between statements and must not keep showing it.
+    final bool awaiting = cycle.isNotEmpty &&
+        billAwaitsNextCycle(
+          cycleKey: cycle,
+          dueAt: dueAt,
+          outstanding: outstanding,
+          nowMs: DateTime.now().millisecondsSinceEpoch,
+        );
+
+    final String figure = awaiting
+        ? 'New cycle'
+        : outstanding > 0
+            ? (hidden ? kHiddenMoney : money(outstanding))
+            : 'No due';
+    final String sub = awaiting
+        ? 'statement awaited'
+        : dueAt != null
+            ? 'due ${dayLabel(dueAt)}'
+            : 'no statement yet';
+
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: <Widget>[
+            Icon(Icons.credit_card_rounded, size: 15, color: skin.accent2),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Typo.body(skin.text, size: 13,
+                          weight: FontWeight.w500)),
+                  Text(sub,
+                      style: Typo.body(skin.textFaint, size: 10.5)),
+                ],
+              ),
+            ),
+            Text(figure,
+                style: Typo.num(
+                  awaiting ? skin.textFaint : skin.text,
+                  size: 13.5,
+                  weight: FontWeight.w600,
+                )),
+            const SizedBox(width: 6),
+            Icon(Icons.chevron_right_rounded, size: 15, color: skin.textFaint),
+          ],
+        ),
       ),
     );
   }

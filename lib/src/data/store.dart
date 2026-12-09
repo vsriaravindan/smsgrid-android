@@ -24,7 +24,7 @@ import '../core/rules.dart';
 import '../core/sort.dart';
 
 /// Schema version. Bump this *and* add a branch to [_migrate] for every change.
-const int kSchemaVersion = 7;
+const int kSchemaVersion = 8;
 
 /// Default page size for the inbox. Big enough to fill a tall screen, small
 /// enough that the first frame is not blocked behind a ten-thousand-row query.
@@ -696,6 +696,61 @@ class Store {
     }
   }
 
+  /// The cycle a repayment should be filed under: the bill it is paying.
+  ///
+  /// A bill is identified by the month its due date falls in. A payment can
+  /// arrive before that date or up to a fortnight after; both pay the same bill.
+  /// Falls back to the payment's own month when no bill is close enough, because
+  /// a payment that arrives before any statement still needs a row.
+  static Future<String> _paymentCycleFor(
+    sql.DatabaseExecutor db,
+    int cardId,
+    int paidAt,
+  ) async {
+    const int day = 86400000;
+    final List<Map<String, Object?>> bills = await db.rawQuery(
+      '''
+      SELECT cycle_key, due_at
+        FROM card_bills
+       WHERE card_id = ? AND due_at IS NOT NULL
+         AND due_at BETWEEN ? AND ?
+       ORDER BY ABS(due_at - ?) ASC
+       LIMIT 1
+      ''',
+      <Object?>[cardId, paidAt - 45 * day, paidAt + 15 * day, paidAt],
+    );
+    if (bills.isEmpty) return cycleKeyOf(paidAt);
+    return bills.first['cycle_key']! as String;
+  }
+
+  /// Version 8: file every repayment under the bill it actually paid.
+  ///
+  /// Version 7 left repayments keyed by the month the money left the account.
+  /// Paying a December bill on 2 January therefore never touched the December
+  /// bill, and the card showed a settled debt as outstanding forever. The repair
+  /// is arithmetic on data already stored — no bill is created or deleted.
+  static Future<void> _applyV8(sql.Database db) async {
+    await db.transaction<void>((sql.Transaction txn) async {
+      final List<Map<String, Object?>> payments = await txn.query(
+        'card_payments',
+        columns: <String>['id', 'card_id', 'paid_at', 'cycle_key'],
+      );
+      for (final Map<String, Object?> payment in payments) {
+        final int id = (payment['id']! as num).toInt();
+        final int cardId = (payment['card_id']! as num).toInt();
+        final int paidAt = (payment['paid_at']! as num).toInt();
+        final String cycle = await _paymentCycleFor(txn, cardId, paidAt);
+        if (payment['cycle_key'] == cycle) continue;
+        await txn.update(
+          'card_payments',
+          <String, Object?>{'cycle_key': cycle},
+          where: 'id = ?',
+          whereArgs: <Object?>[id],
+        );
+      }
+    });
+  }
+
   static Future<void> _migrate(sql.Database db, int from, int to) async {
     if (from < 2) await _applyV2(db);
     if (from < 3) await _applyV3(db);
@@ -703,6 +758,7 @@ class Store {
     if (from < 5) await _applyV5(db);
     if (from < 6) await _applyV6(db);
     if (from < 7) await _applyV7(db);
+    if (from < 8) await _applyV8(db);
   }
 
   // -------------------------------------------------------------------------
@@ -1534,6 +1590,51 @@ class Store {
     return rows.isEmpty ? <String, Object?>{} : rows.first;
   }
 
+  /// Every account's newest balance, one row each.
+  ///
+  /// `latestBalance()` answered "what is my balance?" with whichever message
+  /// spoke last, so a savings account and a credit card took turns filling the
+  /// same tile. The owner holds several accounts; grouped by the account the
+  /// message named, each keeps its own figure.
+  ///
+  /// Card limits are deliberately excluded: an available limit is credit, not
+  /// money you have, and cards have their own section.
+  Future<List<Map<String, Object?>>> latestBalances({int limit = 8}) async {
+    return _db.rawQuery('''
+      SELECT t.account, t.balance, t.occurred_at, t.instrument, t.merchant
+        FROM transactions t
+       WHERE t.balance IS NOT NULL
+         AND COALESCE(t.instrument, '') <> 'credit_card'
+         AND t.id = (
+           SELECT t2.id FROM transactions t2
+            WHERE COALESCE(t2.account, '') = COALESCE(t.account, '')
+              AND t2.balance IS NOT NULL
+              AND COALESCE(t2.instrument, '') <> 'credit_card'
+            ORDER BY t2.occurred_at DESC, t2.id DESC LIMIT 1
+         )
+       ORDER BY t.occurred_at DESC
+       LIMIT ?
+    ''', <Object?>[limit]);
+  }
+
+  /// Every message from one address, oldest first — a conversation.
+  ///
+  /// The inbox folds a run of rows from the same sender; this is what "open the
+  /// conversation" reads. Oldest first because that is how a chat reads, and the
+  /// caller decides whether to reverse it.
+  Future<List<Map<String, Object?>>> messagesFromSender(
+    String address, {
+    int limit = 500,
+  }) async {
+    return _db.rawQuery(
+      'SELECT m.*, t.address AS thread_address FROM messages m '
+      'LEFT JOIN threads t ON t.id = m.thread_id '
+      'WHERE m.sender = ? '
+      'ORDER BY m.received_at ASC, m.id ASC LIMIT ?',
+      <Object?>[address, limit],
+    );
+  }
+
   /// The parsed money event for one message, if it produced one.
   ///
   /// The inbox row only carries aggregates; the detail screen wants to say
@@ -1659,8 +1760,11 @@ class Store {
     final sql.DatabaseExecutor db = executor ?? _db;
     final int cardId = await ensureCard(payment.card, executor: db);
     final String key = paymentKey(payment.card, payment.amount, paidAt);
-    final DateTime when = DateTime.fromMillisecondsSinceEpoch(paidAt);
-    final String cycle = '${when.year}-${when.month.toString().padLeft(2, '0')}';
+    // The cycle the money belongs to is the bill it pays, not the month the
+    // money left. Paying a December bill on 2 January used to file the payment
+    // under January, so the December bill never cleared and the card kept
+    // showing a debt that had already been settled.
+    final String cycle = await _paymentCycleFor(db, cardId, paidAt);
 
     // Cycle first: a payment with no bill row still needs somewhere to live, and
     // the later bill for that cycle must be able to find it.
@@ -1690,7 +1794,8 @@ class Store {
     return _db.rawQuery('''
       SELECT c.id, c.issuer, c.last4, c.label, c.cycle_day,
              b.cycle_key, b.due_amount, b.minimum_due, b.due_at,
-             COALESCE(p.paid, 0) AS paid
+             COALESCE(p.paid, 0) AS paid,
+             COALESCE(b.due_amount - p.paid, 0) AS outstanding
         FROM cards c
         LEFT JOIN card_bills b
                ON b.card_id = c.id
@@ -1703,6 +1808,20 @@ class Store {
         ) p ON p.card_id = c.id AND p.cycle_key = b.cycle_key
        ORDER BY (b.due_amount - COALESCE(p.paid, 0)) DESC, c.issuer
     ''');
+  }
+
+  /// Every bill ever recorded for one card, newest cycle first.
+  ///
+  /// The detail page is the only place the history belongs: the Money list wants
+  /// the current cycle, but "did last month's statement come in higher?" needs
+  /// the rows behind it.
+  Future<List<Map<String, Object?>>> cardBillHistory(int cardId) async {
+    return _db.query(
+      'card_bills',
+      where: 'card_id = ?',
+      whereArgs: <Object?>[cardId],
+      orderBy: 'cycle_key DESC',
+    );
   }
 
   /// Repayments for one cycle, for the card detail screen.
@@ -1777,13 +1896,36 @@ class Store {
     ''', args);
   }
 
-  Future<List<Map<String, Object?>>> transactions({int? sinceMs, int limit = 200}) async {
-    final String where = sinceMs != null ? 'WHERE t.occurred_at >= ?' : '';
-    final List<Object?> args = <Object?>[?sinceMs, limit];
+  Future<List<Map<String, Object?>>> transactions({
+    int? sinceMs,
+    int limit = 200,
+    String? category,
+    String? merchant,
+  }) async {
+    // The drill-downs behind "Where it went" and "Top merchants" are the same
+    // rows as Movements, filtered: one query shape means a row can always open
+    // the SMS it came from, wherever it is drawn.
+    final List<String> conditions = <String>[];
+    final List<Object?> args = <Object?>[];
+    if (sinceMs != null) {
+      conditions.add('t.occurred_at >= ?');
+      args.add(sinceMs);
+    }
+    if (category != null) {
+      conditions.add("COALESCE(t.category, 'other') = ?");
+      args.add(category);
+    }
+    if (merchant != null) {
+      conditions.add("COALESCE(t.merchant, 'Unknown') = ?");
+      args.add(merchant);
+    }
+    final String where =
+        conditions.isEmpty ? '' : 'WHERE ${conditions.join(' AND ')}';
+    args.add(limit);
     // The joined columns let any transaction row open the message it came from.
     return _db.rawQuery(
       'SELECT t.*, m.id AS message_id_ref, m.sender AS sender, m.body AS body,'
-      '       m.received_at AS received_at, m.category AS category,'
+      '       m.received_at AS received_at, m.category AS message_category,'
       '       m.starred AS starred, m.thread_id AS thread_id'
       '  FROM transactions t LEFT JOIN messages m ON m.id = t.message_id'
       ' $where ORDER BY t.occurred_at DESC, t.id DESC LIMIT ?',

@@ -54,3 +54,7 @@ android/key.properties
 
 # Built APKs are release assets, not source
 *.apk
+
+# flutter_test writes diff images here when a golden check fails; they are
+# evidence for one run, not source.
+test/failures/

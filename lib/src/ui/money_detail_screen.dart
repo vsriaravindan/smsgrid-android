@@ -46,7 +46,7 @@ class _MoneyDetailScreenState extends State<MoneyDetailScreen> {
             'sender': row['sender'] ?? '',
             'body': row['body'] ?? '',
             'received_at': row['received_at'] ?? row['occurred_at'] ?? 0,
-            'category': row['category'] ?? 'transaction',
+            'category': row['message_category'] ?? 'transaction',
             'starred': row['starred'] ?? 0,
             'read': 1,
           },

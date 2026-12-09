@@ -194,6 +194,41 @@ void main() {
     });
   });
 
+  group('the only outcome the app can observe', () {
+    test('a granted role is stated as done', () {
+      final String message = roleOutcomeMessage(
+        outcome: 'returned:granted',
+        isDefault: true,
+        currentDefault: 'app.smsgrid.smsgrid',
+        report: goodReport(),
+      );
+      expect(message, contains('now your default SMS app'));
+    });
+
+    test('coming back without it names the app still in charge', () {
+      final String message = roleOutcomeMessage(
+        outcome: 'returned:not_default',
+        isDefault: false,
+        currentDefault: 'com.samsung.android.messaging',
+        report: goodReport(),
+      );
+      expect(message, contains('came back without changing'));
+      expect(message, contains('Samsung Messages'));
+      expect(message, contains('Open Android Default apps'));
+    });
+
+    test('a dismissed chooser is not blamed on the app', () {
+      final String message = roleOutcomeMessage(
+        outcome: 'returned:not_default',
+        isDefault: false,
+        currentDefault: 'none',
+        report: goodReport(hasDeliverReceiver: false),
+      );
+      expect(message, contains('dismissed'));
+      expect(message, isNot(contains('packaging fault')));
+    });
+  });
+
   group('the line that outlives the snackbar', () {
     test('is empty once the role is held', () {
       expect(

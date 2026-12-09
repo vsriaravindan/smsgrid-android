@@ -1,7 +1,7 @@
 name: smsgrid
 description: "SMSGrid — an open-source Android SMS organizer. Sorts messages, pulls out OTPs, builds a passbook from bank SMS, and reminds you of bills."
 publish_to: 'none'
-version: 1.5.1+14
+version: 1.6.0+15
 
 environment:
   sdk: ^3.14.2

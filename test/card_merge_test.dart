@@ -168,8 +168,7 @@ void main() {
       await legacy.close();
 
       final Store store = await _migrated(path);
-      expect(kSchemaVersion, 7);
-      expect(await store.db.getVersion(), 7);
+      expect(await store.db.getVersion(), kSchemaVersion);
 
       final List<Map<String, Object?>> cards = await store.db.query('cards');
       expect(cards, hasLength(1), reason: 'the phantom row is gone');
@@ -593,7 +592,7 @@ void main() {
       await legacy.close();
 
       final Store store = await _migrated(path);
-      expect(await store.db.getVersion(), 7);
+      expect(await store.db.getVersion(), kSchemaVersion);
 
       final List<String> cardsBefore =
           _snapshot(await store.db.query('cards', orderBy: 'id ASC'));

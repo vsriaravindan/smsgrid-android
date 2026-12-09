@@ -112,6 +112,18 @@ String roleOutcomeMessage({
 }) {
   if (isDefault) return 'SMSGrid is now your default SMS app.';
 
+  // The owner went to the chooser and came back. This is the only outcome the app
+  // can actually observe, so it is reported as plainly as possible.
+  if (outcome.startsWith('returned:')) {
+    if (outcome.endsWith('granted')) {
+      return 'SMSGrid is now your default SMS app. New messages come straight here.';
+    }
+    return 'Android came back without changing the SMS app'
+        '${currentDefault.isEmpty || currentDefault == 'none' ? '' : ' — it is still ${prettySmsPackage(currentDefault)}'}. '
+        'Either the chooser was dismissed, or this phone did not show it. '
+        'Use "Open Android Default apps" below and pick SMSGrid by hand.';
+  }
+
   // Codes arrive as `code`, `code+settings`, or `role_error:Exception+settings`.
   // Take both decorations off before matching, or every fallback code falls
   // through to "Nothing opened" and hides the reason it exists.

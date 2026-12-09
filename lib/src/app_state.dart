@@ -63,12 +63,15 @@ class AppState extends ChangeNotifier {
     RulesEngine? engine,
     NotificationBridge? notifications,
   })  : _store = store,
-        _bridge = bridge ?? SmsBridge(),
         _engine = engine,
-        _notifications = notifications ?? NotificationBridge();
+        _notifications = notifications ?? NotificationBridge() {
+    // Built here rather than in the initializer list so the bridge can call back
+    // into this object when the owner returns from the system role screen.
+    _bridge = bridge ?? SmsBridge(onRoleReturned: _onRoleReturned);
+  }
 
   Store? _store;
-  final SmsBridge _bridge;
+  late final SmsBridge _bridge;
   RulesEngine? _engine;
   final NotificationBridge _notifications;
 
@@ -316,8 +319,41 @@ class AppState extends ChangeNotifier {
     return outcome;
   }
 
+  /// The owner came back from Android's "choose your SMS app" screen.
+  ///
+  /// This is the answer the button could never give before: the request returns
+  /// immediately, long before the user chooses, so "nothing happened" and "a
+  /// sheet appeared and was dismissed" looked identical.
+  Future<void> _onRoleReturned(Map<String, Object?> result) async {
+    lastRoleOutcome =
+        result['isDefault'] == true ? 'returned:granted' : 'returned:not_default';
+    await refreshDefaultSmsApp();
+    notifyListeners();
+  }
+
   /// Which package Android currently considers its SMS app.
   String currentDefaultSms = '';
+
+  /// Display names for senders, from this phone's contacts.
+  ///
+  /// Kept as a plain map and filled lazily: the contacts provider is a query per
+  /// lookup, so only the addresses actually on screen are asked about.
+  Map<String, String> contactNames = <String, String>{};
+
+  String? contactNameFor(String address) => contactNames[address];
+
+  /// Resolve names for the senders about to be drawn.
+  Future<void> resolveContactNames(Iterable<String> addresses) async {
+    final List<String> wanted = <String>[
+      for (final String address in addresses.toSet())
+        if (address.isNotEmpty && !contactNames.containsKey(address)) address,
+    ];
+    if (wanted.isEmpty) return;
+    final Map<String, String> found = await _bridge.lookupContacts(wanted);
+    if (found.isEmpty) return;
+    contactNames = <String, String>{...contactNames, ...found};
+    notifyListeners();
+  }
 
   /// Open Android's Default apps screen directly.
   Future<bool> openDefaultAppsSettings() => _bridge.openDefaultAppsSettings();
