@@ -13,6 +13,7 @@ import 'design.dart';
 import 'cards_screen.dart';
 import 'daily_spend_screen.dart';
 import 'format.dart';
+import 'inbox_screen.dart';
 import 'money_detail_screen.dart';
 import 'shell.dart';
 
@@ -43,6 +44,26 @@ String _tileSigned(num value) {
 }
 
 class _MoneyScreenState extends State<MoneyScreen> {
+  Future<void> _openTxnMessage(
+      BuildContext context, Map<String, Object?> row) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => MessageDetailScreen(
+          state: widget.state,
+          message: <String, Object?>{
+            'id': row['message_id_ref'],
+            'sender': row['sender'] ?? '',
+            'body': row['body'] ?? '',
+            'received_at': row['received_at'] ?? row['occurred_at'] ?? 0,
+            'category': row['category'] ?? 'transaction',
+            'starred': row['starred'] ?? 0,
+            'read': 1,
+          },
+        ),
+      ),
+    );
+  }
+
   Future<void> _openKind(String kind, String title, String caption) async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -480,7 +501,14 @@ class _MoneyScreenState extends State<MoneyScreen> {
                           child: Column(
                             children: <Widget>[
                               for (int i = 0; i < _transactions.length && i < 80; i++)
-                                _TxnRow(row: _transactions[i], skin: skin, first: i == 0),
+                                _TxnRow(
+                                  row: _transactions[i],
+                                  skin: skin,
+                                  first: i == 0,
+                                  onTap: (_transactions[i]['message_id_ref'] as num?) == null
+                                      ? null
+                                      : () => _openTxnMessage(context, _transactions[i]),
+                                ),
                             ],
                           ),
                         ),
@@ -620,11 +648,17 @@ class _MerchantRow extends StatelessWidget {
 }
 
 class _TxnRow extends StatelessWidget {
-  const _TxnRow({required this.row, required this.skin, required this.first});
+  const _TxnRow({
+    required this.row,
+    required this.skin,
+    required this.first,
+    this.onTap,
+  });
 
   final Map<String, Object?> row;
   final Skin skin;
   final bool first;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -639,7 +673,9 @@ class _TxnRow extends StatelessWidget {
     return Column(
       children: <Widget>[
         if (!first) Divider(height: 1, color: skin.lineSoft),
-        Padding(
+        InkWell(
+          onTap: onTap,
+          child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           child: Row(
             children: <Widget>[
@@ -685,6 +721,7 @@ class _TxnRow extends StatelessWidget {
               ),
             ],
           ),
+        ),
         ),
       ],
     );

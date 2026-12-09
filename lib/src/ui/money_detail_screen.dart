@@ -12,6 +12,7 @@ import 'package:flutter/material.dart';
 import '../app_state.dart';
 import 'design.dart';
 import 'format.dart';
+import 'inbox_screen.dart';
 import 'shell.dart';
 
 class MoneyDetailScreen extends StatefulWidget {
@@ -35,6 +36,25 @@ class MoneyDetailScreen extends StatefulWidget {
 }
 
 class _MoneyDetailScreenState extends State<MoneyDetailScreen> {
+  Future<void> _openMessage(BuildContext context, Map<String, Object?> row) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => MessageDetailScreen(
+          state: widget.state,
+          message: <String, Object?>{
+            'id': row['message_id_ref'],
+            'sender': row['sender'] ?? '',
+            'body': row['body'] ?? '',
+            'received_at': row['received_at'] ?? row['occurred_at'] ?? 0,
+            'category': row['category'] ?? 'transaction',
+            'starred': row['starred'] ?? 0,
+            'read': 1,
+          },
+        ),
+      ),
+    );
+  }
+
   List<Map<String, Object?>> _rows = <Map<String, Object?>>[];
   bool _loading = true;
 
@@ -137,15 +157,24 @@ class _MoneyDetailScreenState extends State<MoneyDetailScreen> {
                                 if (balance != null) '${money(balance)} balance',
                               ];
 
+                              final int? messageId =
+                                  (r['message_id_ref'] as num?)?.toInt();
                               return Glass(
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: 14, vertical: 11),
+                                // A number you cannot trace is a number you have to
+                                // trust. Tapping the row opens the SMS behind it.
+                                onTap: messageId == null
+                                    ? null
+                                    : () => _openMessage(context, r),
                                 child: Row(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: <Widget>[
                                     Icon(
-                                      Icons.circle,
-                                      size: 8,
+                                      messageId == null
+                                          ? Icons.circle
+                                          : Icons.chevron_right_rounded,
+                                      size: messageId == null ? 8 : 15,
                                       color: skin.accent2,
                                     ),
                                     const SizedBox(width: 10),

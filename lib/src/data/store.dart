@@ -1053,6 +1053,25 @@ class Store {
     );
   }
 
+  /// Journeys that have not happened yet, soonest first.
+  ///
+  /// A boarding time is the one reminder where being late is unrecoverable, so it
+  /// gets a banner of its own at the top of the inbox rather than waiting in Due.
+  Future<List<Map<String, Object?>>> upcomingTravel({required int nowMs}) async {
+    return _db.rawQuery('''
+      SELECT r.*, m.id AS message_id_ref, m.sender AS sender, m.body AS body,
+             m.received_at AS received_at
+        FROM reminders r
+        LEFT JOIN messages m ON m.id = r.message_id
+       WHERE r.kind = 'travel'
+         AND r.status = 'pending'
+         AND r.due_at IS NOT NULL
+         AND r.due_at > ?
+       ORDER BY r.due_at ASC
+       LIMIT 2
+    ''', <Object?>[nowMs - 6 * 3600000]);
+  }
+
   Future<List<Map<String, Object?>>> activeCodes({required int nowMs}) async {
     return _db.rawQuery('''
       SELECT c.*, m.sender AS sender, m.body AS body, m.received_at AS received_at
@@ -1358,10 +1377,15 @@ class Store {
   }
 
   Future<List<Map<String, Object?>>> transactions({int? sinceMs, int limit = 200}) async {
-    final String where = sinceMs != null ? 'WHERE occurred_at >= ?' : '';
+    final String where = sinceMs != null ? 'WHERE t.occurred_at >= ?' : '';
     final List<Object?> args = <Object?>[?sinceMs, limit];
+    // The joined columns let any transaction row open the message it came from.
     return _db.rawQuery(
-      'SELECT * FROM transactions $where ORDER BY occurred_at DESC, id DESC LIMIT ?',
+      'SELECT t.*, m.id AS message_id_ref, m.sender AS sender, m.body AS body,'
+      '       m.received_at AS received_at, m.category AS category,'
+      '       m.starred AS starred, m.thread_id AS thread_id'
+      '  FROM transactions t LEFT JOIN messages m ON m.id = t.message_id'
+      ' $where ORDER BY t.occurred_at DESC, t.id DESC LIMIT ?',
       args,
     );
   }
@@ -1379,7 +1403,9 @@ class Store {
         ? 'WHERE t.kind = ? AND t.occurred_at >= ?'
         : 'WHERE t.kind = ?';
     return _db.rawQuery(
-      'SELECT t.*, m.sender AS sender, m.body AS body'
+      'SELECT t.*, m.id AS message_id_ref, m.sender AS sender, m.body AS body,'
+      '       m.received_at AS received_at, m.category AS category,'
+      '       m.starred AS starred, m.thread_id AS thread_id'
       '  FROM transactions t'
       '  LEFT JOIN messages m ON m.id = t.message_id'
       ' $where'

@@ -116,6 +116,13 @@ Future<AppState> seed() async {
       'ago': 90000000,
     },
     <String, Object?>{
+      'sender': 'Vm-irmsa-g',
+      'body': 'PNR-7006199038\nTrn:22676\nDt:04-12-26 Dep.Time-13:00 Hrs.\n'
+          'Frm TJ to TBM\nCls:3A\nP1-B5,11\nBoarding allowed from TJ only\n'
+          'Chart Prepared\nUrl for coach position: https://enquiry.indianrail.gov.in/mntes/C?u=ggklkN7xNeifggkNpj',
+      'ago': 300000000,
+    },
+    <String, Object?>{
       'sender': 'Jx-crdsai-s',
       'body': 'Dear Customer, We have received a payment of INR 5223.00 with '
           'Receipt ID pay_U7Id, on 03-Dec-2026 against your Loan A/C no. 13143062 '
@@ -193,6 +200,13 @@ Future<AppState> seed() async {
       'sender': 'VK-SLICEB',
       'body': 'Payment of Rs 500 received on your slice credit card. Thank you.',
       'ago': 90000000,
+    },
+    <String, Object?>{
+      'sender': 'Vm-irmsa-g',
+      'body': 'PNR-7006199038\nTrn:22676\nDt:04-12-26 Dep.Time-13:00 Hrs.\n'
+          'Frm TJ to TBM\nCls:3A\nP1-B5,11\nBoarding allowed from TJ only\n'
+          'Chart Prepared\nUrl for coach position: https://enquiry.indianrail.gov.in/mntes/C?u=ggklkN7xNeifggkNpj',
+      'ago': 300000000,
     },
     <String, Object?>{
       'sender': 'Jx-crdsai-s',

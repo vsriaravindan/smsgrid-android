@@ -16,6 +16,7 @@ import 'dart:async';
 // honest about everything else.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
 import '../core/rules.dart';
@@ -54,6 +55,7 @@ class _InboxScreenState extends State<InboxScreen> {
   /// Live one-time codes, surfaced in the inbox so a code is one tap away instead
   /// of living behind a tab of its own.
   List<Map<String, Object?>> _codes = <Map<String, Object?>>[];
+  List<Map<String, Object?>> _travel = <Map<String, Object?>>[];
   bool _loadingMore = false;
   String? _error;
   String _category = 'all';
@@ -135,11 +137,15 @@ class _InboxScreenState extends State<InboxScreen> {
           await widget.state.store.countsByCategory(search: query);
       final int critical = await widget.state.store.criticalCount();
       if (!mounted) return;
-      final List<Map<String, Object?>> codes = await widget.state.store
-          .activeCodes(nowMs: DateTime.now().millisecondsSinceEpoch);
+      final int nowMs = DateTime.now().millisecondsSinceEpoch;
+      final List<Map<String, Object?>> codes =
+          await widget.state.store.activeCodes(nowMs: nowMs);
+      final List<Map<String, Object?>> travel =
+          await widget.state.store.upcomingTravel(nowMs: nowMs);
       if (!mounted) return;
       setState(() {
         _codes = codes;
+        _travel = travel;
         _rows = rows;
         _total = total;
         _offset = rows.length;
@@ -356,6 +362,8 @@ class _InboxScreenState extends State<InboxScreen> {
                 skin: skin,
               ),
             ),
+          if (_travel.isNotEmpty && !_selecting)
+            _TravelBanner(travel: _travel, state: state, skin: skin),
           if (_codes.isNotEmpty && !_selecting)
             _CodesBanner(codes: _codes, skin: skin),
           _StatusStrip(state: state, skin: skin, critical: _critical),
@@ -637,6 +645,114 @@ class _FilterRow extends StatelessWidget {
 }
 
 /// The actions available on a selection, in place of the category filters.
+/// An upcoming journey, at the top of the inbox.
+///
+/// Missing a boarding time is the one failure this app can prevent that cannot be
+/// undone, so it earns a banner rather than a line in a list further down.
+class _TravelBanner extends StatelessWidget {
+  const _TravelBanner({
+    required this.travel,
+    required this.state,
+    required this.skin,
+  });
+
+  final List<Map<String, Object?>> travel;
+  final AppState state;
+  final Skin skin;
+
+  @override
+  Widget build(BuildContext context) {
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    final Map<String, Object?> t = travel.first;
+    final int dueAt = ((t['due_at'] as num?) ?? 0).toInt();
+    final String title = '${t['title'] ?? 'Upcoming journey'}';
+    final String notes = '${t['notes'] ?? ''}';
+
+    // The booking SMS usually carries the operator's own tracking link; use it
+    // when present, otherwise fall back to the PNR enquiry page.
+    final RegExpMatch? url = RegExp(r'https?://[^\s]+').firstMatch(notes);
+    final String? pnr = t['pnr'] as String?;
+    final String? link = url?.group(0) ??
+        (pnr == null
+            ? null
+            : 'https://www.indianrail.gov.in/enquiry/PNR/PnrEnquiry.html?locale=en&inputPnrNo=$pnr');
+
+    final Duration until = Duration(milliseconds: dueAt - now);
+    final String when = until.isNegative
+        ? 'departing'
+        : (until.inHours < 24
+            ? 'in ${until.inHours}h ${until.inMinutes % 60}m'
+            : 'in ${until.inDays}d');
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
+      child: Glass(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        glow: skin.warning,
+        child: InkWell(
+          onTap: () async {
+            if (link != null) {
+              final Uri uri = Uri.parse(link);
+              if (await canLaunchUrl(uri)) {
+                await launchUrl(uri, mode: LaunchMode.externalApplication);
+                return;
+              }
+            }
+            // No link reachable: show the booking SMS instead of doing nothing.
+            final int? id = (t['message_id_ref'] as num?)?.toInt();
+            if (id == null || !context.mounted) return;
+            await Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (BuildContext _) => MessageDetailScreen(
+                  state: state,
+                  message: <String, Object?>{
+                    'id': id,
+                    'sender': t['sender'] ?? '',
+                    'body': t['body'] ?? '',
+                    'received_at': t['received_at'] ?? 0,
+                    'category': 'order',
+                    'starred': 0,
+                    'read': 1,
+                  },
+                ),
+              ),
+            );
+          },
+          child: Row(
+            children: <Widget>[
+              Icon(Icons.train_rounded, size: 18, color: skin.warning),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Typo.body(skin.text, size: 12.5,
+                          weight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '$when · ${absoluteTime(dueAt)}'
+                      '${travel.length > 1 ? ' · +${travel.length - 1} more' : ''}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Typo.body(skin.warning, size: 10.5),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.open_in_new_rounded, size: 14, color: skin.textFaint),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Live one-time codes, at the top of the inbox where they are needed.
 ///
 /// A code has a life of minutes and belongs where the user already is. Giving it

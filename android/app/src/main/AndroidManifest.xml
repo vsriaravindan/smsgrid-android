@@ -14,6 +14,14 @@
     <!-- Fingerprint/facial unlock, used only to reveal a balance when the owner
          switches that on. No biometric data is stored by the app. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+    <!-- Android 11+ hides other apps unless declared. Without this, opening a
+         booking link silently fails to resolve a browser. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="https"/>
+        </intent>
+    </queries>
     <uses-permission android:name="android.permission.SEND_SMS"/>
     <uses-permission android:name="android.permission.WRITE_SMS"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
