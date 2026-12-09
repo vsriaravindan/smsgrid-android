@@ -31,6 +31,15 @@ String money(num value, {bool forcePaise = false}) {
 /// "₹1.2L" — for tiles where the exact rupee is noise.
 String moneyCompact(num value) => '₹${_compact.format(value)}';
 
+/// What to show when the owner has asked for figures to be hidden.
+const String kHiddenMoney = '••••';
+
+/// `money`, but honouring the hide-everything switch.
+///
+/// Length is preserved-ish (a fixed mask) so layouts do not jump when toggled.
+String moneyMaybe(num value, {required bool hidden, bool forcePaise = false}) =>
+    hidden ? kHiddenMoney : money(value, forcePaise: forcePaise);
+
 String signedMoney(num value) {
   final String prefix = value >= 0 ? '+' : '−';
   return '$prefix${money(value.abs())}';

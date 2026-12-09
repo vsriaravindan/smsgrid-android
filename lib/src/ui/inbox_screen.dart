@@ -1022,7 +1022,37 @@ class _MessageList extends StatelessWidget {
       }
       items.add(_Item.row(row));
     }
-    return items;
+    return _groupBySender(items);
+  }
+
+  /// Collapse runs of messages from one sender.
+  ///
+  /// The newest row keeps exactly the detail it had; the rest fold behind it. The
+  /// grouping itself lives in `sort.dart` as a pure function, so it is unit-tested
+  /// rather than only visible by eye.
+  static List<_Item> _groupBySender(List<_Item> items) {
+    final List<_Item> out = <_Item>[];
+    final List<Map<String, Object?>> run = <Map<String, Object?>>[];
+
+    void flush() {
+      if (run.isEmpty) return;
+      for (final List<Map<String, Object?>> group in sort.groupRunsBySender(run)) {
+        out.add(_Item.row(group.first));
+        if (group.length > 1) out.add(_Item.group(group.sublist(1)));
+      }
+      run.clear();
+    }
+
+    for (final _Item item in items) {
+      if (item.row == null) {
+        flush();
+        out.add(item);
+      } else {
+        run.add(item.row!);
+      }
+    }
+    flush();
+    return out;
   }
 
   static int _dayKey(int epochMs) {
@@ -1054,6 +1084,13 @@ class _MessageList extends StatelessWidget {
               first: index == 0,
             );
           }
+          if (item.group != null) {
+            return _SenderGroup(
+              rows: item.group!,
+              skin: skin,
+              onTap: onTap,
+            );
+          }
           final Map<String, Object?> row = item.row!;
           return Stagger(
             index: index,
@@ -1075,14 +1112,97 @@ class _MessageList extends StatelessWidget {
 }
 
 class _Item {
-  _Item.header(this.headerTitle, this.headerCaption) : row = null;
+  _Item.header(this.headerTitle, this.headerCaption)
+      : row = null,
+        group = null;
   _Item.row(this.row)
       : headerTitle = null,
-        headerCaption = null;
+        headerCaption = null,
+        group = null;
+
+  /// Several messages from one sender, newest first.
+  ///
+  /// The newest row keeps exactly the detail it had; the rest sit behind a single
+  /// line saying how many and from when, so a chatty sender stops eating the list.
+  _Item.group(this.group)
+      : headerTitle = null,
+        headerCaption = null,
+        row = null;
 
   final String? headerTitle;
   final String? headerCaption;
   final Map<String, Object?>? row;
+  final List<Map<String, Object?>>? group;
+}
+
+/// Older messages from one sender, folded into a single line.
+///
+/// The newest message keeps its full row above this; the rest are reachable by
+/// tapping here, so a sender that sends ten alerts does not own the screen.
+class _SenderGroup extends StatefulWidget {
+  const _SenderGroup({required this.rows, required this.skin, required this.onTap});
+
+  final List<Map<String, Object?>> rows;
+  final Skin skin;
+  final ValueChanged<Map<String, Object?>> onTap;
+
+  @override
+  State<_SenderGroup> createState() => _SenderGroupState();
+}
+
+class _SenderGroupState extends State<_SenderGroup> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final Skin skin = widget.skin;
+    final int count = widget.rows.length;
+    final int oldest = widget.rows
+        .map((Map<String, Object?> r) => (r['received_at'] as num?)?.toInt() ?? 0)
+        .reduce((int a, int b) => a < b ? a : b);
+
+    return Padding(
+      padding: const EdgeInsets.only(left: 26, bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => setState(() => _open = !_open),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    _open ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                    size: 15,
+                    color: skin.textFaint,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '$count older ${count == 1 ? 'message' : 'messages'} from this sender',
+                    style: Typo.body(skin.textFaint, size: 11),
+                  ),
+                  const Spacer(),
+                  Text(dayLabel(oldest), style: Typo.body(skin.textFaint, size: 10)),
+                ],
+              ),
+            ),
+          ),
+          if (_open)
+            for (final Map<String, Object?> r in widget.rows)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: _MessageRow(
+                  row: r,
+                  skin: skin,
+                  onTap: () => widget.onTap(r),
+                ),
+              ),
+        ],
+      ),
+    );
+  }
 }
 
 class _BucketHeader extends StatelessWidget {

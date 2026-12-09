@@ -115,6 +115,22 @@ Future<AppState> seed() async {
       'body': 'Payment of Rs 500 received on your slice credit card. Thank you.',
       'ago': 90000000,
     },
+    // Three from one sender in a row: these must fold into one line.
+    <String, Object?>{
+      'sender': 'AX-RBLBNK',
+      'body': 'RBL Bank: Your card XX1234 was used for Rs 250 at BIGBASKET.',
+      'ago': 900000000,
+    },
+    <String, Object?>{
+      'sender': 'AX-RBLBNK',
+      'body': 'RBL Bank: Your card XX1234 was used for Rs 410 at ZEPTO.',
+      'ago': 901000000,
+    },
+    <String, Object?>{
+      'sender': 'AX-RBLBNK',
+      'body': 'RBL Bank: Your card XX1234 was used for Rs 99 at SWIGGY.',
+      'ago': 902000000,
+    },
     <String, Object?>{
       'sender': 'Vm-irmsa-g',
       'body': 'PNR-7006199038\nTrn:22676\nDt:04-12-26 Dep.Time-13:00 Hrs.\n'
@@ -200,6 +216,22 @@ Future<AppState> seed() async {
       'sender': 'VK-SLICEB',
       'body': 'Payment of Rs 500 received on your slice credit card. Thank you.',
       'ago': 90000000,
+    },
+    // Three from one sender in a row: these must fold into one line.
+    <String, Object?>{
+      'sender': 'AX-RBLBNK',
+      'body': 'RBL Bank: Your card XX1234 was used for Rs 250 at BIGBASKET.',
+      'ago': 900000000,
+    },
+    <String, Object?>{
+      'sender': 'AX-RBLBNK',
+      'body': 'RBL Bank: Your card XX1234 was used for Rs 410 at ZEPTO.',
+      'ago': 901000000,
+    },
+    <String, Object?>{
+      'sender': 'AX-RBLBNK',
+      'body': 'RBL Bank: Your card XX1234 was used for Rs 99 at SWIGGY.',
+      'ago': 902000000,
     },
     <String, Object?>{
       'sender': 'Vm-irmsa-g',
@@ -387,6 +419,44 @@ void main() {
     );
   });
 
+  testWidgets('inbox grouped visible', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    tester.view.physicalSize = const Size(390, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+        wrap(Builder(builder: (_) => InboxScreen(state: state)), Skin.darkSkin));
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+    });
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byType(InboxScreen),
+      matchesGoldenFile('goldens/inbox-grouped-tall.png'),
+    );
+  });
+
+  testWidgets('inbox grouped', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    tester.view.physicalSize = kPhone;
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+        wrap(Builder(builder: (_) => AppShell(state: state)), Skin.darkSkin));
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+    });
+    await tester.pumpAndSettle();
+    // Scroll to the run of RBL messages, where grouping happens.
+    final Finder scroller = find.byType(ListView).first;
+    await tester.drag(scroller, const Offset(0, -1500));
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byType(AppShell),
+      matchesGoldenFile('goldens/inbox-grouped-390.png'),
+    );
+  });
+
   testWidgets('inbox selection', (WidgetTester tester) async {
     final AppState state = (await tester.runAsync(seed))!;
     tester.view.physicalSize = kPhone;
@@ -421,6 +491,13 @@ void main() {
   testWidgets('codes-legacy', (WidgetTester tester) async {
     final AppState state = (await tester.runAsync(seed))!;
     await shoot(tester, 'codes-390', kPhone, (BuildContext _) => CodesScreen(state: state));
+  });
+
+  testWidgets('money hidden', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    await tester.runAsync(state.toggleHideNumbers);
+    await shoot(tester, 'money-hidden-390', kPhone,
+        (BuildContext _) => MoneyScreen(state: state));
   });
 
   testWidgets('money', (WidgetTester tester) async {

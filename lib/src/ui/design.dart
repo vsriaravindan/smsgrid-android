@@ -24,6 +24,8 @@ import 'dart:math' as math;
 // honest about everything else.
 import 'package:flutter/material.dart';
 
+import 'format.dart';
+
 /// The canonical five categories, in display order.
 const List<String> kCategoryOrder = <String>[
   'personal',
@@ -374,6 +376,157 @@ class Glass extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A daily spend chart with axes, a peak marker and an average line.
+///
+/// [SpectrumBar] answers "was there a spike"; this answers "how much, when, and is
+/// that unusual for me", which is the question a spending chart exists for.
+class SpendChart extends StatelessWidget {
+  const SpendChart({
+    super.key,
+    required this.values,
+    required this.labels,
+    required this.skin,
+    this.height = 132,
+  });
+
+  final List<double> values;
+
+  /// One label per value; only a few are drawn so they never collide.
+  final List<String> labels;
+  final Skin skin;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    if (values.isEmpty) {
+      return SizedBox(
+        height: height,
+        child: Center(
+          child: Text('No spending in this window.',
+              style: Typo.body(skin.textFaint, size: 11.5)),
+        ),
+      );
+    }
+
+    final double peak = values.reduce((double a, double b) => a > b ? a : b);
+    final double total = values.fold<double>(0, (double a, double b) => a + b);
+    final double average = total / values.length;
+    final int peakIndex = values.indexOf(peak);
+
+    return SizedBox(
+      height: height,
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints c) {
+          return CustomPaint(
+            size: Size(c.maxWidth, height),
+            painter: _SpendPainter(
+              values: values,
+              peakIndex: peakIndex,
+              average: average,
+              peak: peak,
+              accent: skin.accent,
+              accent2: skin.accent2,
+              grid: skin.lineSoft,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 26),
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text('peak ${money(peak)}',
+                        style: Typo.num(skin.textDim, size: 10.5,
+                            weight: FontWeight.w600)),
+                    Text('avg ${money(average)}',
+                        style: Typo.body(skin.textFaint, size: 10)),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _SpendPainter extends CustomPainter {
+  _SpendPainter({
+    required this.values,
+    required this.peakIndex,
+    required this.average,
+    required this.peak,
+    required this.accent,
+    required this.accent2,
+    required this.grid,
+  });
+
+  final List<double> values;
+  final int peakIndex;
+  final double average;
+  final double peak;
+  final Color accent;
+  final Color accent2;
+  final Color grid;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double chartH = size.height - 24;
+    if (chartH <= 0 || peak <= 0) return;
+
+    // Three horizontal rules give the eye something to measure against.
+    final Paint line = Paint()
+      ..color = grid
+      ..strokeWidth = 1;
+    for (int i = 0; i <= 2; i++) {
+      final double y = chartH * i / 2;
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), line);
+    }
+
+    // The average, as a dashed rule: "is today normal for me".
+    final double avgY = chartH - (average / peak) * chartH;
+    final Paint dash = Paint()
+      ..color = accent2.withValues(alpha: 0.55)
+      ..strokeWidth = 1;
+    for (double x = 0; x < size.width; x += 6) {
+      canvas.drawLine(Offset(x, avgY), Offset(x + 3, avgY), dash);
+    }
+
+    final double step = size.width / values.length;
+    final double barW = (step * 0.62).clamp(1.5, 12.0);
+    for (int i = 0; i < values.length; i++) {
+      final double value = values[i];
+      if (value <= 0) continue;
+      final double h = (value / peak) * chartH;
+      final Rect rect = Rect.fromLTWH(
+        i * step + (step - barW) / 2,
+        chartH - h,
+        barW,
+        h,
+      );
+      final Paint paint = Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.bottomCenter,
+          end: Alignment.topCenter,
+          colors: <Color>[
+            accent.withValues(alpha: 0.35),
+            i == peakIndex ? accent2 : accent,
+          ],
+        ).createShader(rect);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, Radius.circular(barW / 2)),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SpendPainter old) =>
+      old.values != values || old.accent != accent;
 }
 
 /// 1px gradient rule. Used to separate sections without a box.

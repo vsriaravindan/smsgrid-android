@@ -236,10 +236,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ),
                         const SizedBox(height: 8),
-                        Text(
-                          'If no prompt appears, open Settings → Apps → Default apps '
-                          '→ SMS app and pick SMSGrid.',
-                          style: Typo.body(skin.textFaint, size: 11, height: 1.4),
+                        if (state.currentDefaultSms.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Text(
+                              'Android currently uses: ${_prettyPackage(state.currentDefaultSms)}',
+                              style: Typo.body(skin.textFaint, size: 11, height: 1.4),
+                            ),
+                          ),
+                        // A direct route into Android's own screen. Some OEM skins
+                        // swallow the role prompt entirely; this is the path they
+                        // cannot intercept.
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            final bool ok = await state.openDefaultAppsSettings();
+                            if (!context.mounted) return;
+                            if (!ok) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Could not open Settings. Go to Apps → Default '
+                                    'apps → SMS app by hand.',
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.settings_rounded, size: 15),
+                          label: const Text('Open Android Default apps'),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(double.infinity, 42),
+                          ),
                         ),
                         if (state.roleReport.isNotEmpty) ...<Widget>[
                           const SizedBox(height: 10),
@@ -661,6 +688,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
 ///
 /// When Android refuses to offer the SMS role, this is the only way to find out
 /// which of the four required components it is unhappy with.
+/// Package names are not user-facing; a few are worth translating.
+String _prettyPackage(String pkg) {
+  if (pkg == 'none') return 'no app at all';
+  return switch (pkg) {
+    'com.google.android.apps.messaging' => 'Google Messages',
+    'com.android.mms' => 'Messages (system)',
+    'com.samsung.android.messaging' => 'Samsung Messages',
+    'com.miui.smsextra' || 'com.android.mms.service' => 'the system SMS app',
+    _ => pkg,
+  };
+}
+
 class _RoleChecklist extends StatelessWidget {
   const _RoleChecklist({required this.state, required this.skin});
 

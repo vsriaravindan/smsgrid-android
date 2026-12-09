@@ -1015,7 +1015,8 @@ class Store {
     final int now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     return _db.rawUpdate(
       'UPDATE messages SET rank_tier = $rankSql',
-      <Object?>[now, now, now],
+      // The expression binds the clock six times; sqflite is positional.
+      <Object?>[now, now, now, now, now, now],
     );
   }
 

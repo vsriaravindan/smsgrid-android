@@ -34,6 +34,8 @@ class MoneyScreen extends StatefulWidget {
 String _short(num value) =>
     value.abs() >= 100000 ? moneyCompact(value) : money(value);
 
+String _masked(bool hidden, String text) => hidden ? kHiddenMoney : text;
+
 String _hero(num value) => _short(value);
 
 String _tile(num value) => _short(value);
@@ -165,6 +167,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
   @override
   Widget build(BuildContext context) {
     final Skin skin = SkinScope.of(context);
+    final AppState state = widget.state;
     final double debit = ((_summary['debit'] as num?) ?? 0).toDouble();
     final double credit = ((_summary['credit'] as num?) ?? 0).toDouble();
     final double net = ((_summary['net'] as num?) ?? 0).toDouble();
@@ -181,6 +184,26 @@ class _MoneyScreenState extends State<MoneyScreen> {
             caption: count == 0
                 ? 'No bank messages parsed yet'
                 : '$count movements parsed from bank SMS',
+            actions: <Widget>[
+              // One tap hides every figure; it is the difference between showing
+              // someone a message and showing them your spending.
+              RoundButton(
+                icon: widget.state.numbersHidden
+                    ? Icons.visibility_off_rounded
+                    : Icons.visibility_rounded,
+                tooltip: widget.state.numbersHidden ? 'Show figures' : 'Hide figures',
+                color: widget.state.numbersHidden ? skin.accent : null,
+                onPressed: () async {
+                  // With the fingerprint lock armed, the eye asks for the
+                  // fingerprint instead of simply revealing.
+                  if (widget.state.biometricLock && !widget.state.balanceUnlocked) {
+                    await widget.state.unlockBalance();
+                  } else {
+                    await widget.state.toggleHideNumbers();
+                  }
+                },
+              ),
+            ],
           ),
           Expanded(
             child: _loading
@@ -218,13 +241,13 @@ class _MoneyScreenState extends State<MoneyScreen> {
                           children: <Widget>[
                             Text('SPENT', style: Typo.label(skin.textFaint)),
                             const SizedBox(height: 4),
-                            Text(_hero(debit), style: Typo.hero(skin.text, size: 38)),
+                            Text(_masked(state.numbersHidden, _hero(debit)), style: Typo.hero(skin.text, size: 38)),
                             const SizedBox(height: 12),
                             Row(
                               children: <Widget>[
                                 Expanded(
                                   child: StatTile(
-                                    value: _tile(credit),
+                                    value: _masked(state.numbersHidden, _tile(credit)),
                                     label: 'received',
                                     color: skin.positive,
                                     icon: Icons.south_west_rounded,
@@ -232,7 +255,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
                                 ),
                                 Expanded(
                                   child: StatTile(
-                                    value: _tileSigned(net),
+                                    value: _masked(state.numbersHidden, _tileSigned(net)),
                                     label: 'net',
                                     color: net >= 0 ? skin.positive : skin.danger,
                                     icon: Icons.balance_rounded,
@@ -255,7 +278,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
                                       style: Typo.body(skin.textFaint, size: 11.5)),
                                   const Spacer(),
                                   Text(
-                                    money(cardPayments),
+                                    _masked(state.numbersHidden, money(cardPayments)),
                                     style: Typo.num(skin.textDim, size: 13, weight: FontWeight.w600),
                                   ),
                                   const SizedBox(width: 6),
@@ -286,7 +309,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
                                       style: Typo.body(skin.textFaint, size: 11.5)),
                                   const Spacer(),
                                   Text(
-                                    money(loanPayments),
+                                    _masked(state.numbersHidden, money(loanPayments)),
                                     style: Typo.num(skin.textDim, size: 13,
                                         weight: FontWeight.w600),
                                   ),
@@ -339,7 +362,8 @@ class _MoneyScreenState extends State<MoneyScreen> {
                                     )
                                   else
                                     Text(
-                                      money((_balance['balance'] as num).toDouble()),
+                                      _masked(state.numbersHidden,
+                                          money((_balance['balance'] as num).toDouble())),
                                       style: Typo.num(skin.text, size: 15,
                                           weight: FontWeight.w700),
                                     ),
@@ -356,19 +380,18 @@ class _MoneyScreenState extends State<MoneyScreen> {
                           caption: _days == 0 ? 'Last 90 days' : 'Last $_days days',
                         ),
                         Glass(
-                          padding: const EdgeInsets.fromLTRB(16, 18, 16, 12),
+                          padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
                           child: InkWell(
                             onTap: _openDaily,
                             child: Column(
                               children: <Widget>[
-                                SizedBox(
-                                  height: 60,
-                                  child: SpectrumBar(
-                                    values: series,
-                                    colors: <Color>[skin.accent, skin.accent2],
-                                    height: 54,
-                                    highlightIndex: series.length - 1,
-                                  ),
+                                // The detailed chart comes first: how much, when,
+                                // and whether that is unusual for you.
+                                SpendChart(
+                                  values: series,
+                                  labels: <String>[],
+                                  skin: skin,
+                                  height: 148,
                                 ),
                                 const SizedBox(height: 8),
                                 Row(
@@ -430,7 +453,8 @@ class _MoneyScreenState extends State<MoneyScreen> {
                                         crossAxisAlignment: CrossAxisAlignment.end,
                                         children: <Widget>[
                                           Text(
-                                            money((card['available_limit'] as num).toDouble()),
+                                            _masked(state.numbersHidden,
+                                                money((card['available_limit'] as num).toDouble())),
                                             style: Typo.num(skin.text, size: 13,
                                                 weight: FontWeight.w600),
                                           ),

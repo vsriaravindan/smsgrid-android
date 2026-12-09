@@ -40,6 +40,15 @@ object SmsRoles {
      * that never appears is indistinguishable from a dead button, and the caller
      * needs to be able to say which it was.
      */
+    /** Which app Android currently treats as the SMS app, for the diagnostic line. */
+    fun currentDefaultSmsPackage(context: Context): String {
+        return try {
+            Telephony.Sms.getDefaultSmsPackage(context) ?: "none"
+        } catch (_: Exception) {
+            "unknown"
+        }
+    }
+
     fun requestRole(context: android.app.Activity): String {
         if (isDefaultSmsApp(context)) return "already_default"
 
@@ -122,6 +131,7 @@ object SmsRoles {
             "sdk" to Build.VERSION.SDK_INT,
             "package" to pkg,
             "isDefault" to isDefaultSmsApp(context),
+            "currentDefaultSms" to currentDefaultSmsPackage(context),
             "roleAvailable" to (manager?.isRoleAvailable(RoleManager.ROLE_SMS) ?: false),
             "roleHeld" to (manager?.isRoleHeld(RoleManager.ROLE_SMS) ?: false),
             "hasSendToActivity" to resolves(sendTo),

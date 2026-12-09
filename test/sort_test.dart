@@ -81,9 +81,27 @@ void main() {
       );
     });
 
-    test('an overdue bill stays critical rather than sinking', () {
+    test('a recently missed bill is overdue, neither critical nor buried', () {
+      // It used to stay "critical" forever, so a reminder ignored for a fortnight
+      // outranked today's bill. It now has its own tier between the two.
+      expect(
+        rankTier(signal(reminderDueAt: kNow - 2 * kDay, reminderPending: true), kNow),
+        RankTier.overdue,
+      );
+    });
+
+    test('a bill missed more than ten days ago stops shouting', () {
+      // Past the grace window it joins ordinary mail: ignoring something for two
+      // weeks is a decision, and the list should respect it.
       expect(
         rankTier(signal(reminderDueAt: kNow - 30 * kDay, reminderPending: true), kNow),
+        RankTier.unread,
+      );
+    });
+
+    test('a bill due later today is still critical', () {
+      expect(
+        rankTier(signal(reminderDueAt: kNow + kHour, reminderPending: true), kNow),
         RankTier.critical,
       );
     });
@@ -270,6 +288,34 @@ void main() {
       }
       expect(explainRank(signal(starred: true), kNow), contains('starred'));
       expect(explainRank(signal(codeExpiresAt: kNow + kHour), kNow), contains('code'));
+    });
+  });
+
+  group('sender grouping', () {
+    Map<String, Object?> row(String sender, int at) =>
+        <String, Object?>{'sender': sender, 'received_at': at};
+
+    test('a run from one sender becomes one group', () {
+      final List<List<Map<String, Object?>>> groups = groupRunsBySender(
+        <Map<String, Object?>>[row('A', 3), row('A', 2), row('A', 1)],
+      );
+      expect(groups, hasLength(1));
+      expect(groups.single, hasLength(3), reason: 'newest first, all retained');
+    });
+
+    test('different senders are separate groups', () {
+      final List<List<Map<String, Object?>>> groups = groupRunsBySender(
+        <Map<String, Object?>>[row('A', 3), row('B', 2), row('A', 1)],
+      );
+      expect(groups, hasLength(3), reason: 'not a conversation across a gap');
+    });
+
+    test('a single message stays its own group', () {
+      expect(groupRunsBySender(<Map<String, Object?>>[row('A', 1)]), hasLength(1));
+    });
+
+    test('an empty list is safe', () {
+      expect(groupRunsBySender(<Map<String, Object?>>[]), isEmpty);
     });
   });
 }

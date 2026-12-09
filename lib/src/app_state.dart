@@ -45,6 +45,9 @@ const String _kSortKey = 'sort_mode';
 const String _kNotifyKey = 'notify_enabled';
 const String _kFullSweepKey = 'last_full_sweep';
 
+/// Persisted key for hiding every figure at a glance.
+const String kHideNumbersKey = 'hide_numbers';
+
 /// Persisted key for the fingerprint gate on balances.
 const String kBiometricKey = 'biometric_balance_lock';
 
@@ -162,6 +165,7 @@ class AppState extends ChangeNotifier {
     biometricLock = (await store.getSetting(kBiometricKey)) == '1';
     // A lock that cannot be satisfied would hide the balance forever, so it is
     // switched off when the device has no enrolled fingerprint.
+    hideNumbers = (await store.getSetting(kHideNumbersKey)) == '1';
     await checkBiometrics();
   }
 
@@ -202,6 +206,16 @@ class AppState extends ChangeNotifier {
 
   /// True once the current session has proved the fingerprint.
   bool balanceUnlocked = false;
+
+  /// Hide every figure in the app, not just balances.
+  ///
+  /// For showing someone a message without also showing what you paid for it.
+  bool hideNumbers = false;
+
+  /// Figures should be masked when the owner asked to hide them, or when the
+  /// fingerprint lock is armed and this session has not proved itself yet.
+  bool get numbersHidden =>
+      hideNumbers || (biometricLock && !balanceUnlocked);
 
   /// Whether this device has any enrolled biometric.
   bool biometricsAvailable = false;
@@ -244,6 +258,12 @@ class AppState extends ChangeNotifier {
       balanceUnlocked = true;
       await store.setSetting(kBiometricKey, '0');
     }
+  }
+
+  Future<void> toggleHideNumbers() async {
+    hideNumbers = !hideNumbers;
+    await store.setSetting(kHideNumbersKey, hideNumbers ? '1' : '0');
+    notifyListeners();
   }
 
   Future<void> setBiometricLock(bool value) async {
@@ -296,8 +316,15 @@ class AppState extends ChangeNotifier {
     return outcome;
   }
 
+  /// Which package Android currently considers its SMS app.
+  String currentDefaultSms = '';
+
+  /// Open Android's Default apps screen directly.
+  Future<bool> openDefaultAppsSettings() => _bridge.openDefaultAppsSettings();
+
   Future<void> refreshRoleReport() async {
     roleReport = await _bridge.smsRoleReport();
+    currentDefaultSms = '${roleReport['currentDefaultSms'] ?? ''}';
     notifyListeners();
   }
 

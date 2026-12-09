@@ -36,23 +36,33 @@ class RankTier {
   static const int critical = 1;
 
   /// Unread and ordinary.
-  static const int unread = 2;
+  static const int unread = 3;
+
+  /// Past its due date and still pending. Sits below what needs you *today* but
+  /// above ordinary unread mail, because it is unfinished business.
+  static const int overdue = 2;
 
   /// Read and ordinary.
-  static const int normal = 3;
+  static const int normal = 4;
 
   /// Read marketing and read spam, older than [kNoiseAfter]. Still reachable,
   /// never competing for attention.
-  static const int noise = 4;
+  static const int noise = 5;
 
   /// Number of tiers, for tests and for sizing UI section lists.
-  static const int count = 5;
+  static const int count = 6;
 
-  static const List<int> all = <int>[pinned, critical, unread, normal, noise];
+  static const List<int> all = <int>[pinned, critical, overdue, unread, normal, noise];
 }
 
 /// How far ahead a due date counts as "needs action today".
 const int kCriticalHorizonMs = 24 * 60 * 60 * 1000;
+
+/// How long a missed due date keeps its own "overdue" standing.
+///
+/// After this, a stale reminder stops shouting and joins ordinary mail: something
+/// you ignored for two weeks is not more urgent than today's bill.
+const int kOverdueGraceMs = 10 * 24 * 60 * 60 * 1000;
 
 /// How old a read promotional or spam message has to be before it sinks.
 const int kNoiseAfterMs = 7 * 24 * 60 * 60 * 1000;
@@ -60,6 +70,7 @@ const int kNoiseAfterMs = 7 * 24 * 60 * 60 * 1000;
 const Map<int, String> kTierLabel = <int, String>{
   RankTier.pinned: 'Pinned',
   RankTier.critical: 'Needs you today',
+  RankTier.overdue: 'Overdue',
   RankTier.unread: 'Unread',
   RankTier.normal: 'Earlier',
   RankTier.noise: 'Quiet',
@@ -68,6 +79,7 @@ const Map<int, String> kTierLabel = <int, String>{
 const Map<int, String> kTierDescription = <int, String>{
   RankTier.pinned: 'Starred by you — always at the top.',
   RankTier.critical: 'A live code, a bill due within a day, or a parcel arriving today.',
+  RankTier.overdue: 'Its date has passed and it is still pending.',
   RankTier.unread: 'Not read yet.',
   RankTier.normal: 'Read, nothing outstanding.',
   RankTier.noise: 'Read promotions and spam older than a week.',
@@ -126,10 +138,20 @@ bool hasLiveCode(RankSignals s, int nowMs) {
 bool isCritical(RankSignals s, int nowMs) {
   if (hasLiveCode(s, nowMs)) return true;
   final int? due = s.reminderDueAt;
-  if (s.reminderPending && due != null && due <= nowMs + kCriticalHorizonMs) {
+  // A due date in the past belongs to the overdue tier, not here; and one that is
+  // long past has stopped being urgent at all.
+  if (s.reminderPending && due != null && due > nowMs &&
+      due <= nowMs + kCriticalHorizonMs) {
     return true;
   }
   return s.parcelOutForDelivery;
+}
+
+/// True when a pending reminder is past its date but still recent enough to rank.
+bool isOverdue(RankSignals s, int nowMs) {
+  final int? due = s.reminderDueAt;
+  if (!s.reminderPending || due == null) return false;
+  return due < nowMs && due >= nowMs - kOverdueGraceMs;
 }
 
 /// The tier this message belongs to right now.
@@ -140,6 +162,7 @@ bool isCritical(RankSignals s, int nowMs) {
 int rankTier(RankSignals s, int nowMs) {
   if (s.starred) return RankTier.pinned;
   if (isCritical(s, nowMs)) return RankTier.critical;
+  if (isOverdue(s, nowMs)) return RankTier.overdue;
   if (!s.read) return RankTier.unread;
   if (s.isMarketing && s.receivedAt < nowMs - kNoiseAfterMs) return RankTier.noise;
   return RankTier.normal;
@@ -204,15 +227,51 @@ String get rankSql {
     WHEN EXISTS (
       SELECT 1 FROM reminders r
        WHERE r.message_id = messages.id AND r.status = 'pending'
-         AND r.due_at IS NOT NULL AND r.due_at <= ? + $kCriticalHorizonMs
+         AND r.due_at IS NOT NULL
+         -- In the future and within the horizon. A past date belongs to the
+         -- overdue tier below, which expires; otherwise an ancient reminder
+         -- outranks today's bill forever.
+         AND r.due_at > ? AND r.due_at <= ? + $kCriticalHorizonMs
     ) THEN ${RankTier.critical}
     WHEN EXISTS (
       SELECT 1 FROM deliveries d
        WHERE d.message_id = messages.id AND d.status = 'out_for_delivery'
     ) THEN ${RankTier.critical}
+    WHEN EXISTS (
+      SELECT 1 FROM reminders r
+       WHERE r.message_id = messages.id AND r.status = 'pending'
+         AND r.due_at IS NOT NULL
+         AND r.due_at < ? AND r.due_at >= ? - $kOverdueGraceMs
+    ) THEN ${RankTier.overdue}
     WHEN messages.read = 0 THEN ${RankTier.unread}
     WHEN messages.category IN ('promotion', 'spam')
      AND messages.received_at < ? - $kNoiseAfterMs THEN ${RankTier.noise}
     ELSE ${RankTier.normal}
   END''';
+}
+
+/// Runs of consecutive rows from one sender, collapsed.
+///
+/// Returns groups where each group is a list of rows: the first entry is the
+/// newest message of the run and is rendered in full, the rest are folded behind
+/// it. A run of one stays a plain row.
+///
+/// Only *consecutive* rows are grouped. Two messages from a sender either side of
+/// an unrelated one are not a conversation, and merging them would make the list
+/// shuffle as new mail arrives.
+List<List<Map<String, Object?>>> groupRunsBySender(
+  List<Map<String, Object?>> rows,
+) {
+  final List<List<Map<String, Object?>>> out = <List<Map<String, Object?>>>[];
+  int i = 0;
+  while (i < rows.length) {
+    final String sender = '${rows[i]['sender'] ?? ''}';
+    int j = i + 1;
+    while (j < rows.length && '${rows[j]['sender'] ?? ''}' == sender) {
+      j++;
+    }
+    out.add(<Map<String, Object?>>[...rows.sublist(i, j)]);
+    i = j;
+  }
+  return out;
 }

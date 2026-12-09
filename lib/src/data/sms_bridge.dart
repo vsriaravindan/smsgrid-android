@@ -124,6 +124,17 @@ class SmsBridge {
     }
   }
 
+  /// Open Android's own Default apps screen, which no OEM skin can swallow.
+  Future<bool> openDefaultAppsSettings() async {
+    try {
+      return await _channel.invokeMethod<bool>('openDefaultAppsSettings') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   /// Whether this Android version can show a role prompt at all.
   Future<bool> canRequestDefaultSmsApp() async {
     try {

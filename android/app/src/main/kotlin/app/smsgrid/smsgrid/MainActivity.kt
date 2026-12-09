@@ -107,6 +107,28 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                     }
 
+                    // A direct trip to Android's own Default apps screen. Some
+                    // OEM skins swallow the role prompt entirely, and this is the
+                    // one route they cannot intercept.
+                    "openDefaultAppsSettings" -> {
+                        val opened = try {
+                            startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+                            true
+                        } catch (_: Exception) {
+                            try {
+                                startActivity(
+                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                        data = android.net.Uri.parse("package:$packageName")
+                                    }
+                                )
+                                true
+                            } catch (_: Exception) {
+                                false
+                            }
+                        }
+                        result.success(opened)
+                    }
+
                     // Which eligibility requirement this device dislikes, so the
                     // user can see it instead of guessing.
                     "smsRoleReport" -> {
