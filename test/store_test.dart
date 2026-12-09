@@ -590,6 +590,20 @@ void main() {
     });
   });
 
+  group('cycle day', () {
+    test('a bill teaches the card its billing day, for the next cycle', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.utc(2026, 12, 1).millisecondsSinceEpoch;
+      await add(store,
+          'Your ICICI Bank Credit Card XX5005 total amount due is Rs.60,000 '
+          'due date 25-12-2026.',
+          at: now, id: 'bill');
+      final List<Map<String, Object?>> cycles = await store.cardCycles();
+      expect((cycles.single['cycle_day'] as num?)?.toInt(), 25,
+          reason: 'the due date teaches the cycle day');
+    });
+  });
+
   group('counts', () {
     test('category counts describe the searched view, not the whole inbox', () async {
       final Store store = await freshStore();

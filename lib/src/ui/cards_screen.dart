@@ -165,6 +165,18 @@ class _CardCycleTile extends StatelessWidget {
     final double outstanding = ((due ?? 0) - paid).clamp(0, double.infinity);
     final int now = DateTime.now().millisecondsSinceEpoch;
 
+    // When no bill is outstanding, project the next one from the learned day.
+    final int? cycleDay = (row['cycle_day'] as num?)?.toInt();
+    String? projection;
+    if (dueAt == null && cycleDay != null) {
+      final DateTime today = DateTime.fromMillisecondsSinceEpoch(now);
+      DateTime next = DateTime(today.year, today.month, cycleDay, 12);
+      if (next.isBefore(today)) {
+        next = DateTime(today.year, today.month + 1, cycleDay, 12);
+      }
+      projection = next.day.toString();
+    }
+
     final bool overdue = dueAt != null && dueAt < now && outstanding > 0;
     final bool dueSoon = dueAt != null &&
         !overdue &&
@@ -218,8 +230,11 @@ class _CardCycleTile extends StatelessWidget {
           if (due == null) ...<Widget>[
             const SizedBox(height: 8),
             Text(
-              'No bill announced for this card yet.',
-              style: Typo.body(skin.textFaint, size: 11.5),
+              projection == null
+                  ? 'No bill announced for this card yet.'
+                  : 'Bills on the $projection of each month; nothing outstanding '
+                      'right now.',
+              style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
             ),
           ] else ...<Widget>[
             const SizedBox(height: 12),

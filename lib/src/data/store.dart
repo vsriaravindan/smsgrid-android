@@ -1162,6 +1162,20 @@ class Store {
       limit: 1,
     );
 
+    // Learn the cycle day from the due date. Cards bill on a fixed day of the
+    // month, so one observed date lets the next cycle be projected even if no
+    // message arrives for it.
+    if (bill.dueAt != null) {
+      await db.update(
+        'cards',
+        <String, Object?>{
+          'cycle_day': DateTime.fromMillisecondsSinceEpoch(bill.dueAt!).day,
+        },
+        where: 'id = ?',
+        whereArgs: <Object?>[cardId],
+      );
+    }
+
     if (existing.isEmpty) {
       await db.insert('card_bills', <String, Object?>{
         'card_id': cardId,
@@ -1234,7 +1248,7 @@ class Store {
   /// Every card with its current cycle: what is owed, what has been paid, when.
   Future<List<Map<String, Object?>>> cardCycles() async {
     return _db.rawQuery('''
-      SELECT c.id, c.issuer, c.last4, c.label,
+      SELECT c.id, c.issuer, c.last4, c.label, c.cycle_day,
              b.cycle_key, b.due_amount, b.minimum_due, b.due_at,
              COALESCE(p.paid, 0) AS paid
         FROM cards c
