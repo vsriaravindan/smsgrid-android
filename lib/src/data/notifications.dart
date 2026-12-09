@@ -63,6 +63,31 @@ class NotificationBridge {
     }
   }
 
+  /// Post a notification immediately.
+  ///
+  /// Used for one-time codes: the whole value of an OTP is that it arrives without
+  /// the user having to go looking for it.
+  Future<void> showNow({
+    required int id,
+    required String title,
+    required String body,
+    String channel = 'smsgrid_otp',
+  }) async {
+    if (!_available) return;
+    try {
+      await _channel.invokeMethod<void>('notify', <String, dynamic>{
+        'id': id,
+        'title': title,
+        'body': body,
+        'channel': channel,
+      });
+    } on MissingPluginException {
+      _available = false;
+    } on PlatformException catch (error) {
+      debugPrint('notification failed: ${error.message}');
+    }
+  }
+
   Future<void> cancelAll() async {
     if (!_available) return;
     try {

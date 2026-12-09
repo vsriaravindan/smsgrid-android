@@ -23,7 +23,7 @@ import '../core/rules.dart';
 import '../core/sort.dart';
 
 /// Schema version. Bump this *and* add a branch to [_migrate] for every change.
-const int kSchemaVersion = 3;
+const int kSchemaVersion = 4;
 
 /// Default page size for the inbox. Big enough to fill a tall screen, small
 /// enough that the first frame is not blocked behind a ten-thousand-row query.
@@ -65,6 +65,7 @@ class Store {
     await _createV1(db);
     await _applyV2(db);
     await _applyV3(db);
+    await _applyV4(db);
   }
 
   /// The version 1 shape, byte for byte.
@@ -214,9 +215,27 @@ class Store {
     );
   }
 
+  /// Version 4: the money model.
+  ///
+  /// A credit-card spend is not the same object as an account debit, and an
+  /// available limit is not a balance. Version 1 could only store an amount, a
+  /// direction and one `balance` column, so "Avl Lmt" and "Avl Bal" landed in the
+  /// same field and the ledger added a card's remaining limit to its spending.
+  static Future<void> _applyV4(sql.Database db) async {
+    await db.execute("ALTER TABLE transactions ADD COLUMN kind TEXT NOT NULL DEFAULT 'spend'");
+    await db.execute("ALTER TABLE transactions ADD COLUMN instrument TEXT");
+    await db.execute('ALTER TABLE transactions ADD COLUMN method TEXT');
+    await db.execute('ALTER TABLE transactions ADD COLUMN available_limit REAL');
+    await db.execute('ALTER TABLE transactions ADD COLUMN due_amount REAL');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_transactions_kind ON transactions(kind, occurred_at)',
+    );
+  }
+
   static Future<void> _migrate(sql.Database db, int from, int to) async {
     if (from < 2) await _applyV2(db);
     if (from < 3) await _applyV3(db);
+    if (from < 4) await _applyV4(db);
   }
 
   // -------------------------------------------------------------------------
@@ -366,12 +385,20 @@ class Store {
       await txn.insert('transactions', <String, Object?>{
         'message_id': messageId,
         'direction': t.direction,
+        // The four fields that keep a card spend, a card bill payment, a limit
+        // and a balance apart. Without them the ledger cannot tell that ₹99,900 of
+        // "available limit" is not ₹99,900 of spending.
+        'kind': t.kind,
+        'instrument': t.instrument,
+        'method': t.method,
         'amount': t.amount,
         'currency': t.currency,
         'account': t.account,
         'merchant': t.merchant,
         'category': t.category,
         'balance': t.balance,
+        'available_limit': t.availableLimit,
+        'due_amount': t.dueAmount,
         'occurred_at': t.occurredAt,
         'raw': t.raw,
       });
@@ -719,6 +746,12 @@ class Store {
   // reads
   // -------------------------------------------------------------------------
 
+  /// Highest message row id, used to find rows a batch just added.
+  Future<int> maxMessageId() async {
+    final List<Map<String, Object?>> rows = await _db.rawQuery('SELECT MAX(id) AS id FROM messages');
+    return (rows.first['id'] as int?) ?? 0;
+  }
+
   Future<int> messageCount() async {
     final List<Map<String, Object?>> rows =
         await _db.rawQuery('SELECT COUNT(*) AS n FROM messages WHERE deleted = 0');
@@ -937,8 +970,9 @@ class Store {
     final String where = sinceMs != null ? 'WHERE occurred_at >= ?' : '';
     final List<Object?> args = sinceMs != null ? <Object?>[sinceMs] : <Object?>[];
     final List<Map<String, Object?>> rows = await _db.rawQuery('''
-      SELECT COALESCE(SUM(CASE WHEN direction = 'debit' THEN amount END), 0) AS debit,
+      SELECT COALESCE(SUM(CASE WHEN direction = 'debit' AND kind = 'spend' THEN amount END), 0) AS debit,
              COALESCE(SUM(CASE WHEN direction = 'credit' THEN amount END), 0) AS credit,
+             COALESCE(SUM(CASE WHEN kind = 'card_payment' THEN amount END), 0) AS card_payments,
              COUNT(*) AS count
         FROM transactions $where
     ''', args);
@@ -948,6 +982,7 @@ class Store {
     return <String, Object?>{
       'debit': debit,
       'credit': credit,
+      'card_payments': (row['card_payments'] as num?)?.toDouble() ?? 0,
       'net': credit - debit,
       'count': (row['count'] as int?) ?? 0,
     };
@@ -960,7 +995,7 @@ class Store {
              COALESCE(SUM(amount), 0) AS amount,
              COUNT(*) AS count
         FROM transactions
-       WHERE direction = 'debit' AND occurred_at >= ?
+       WHERE kind = 'spend' AND occurred_at >= ?
        GROUP BY day
        ORDER BY day ASC
     ''', <Object?>[sinceMs]);
@@ -972,13 +1007,33 @@ class Store {
   /// schema has carried it since version 1 without any screen reading it.
   Future<Map<String, Object?>> latestBalance() async {
     final List<Map<String, Object?>> rows = await _db.rawQuery('''
-      SELECT balance, account, occurred_at, merchant
+      SELECT balance, account, occurred_at, merchant, instrument
         FROM transactions
        WHERE balance IS NOT NULL
        ORDER BY occurred_at DESC, id DESC
        LIMIT 1
     ''');
     return rows.isEmpty ? <String, Object?>{} : rows.first;
+  }
+
+  /// The newest available limit for each card.
+  ///
+  /// A limit is not a balance, so it gets its own query and its own tile: a card
+  /// with ₹99,900 left of a ₹1,00,000 limit has not "got" ₹99,900.
+  Future<List<Map<String, Object?>>> cardLimits() async {
+    return _db.rawQuery('''
+      SELECT t.account, t.available_limit, t.occurred_at, t.due_amount
+        FROM transactions t
+       WHERE t.available_limit IS NOT NULL
+         AND t.id = (
+           SELECT t2.id FROM transactions t2
+            WHERE COALESCE(t2.account, '') = COALESCE(t.account, '')
+              AND t2.available_limit IS NOT NULL
+            ORDER BY t2.occurred_at DESC, t2.id DESC LIMIT 1
+         )
+       ORDER BY t.occurred_at DESC
+       LIMIT 6
+    ''');
   }
 
   /// Debits grouped by spend category, for the breakdown strip.
@@ -990,7 +1045,7 @@ class Store {
              COALESCE(SUM(amount), 0) AS amount,
              COUNT(*) AS count
         FROM transactions
-       WHERE direction = 'debit' $where
+       WHERE kind = 'spend' $where
        GROUP BY name
        HAVING SUM(amount) > 0
        ORDER BY amount DESC
@@ -1005,7 +1060,7 @@ class Store {
              COALESCE(SUM(amount), 0) AS amount,
              COUNT(*) AS count
         FROM transactions
-       WHERE direction = 'debit' $where
+       WHERE kind = 'spend' $where
        GROUP BY name
        HAVING SUM(amount) > 0
        ORDER BY amount DESC

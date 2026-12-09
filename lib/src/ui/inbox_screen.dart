@@ -21,6 +21,7 @@ import '../app_state.dart';
 import '../core/rules.dart';
 import '../core/sort.dart' as sort;
 import '../data/store.dart';
+import 'compose_screen.dart';
 import 'design.dart';
 import 'format.dart';
 import 'shell.dart';
@@ -204,9 +205,7 @@ class _InboxScreenState extends State<InboxScreen> {
         children: <Widget>[
           ScreenHeader(
             title: 'Inbox',
-            caption: _total == 0
-                ? 'Nothing sorted yet'
-                : '${state.unreadCount} unread · $_total messages',
+            caption: _total == 0 ? 'Nothing sorted yet' : '$_total messages',
             actions: <Widget>[
               RoundButton(
                 icon: _smart ? Icons.auto_awesome_rounded : Icons.schedule_rounded,
@@ -223,6 +222,20 @@ class _InboxScreenState extends State<InboxScreen> {
                 icon: Icons.done_all_rounded,
                 tooltip: 'Mark all read',
                 onPressed: state.unreadCount == 0 ? null : _markAllRead,
+              ),
+              RoundButton(
+                icon: Icons.edit_rounded,
+                tooltip: 'New message',
+                onPressed: () async {
+                  await Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (BuildContext _) => ComposeScreen(state: state),
+                    ),
+                  );
+                  if (!mounted) return;
+                  await state.refreshCounts();
+                  await _load();
+                },
               ),
             ],
           ),

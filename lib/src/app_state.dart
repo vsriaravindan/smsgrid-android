@@ -47,6 +47,9 @@ const String _kFullSweepKey = 'last_full_sweep';
 /// How often a sync re-reads the entire inbox instead of only what is new.
 const Duration kFullSweepEvery = Duration(hours: 24);
 
+/// Only codes that arrived this recently are worth interrupting the user for.
+const int kOtpNotifyWindowMs = 10 * 60 * 1000;
+
 // ignore_for_file: prefer_initializing_formals
 class AppState extends ChangeNotifier {
   AppState({
@@ -76,6 +79,9 @@ class AppState extends ChangeNotifier {
 
   /// A recoverable failure from the last sync. Cleared on the next success.
   String? lastError;
+
+  /// A compose request handed over by an `sms:` intent, waiting to be shown.
+  ({String to, String body})? pendingCompose;
   int deviceCount = 0;
   int localCount = 0;
   int unreadCount = 0;
@@ -95,6 +101,9 @@ class AppState extends ChangeNotifier {
     if (s == null) throw StateError('store not initialised');
     return s;
   }
+
+  /// The platform bridge, for the one screen that sends.
+  SmsBridge get bridge => _bridge;
 
   RulesEngine get engine {
     final RulesEngine? e = _engine;
@@ -163,6 +172,19 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Pick up a compose request from a `sms:` intent, if the platform has one.
+  Future<void> checkComposeIntent() async {
+    final ({String to, String body})? pending = await _bridge.consumeComposeIntent();
+    if (pending == null) return;
+    pendingCompose = pending;
+    notifyListeners();
+  }
+
+  /// Called by the shell once the compose screen has been opened.
+  void clearComposeIntent() {
+    pendingCompose = null;
+  }
+
   /// Show the permission explainer instead of prompting on launch.
   void showPermissionGate() {
     if (phase == AppPhase.ready) return;
@@ -192,6 +214,7 @@ class AppState extends ChangeNotifier {
   /// Re-check permission without prompting, for resuming from the background.
   Future<void> resume() async {
     if (!isReady) return;
+    await checkComposeIntent();
     if (await Permission.sms.status.isGranted) {
       await syncInbox();
     }
@@ -230,6 +253,7 @@ class AppState extends ChangeNotifier {
       final int? since = mark == null ? null : mark - 60000;
       final List<DeviceSms> fromInbox = await _bridge.readInbox(limit: limit, since: since);
 
+      final int beforeIngest = await store.maxMessageId();
       lastImported = await store.ingestMany(
         <SmsRecord>[
           for (final DeviceSms sms in fromInbox)
@@ -257,6 +281,7 @@ class AppState extends ChangeNotifier {
       }
 
       synced = true;
+      await _notifyNewCodes(beforeIngest);
       await store.resolveDeliveredParcels();
       await store.rerank();
       await refreshCounts();
@@ -285,6 +310,49 @@ class AppState extends ChangeNotifier {
     } finally {
       busy = false;
       notifyListeners();
+    }
+  }
+
+  /// Notify for one-time codes that just arrived.
+  ///
+  /// Only codes from the last few minutes: a first full sync reads the whole
+  /// inbox, and posting a notification per historical OTP would bury the phone.
+  /// Capped as well, because a batch of bank messages can carry several.
+  Future<void> _notifyNewCodes(int afterMessageId) async {
+    if (!notificationsEnabled) return;
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    final List<Map<String, Object?>> rows = await store.db.rawQuery('''
+      SELECT c.id AS code_id, c.code, c.purpose, c.expires_at, m.sender, m.received_at
+        FROM codes c
+        JOIN messages m ON m.id = c.message_id
+        LEFT JOIN threads t ON t.id = m.thread_id
+       WHERE m.id > ?
+         AND c.used = 0
+         AND c.expires_at > ?
+         AND m.received_at > ?
+         AND COALESCE(t.muted, 0) = 0
+         AND COALESCE(t.blocked, 0) = 0
+       ORDER BY c.id DESC
+       LIMIT 3
+    ''', <Object?>[afterMessageId, now, now - kOtpNotifyWindowMs]);
+
+    if (rows.isEmpty) return;
+    await _ensureNotificationPermission();
+    for (final Map<String, Object?> row in rows) {
+      final String code = (row['code'] as String?) ?? '';
+      if (code.isEmpty) continue;
+      final String sender = (row['sender'] as String?) ?? '';
+      final String purpose = (row['purpose'] as String?) ?? 'otp';
+      final int expiresAt = (row['expires_at'] as num?)?.toInt() ?? now;
+      await _notifications.showNow(
+        id: (row['code_id']! as num).toInt(),
+        title: code,
+        body: <String>[
+          sender.isEmpty ? 'One-time code' : sender,
+          purpose.toUpperCase(),
+          'expires in ${((expiresAt - now) / 60000).ceil().clamp(1, 99)} min',
+        ].join(' · '),
+      );
     }
   }
 

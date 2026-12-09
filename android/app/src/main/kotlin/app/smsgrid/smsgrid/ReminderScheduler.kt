@@ -37,7 +37,40 @@ object ReminderScheduler {
     private const val PREFS = "smsgrid_alarms"
     private const val KEY = "alarms"
     const val CHANNEL_ID = "smsgrid_reminders"
+
+    /// One-time codes get their own channel so they can be silenced separately
+    /// from bill reminders, and at high importance: a code that shows up quietly
+    /// under a stack of marketing is a code the user misses.
+    const val OTP_CHANNEL_ID = "smsgrid_otp"
     const val EXTRA_ID = "reminder_id"
+
+    fun ensureOtpChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(OTP_CHANNEL_ID) != null) return
+        val channel = NotificationChannel(
+            OTP_CHANNEL_ID,
+            "One-time codes",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "Codes from your SMS, so you do not have to open the app"
+            enableVibration(true)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    /// Post a notification immediately (used for arriving OTPs).
+    fun showNow(
+        context: Context,
+        id: Int,
+        title: String,
+        body: String,
+        channelId: String,
+    ) {
+        ensureChannel(context)
+        ensureOtpChannel(context)
+        notify(context, ReminderAlarm(id = id, at = System.currentTimeMillis(), title = title, body = body), channelId)
+    }
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -102,8 +135,13 @@ object ReminderScheduler {
         }
     }
 
-    fun notify(context: Context, alarm: ReminderAlarm) {
+    fun notify(
+        context: Context,
+        alarm: ReminderAlarm,
+        channelId: String = CHANNEL_ID,
+    ) {
         ensureChannel(context)
+        ensureOtpChannel(context)
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val open = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -116,7 +154,7 @@ object ReminderScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag(),
         )
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(context, CHANNEL_ID)
+            Notification.Builder(context, channelId)
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(context)

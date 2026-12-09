@@ -1,7 +1,9 @@
 package app.smsgrid.smsgrid
 
+import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
+import android.telephony.SmsManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -21,6 +23,32 @@ class MainActivity : FlutterActivity() {
 
     private val smsChannel = "app.smsgrid/sms"
     private val notificationChannel = "app.smsgrid/notifications"
+
+    /// Recipient and body from a `sms:` / `smsto:` intent, consumed once by Dart.
+    private var pendingCompose: Map<String, Any?>? = null
+
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        captureComposeIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureComposeIntent(intent)
+    }
+
+    /// Turn a `smsto:+91...?body=...` intent into a compose request.
+    private fun captureComposeIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SENDTO && intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        if (uri.scheme !in setOf("sms", "smsto", "mms", "mmsto")) return
+        val to = uri.schemeSpecificPart.substringBefore('?').trim()
+        val body = intent.getStringExtra("sms_body")
+            ?: uri.getQueryParameter("body")
+            ?: ""
+        pendingCompose = mapOf("to" to to, "body" to body)
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -45,6 +73,29 @@ class MainActivity : FlutterActivity() {
                     // buffer. Without it the receiver collected messages nobody
                     // ever read.
                     "drainPending" -> result.success(SmsBridge.drain())
+
+                    // The compose activity's hand-off: Dart asks once, then it is
+                    // cleared so a rotation does not reopen the same message.
+                    "consumeComposeIntent" -> {
+                        result.success(pendingCompose)
+                        pendingCompose = null
+                    }
+
+                    "sendSms" -> {
+                        val to = call.argument<String>("to").orEmpty()
+                        val body = call.argument<String>("body").orEmpty()
+                        if (to.isBlank() || body.isBlank()) {
+                            result.error("empty", "A recipient and a message are required", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            SmsManager.getDefault()
+                                .sendTextMessage(to, null, body, null, null)
+                            result.success(null)
+                        } catch (error: Exception) {
+                            result.error("send_failed", error.message, null)
+                        }
+                    }
 
                     "countInbox" -> {
                         try {
@@ -88,11 +139,28 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
 
+                    // Post a notification right now — used when a one-time code
+                    // arrives, so the user never has to open the app to read it.
+                    "notify" -> {
+                        val id = call.argument<Int>("id") ?: 0
+                        val title = call.argument<String>("title") ?: "SMSGrid"
+                        val body = call.argument<String>("body") ?: ""
+                        val channel = call.argument<String>("channel")
+                            ?: ReminderScheduler.OTP_CHANNEL_ID
+                        try {
+                            ReminderScheduler.showNow(this, id, title, body, channel)
+                            result.success(null)
+                        } catch (error: Exception) {
+                            result.error("notify_failed", error.message, null)
+                        }
+                    }
+
                     else -> result.notImplemented()
                 }
             }
 
         ReminderScheduler.ensureChannel(this)
+        ReminderScheduler.ensureOtpChannel(this)
     }
 
     /**

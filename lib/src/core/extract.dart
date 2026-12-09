@@ -1,5 +1,11 @@
 /// Entity extraction from Indian transactional SMS.
 ///
+/// Money events live in `money.dart`: they need instrument-aware parsing (credit
+/// card vs debit card vs wallet vs account) and three separate numbers (amount,
+/// balance, available limit) that this file has no business knowing about. This
+/// file owns codes, reminders and deliveries, and re-exports `Transaction` so
+/// callers keep a single import.
+///
 /// Ported from `smsgrid/extract.py`. `extract()` returns the four entity
 /// families the contract defines — codes, transaction, reminder, delivery — and
 /// never throws: every detector is individually guarded so one malformed SMS
@@ -14,57 +20,14 @@
 ///    tomorrow) and are interpreted as UTC for determinism.
 library;
 
+import 'money.dart';
+
+export 'money.dart' show Transaction, merchantCategory;
+
 // ---------------------------------------------------------------------------
 // shared regex helpers
 // ---------------------------------------------------------------------------
 
-const String _moneyPrefix = r'(?:₹|(?<![a-z])rs\.?\s*|(?<![a-z])inr\s*|(?<![a-z])rupees\s*)';
-const String _amt = r'([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)';
-
-final RegExp _moneyRe = RegExp('$_moneyPrefix$_amt', caseSensitive: false);
-final RegExp _balanceRe = RegExp(
-  r'(?:avl|avail(?:able)?|closing|updated|current)\s*(?:\.)?\s*(?:bal(?:ance)?)[^0-9₹]{0,24}'
-  '(?:$_moneyPrefix)?$_amt',
-  caseSensitive: false,
-);
-final RegExp _balanceShortRe = RegExp(
-  r'\bbal(?:ance)?\s*[:=]?\s*(?:' + _moneyPrefix + r')?' + _amt,
-  caseSensitive: false,
-);
-
-final RegExp _debitWords = RegExp(
-  r'\b(debited|debit|withdrawn|withdrawal|spent|paid|payment of|purchase[sd]?|'
-  r'transferred|transfer of|sent|deducted|charged|dr\b)',
-  caseSensitive: false,
-);
-final RegExp _creditWords = RegExp(
-  r'\b(credited|credit|received|deposited|refund(?:ed)?|reversed|cashback|'
-  r'salary|cr\b|added to)',
-  caseSensitive: false,
-);
-
-final RegExp _accountRe = RegExp(
-  r'\b(?:a/?c|acc(?:ount)?|card|cc)\s*(?:no\.?|number)?\s*[:#]?\s*'
-  r'(?:ending\s*(?:with\s*)?|xx+|\*+|\.\.\.?)*\s*([0-9]{2,4}|[xX*]{2,6}[0-9]{2,4})\b',
-  caseSensitive: false,
-);
-final RegExp _cardEndingRe = RegExp(
-  r'\b(?:card|cc)\s*(?:no\.?)?\s*(?:ending\s*(?:with\s*)?|xx+|\*+)\s*([0-9]{4})\b',
-  caseSensitive: false,
-);
-
-final RegExp _vpaRe = RegExp(r'\b([a-z0-9][a-z0-9._\-]{1,30})@([a-z]{2,20})\b', caseSensitive: false);
-final RegExp _upiInfoRe = RegExp(
-  r'\bUPI\s*/\s*[A-Z0-9]+\s*/\s*[A-Z0-9]+\s*/\s*([A-Za-z0-9 _\-]{2,40})',
-  caseSensitive: false,
-);
-final RegExp _atMerchantRe = RegExp(
-  r"\b(?:at|to|towards|from)\s+((?:[A-Z][A-Za-z0-9&.'\-]*)(?:\s+[A-Z][A-Za-z0-9&.'\-]*){0,3})",
-);
-final RegExp _txnRefRe = RegExp(
-  r'\b(?:txn|ref|rrn|utr|upi)\s*(?:id|no\.?|ref)?\s*[:#]?\s*([A-Z0-9]{8,24})',
-  caseSensitive: false,
-);
 final RegExp _pnrRe = RegExp(
   r'\b(?:pnr|pnp)\s*(?:no\.?|number|:)?\s*([0-9]{8,12}|[A-Z]{2,3}[0-9]{6,8})\b',
   caseSensitive: false,
@@ -419,259 +382,6 @@ int? _validUntilClock(String text, int nowMs) {
 }
 
 // ---------------------------------------------------------------------------
-// transactions
-// ---------------------------------------------------------------------------
-
-/// Merchant keyword → spend category. Insertion order matters: first hit wins.
-const Map<String, String> _merchantCategories = <String, String>{
-  'swiggy': 'food', 'zomato': 'food', 'dominos': 'food', 'domino': 'food', 'eatfit': 'food',
-  'box8': 'food', 'blinkit': 'food', 'zepto': 'food', 'bigbasket': 'food', 'instamart': 'food',
-  'starbucks': 'food', 'kfc': 'food', 'mcdonald': 'food', 'cafe': 'food', 'restaurant': 'food',
-  'amazon': 'shopping', 'flipkart': 'shopping', 'myntra': 'shopping', 'ajio': 'shopping',
-  'nykaa': 'shopping', 'meesho': 'shopping', 'snapdeal': 'shopping', 'tatacliq': 'shopping',
-  'croma': 'shopping', 'reliance': 'shopping', 'ikea': 'shopping', 'decathlon': 'shopping',
-  'uber': 'travel', 'ola': 'travel', 'rapido': 'travel', 'irctc': 'travel', 'indigo': 'travel',
-  'airindia': 'travel', 'vistara': 'travel', 'spicejet': 'travel', 'redbus': 'travel',
-  'makemytrip': 'travel', 'goibibo': 'travel', 'cleartrip': 'travel', 'akasa': 'travel',
-  'jio': 'utilities', 'airtel': 'utilities', 'vodafone': 'utilities', 'vi ': 'utilities',
-  'bsnl': 'utilities', 'bescom': 'utilities', 'electricity': 'utilities', 'gas': 'utilities',
-  'water bill': 'utilities', 'broadband': 'utilities', 'act fibernet': 'utilities',
-  'netflix': 'entertainment', 'hotstar': 'entertainment', 'spotify': 'entertainment',
-  'prime video': 'entertainment', 'sonyliv': 'entertainment', 'zee5': 'entertainment',
-  'bookmyshow': 'entertainment', 'pvr': 'entertainment', 'inox': 'entertainment',
-  'salary': 'income', 'interest': 'income', 'dividend': 'income', 'refund': 'income',
-  'apollo': 'health', 'pharmeasy': 'health', '1mg': 'health', 'practo': 'health',
-  'hospital': 'health', 'pharmacy': 'health', 'cult': 'health',
-  'byju': 'education', 'unacademy': 'education', 'coursera': 'education', 'udemy': 'education',
-  'school': 'education', 'college': 'education',
-  'hp': 'fuel', 'indian oil': 'fuel', 'iocl': 'fuel', 'bpcl': 'fuel', 'shell': 'fuel',
-  'petrol': 'fuel', 'fuel': 'fuel',
-  'zerodha': 'transfer', 'groww': 'transfer', 'upstox': 'transfer', 'mutual fund': 'transfer',
-  'sip': 'transfer', 'nps': 'transfer', 'ppf': 'transfer',
-  'atm': 'cash', 'cash withdrawal': 'cash',
-};
-
-double? _moneyValue(String token) {
-  final double? value = double.tryParse(token.replaceAll(',', ''));
-  if (value == null) return null;
-  return (value * 100).roundToDouble() / 100;
-}
-
-/// Categorise a merchant name by keyword. Public so the UI can reuse it.
-String merchantCategory(String? name) {
-  if (name == null || name.isEmpty) return 'other';
-  final String low = name.toLowerCase();
-  for (final MapEntry<String, String> entry in _merchantCategories.entries) {
-    if (low.contains(entry.key)) return entry.value;
-  }
-  return 'other';
-}
-
-List<List<int>> _balanceSpans(String body) {
-  final List<List<int>> spans = <List<int>>[];
-  for (final RegExpMatch m in _balanceRe.allMatches(body)) {
-    spans.add(<int>[m.start, m.end]);
-  }
-  for (final RegExpMatch m in _balanceShortRe.allMatches(body)) {
-    spans.add(<int>[m.start, m.end]);
-  }
-  return spans;
-}
-
-/// Money value closest to the direction verb, ignoring balance clauses.
-double? _pickAmount(String body, int verbStart, int verbEnd) {
-  final List<List<int>> blocked = _balanceSpans(body);
-  final List<List<num>> candidates = <List<num>>[];
-  for (final RegExpMatch m in _moneyRe.allMatches(body)) {
-    final double? value = _moneyValue(m.group(1)!);
-    if (value == null) continue;
-    final int start = m.start;
-    final int end = m.end;
-    bool inside = false;
-    for (final List<int> span in blocked) {
-      if ((span[0] <= start && start < span[1]) || (span[0] < end && end <= span[1])) {
-        inside = true;
-        break;
-      }
-    }
-    if (inside) continue;
-    candidates.add(<num>[start, value]);
-  }
-  if (candidates.isEmpty) return null;
-
-  final List<List<num>> after = candidates.where((List<num> c) => c[0] >= verbStart).toList();
-  if (after.isNotEmpty) {
-    after.sort((List<num> a, List<num> b) => a[0].compareTo(b[0]));
-    return after.first[1].toDouble();
-  }
-  candidates.sort((List<num> a, List<num> b) => a[0].compareTo(b[0]));
-  return candidates.last[1].toDouble();
-}
-
-String? _extractAccount(String body) {
-  final RegExpMatch? card = _cardEndingRe.firstMatch(body);
-  if (card != null) return 'XX${card.group(1)}';
-  final RegExpMatch? m = _accountRe.firstMatch(body);
-  if (m == null) return null;
-  final String digits = m.group(1)!.replaceAll(RegExp(r'\D'), '');
-  if (digits.length < 2) return null;
-  final String tail = digits.length > 4 ? digits.substring(digits.length - 4) : digits;
-  return 'XX$tail';
-}
-
-const Set<String> _merchantStop = <String>{
-  'your', 'the', 'a', 'an', 'this', 'that', 'account', 'a/c', 'ac', 'card', 'on', 'via',
-  'for', 'from', 'to', 'at', 'today', 'avl', 'bal', 'balance', 'by', 'using', 'towards',
-  'you', 'and', 'with', 'has', 'have', 'been', 'is', 'was', 'successfully', 'now',
-  'ending', 'no', 'number', 'no.',
-};
-
-String _titleCase(String value) {
-  final List<String> parts = value.split(' ');
-  final List<String> out = <String>[];
-  for (final String part in parts) {
-    if (part.isEmpty) {
-      out.add(part);
-      continue;
-    }
-    out.add(part[0].toUpperCase() + (part.length > 1 ? part.substring(1).toLowerCase() : ''));
-  }
-  return out.join(' ');
-}
-
-bool _isUpper(String s) => s == s.toUpperCase() && s.toLowerCase() != s;
-bool _isLower(String s) => s == s.toLowerCase() && s.toUpperCase() != s;
-
-String _trimChars(String s, String chars) {
-  int start = 0;
-  int end = s.length;
-  while (start < end && chars.contains(s[start])) {
-    start++;
-  }
-  while (end > start && chars.contains(s[end - 1])) {
-    end--;
-  }
-  return s.substring(start, end);
-}
-
-/// Trim a merchant candidate down to something a human would recognise.
-String? _cleanMerchant(String? name) {
-  if (name == null || name.isEmpty) return null;
-  String cleaned = name.replaceAll(RegExp(r"[^A-Za-z0-9&.'\-\s]"), ' ');
-  List<String> words = cleaned.split(RegExp(r'\s+')).where((String w) => w.isNotEmpty).toList();
-  while (words.isNotEmpty &&
-      _merchantStop.contains(_trimChars(words.last.toLowerCase(), '.'))) {
-    words.removeLast();
-  }
-  while (words.isNotEmpty &&
-      _merchantStop.contains(_trimChars(words.first.toLowerCase(), '.'))) {
-    words.removeAt(0);
-  }
-  if (words.length > 3) words = words.sublist(0, 3);
-  if (words.isEmpty) return null;
-  final String joined = _trimChars(words.join(' '), ' .-');
-  if (joined.length < 2) return null;
-  if (RegExp(r'^[xX*\d]+$').hasMatch(joined)) return null;
-  return _tidyMerchant(joined);
-}
-
-String _tidyMerchant(String name) {
-  String cleaned = name.replaceAll(RegExp(r'\s+'), ' ').trim();
-  cleaned = _trimChars(cleaned, ' .,-/');
-  if (_isUpper(cleaned) && cleaned.length > 3) return _titleCase(cleaned);
-  if (_isLower(cleaned) && cleaned.length > 2) return _titleCase(cleaned);
-  return cleaned.length > 60 ? cleaned.substring(0, 60) : cleaned;
-}
-
-String? _extractMerchant(String body) {
-  final RegExpMatch? upiInfo = _upiInfoRe.firstMatch(body);
-  if (upiInfo != null) {
-    final String? name = _cleanMerchant(upiInfo.group(1));
-    if (name != null) return name;
-  }
-  final RegExpMatch? toVpa = RegExp(
-    r'\b(?:to|towards)\s+(?:vpa\s+|upi\s+id\s+)?([a-z0-9][a-z0-9._\-]{1,30})@([a-z]{2,20})\b',
-    caseSensitive: false,
-  ).firstMatch(body);
-  if (toVpa != null) {
-    final String? name = _cleanMerchant(toVpa.group(1)!.replaceAll('.', ' ').replaceAll('_', ' '));
-    if (name != null) return name;
-  }
-  final RegExpMatch? vpa = _vpaRe.firstMatch(body);
-  if (vpa != null) {
-    final String? name = _cleanMerchant(vpa.group(1)!.replaceAll('.', ' ').replaceAll('_', ' '));
-    if (name != null) return name;
-  }
-  for (final RegExpMatch m in _atMerchantRe.allMatches(body)) {
-    final String? name = _cleanMerchant(m.group(1));
-    if (name != null) return name;
-  }
-  return null;
-}
-
-/// Debit/credit event with amount, account, merchant, balance, category.
-Transaction? extractTransaction(String body, {required int nowMs}) {
-  if (body.isEmpty) return null;
-
-  final RegExpMatch? debit = _debitWords.firstMatch(body);
-  final RegExpMatch? credit = _creditWords.firstMatch(body);
-  if (debit == null && credit == null) return null;
-
-  String direction;
-  RegExpMatch verb;
-  if (debit != null && credit != null) {
-    // "Rs 500 debited... Rs 500 credited" happens on reversals; earliest wins.
-    direction = debit.start <= credit.start ? 'debit' : 'credit';
-    verb = direction == 'debit' ? debit : credit;
-  } else {
-    direction = debit != null ? 'debit' : 'credit';
-    verb = (debit ?? credit)!;
-  }
-
-  final double? amount = _pickAmount(body, verb.start, verb.end);
-  if (amount == null || amount <= 0) return null;
-
-  double? balance;
-  final RegExpMatch? bm = _balanceRe.firstMatch(body) ?? _balanceShortRe.firstMatch(body);
-  if (bm != null) balance = _moneyValue(bm.group(1)!);
-
-  final String? merchant = _extractMerchant(body);
-  final String? account = _extractAccount(body);
-  String category = merchantCategory(merchant);
-
-  if (direction == 'credit' && category == 'other') {
-    if (RegExp(r'\b(?:salary|payroll)\b', caseSensitive: false).hasMatch(body)) {
-      category = 'income';
-    } else if (RegExp(r'\b(?:refund|reversal|cashback)\b', caseSensitive: false).hasMatch(body)) {
-      category = 'income';
-    } else {
-      category = 'transfer';
-    }
-  }
-  if (direction == 'debit' && category == 'other') {
-    category = RegExp(r'\b(?:upi|imps|neft|rtgs|transfer)\b', caseSensitive: false).hasMatch(body)
-        ? 'transfer'
-        : 'other';
-  }
-
-  final int occurred = parseDate(body, bias: 'past') ?? nowMs;
-  final RegExpMatch? ref = _txnRefRe.firstMatch(body);
-
-  return Transaction(
-    direction: direction,
-    amount: amount,
-    currency: 'INR',
-    account: account,
-    merchant: merchant,
-    category: category,
-    balance: balance,
-    occurredAt: occurred,
-    ref: ref?.group(1),
-    raw: body.length > 500 ? body.substring(0, 500) : body,
-  );
-}
-
-// ---------------------------------------------------------------------------
 // reminders
 // ---------------------------------------------------------------------------
 
@@ -808,11 +518,7 @@ int? _reminderDue(String body, int nowMs) {
 }
 
 /// The first rupee amount in the message, if any.
-double? _firstMoney(String body) {
-  final RegExpMatch? m = _moneyRe.firstMatch(body);
-  if (m == null) return null;
-  return _moneyValue(m.group(1)!);
-}
+double? _firstMoney(String body) => firstRupeeAmount(body);
 
 final RegExp _billIssuerRe = RegExp(
   r'\b(?:your\s+)?([A-Za-z][A-Za-z&]{2,20}(?:\s+[A-Za-z][A-Za-z&]{2,20})?)\s+'
@@ -840,7 +546,7 @@ String? _billIssuer(String body) {
   final List<String> words = name
       .split(RegExp(r'\s+'))
       .where((String w) => w.isNotEmpty && !_issuerStop.contains(w.toLowerCase()))
-      .map((String w) => w == w.toLowerCase() ? _titleCase(w) : w)
+      .map((String w) => w == w.toLowerCase() ? titleCaseText(w) : w)
       .toList();
   if (words.isEmpty) return null;
   return words.join(' ');
@@ -956,7 +662,7 @@ Delivery? extractDelivery(String body, {required int nowMs}) {
   String? tracking;
   final RegExpMatch? m = _trackingRe.firstMatch(body);
   if (m != null) {
-    final String candidate = _trimChars(m.group(1)!.trim(), '-');
+    final String candidate = trimChars(m.group(1)!.trim(), '-');
     if (!RegExp(r'^\d{1,6}$').hasMatch(candidate)) tracking = candidate;
   }
   if (tracking == null) {
@@ -987,13 +693,13 @@ String? _deliveryMerchant(String body) {
   if (m != null) {
     final String name = m.group(1)!;
     if (!<String>{'the', 'your', 'order', 'delivery'}.contains(name.toLowerCase())) {
-      return _tidyMerchant(name);
+      return tidyMerchant(name);
     }
   }
   final RegExpMatch? shop = _shopRe.firstMatch(body);
   if (shop != null) {
     final String found = shop.group(1)!.toLowerCase();
-    if (_shopNames.contains(found)) return _tidyMerchant(found);
+    if (_shopNames.contains(found)) return tidyMerchant(found);
   }
   return null;
 }
@@ -1016,32 +722,6 @@ class CodeEntity {
   final double confidence;
 
   bool isExpired(int nowMs) => nowMs > expiresAt;
-}
-
-class Transaction {
-  const Transaction({
-    required this.direction,
-    required this.amount,
-    required this.currency,
-    required this.category,
-    required this.occurredAt,
-    this.account,
-    this.merchant,
-    this.balance,
-    this.ref,
-    this.raw,
-  });
-
-  final String direction; // debit | credit
-  final double amount;
-  final String currency;
-  final String? account;
-  final String? merchant;
-  final String category;
-  final double? balance;
-  final int occurredAt;
-  final String? ref;
-  final String? raw;
 }
 
 class Reminder {

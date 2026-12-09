@@ -25,6 +25,7 @@ import 'package:smsgrid/src/app_state.dart';
 import 'package:smsgrid/src/core/rules.dart';
 import 'package:smsgrid/src/data/store.dart';
 import 'package:smsgrid/src/ui/codes_screen.dart';
+import 'package:smsgrid/src/ui/compose_screen.dart';
 import 'package:smsgrid/src/ui/design.dart';
 import 'package:smsgrid/src/ui/inbox_screen.dart';
 import 'package:smsgrid/src/ui/money_screen.dart';
@@ -112,6 +113,26 @@ Future<AppState> seed() async {
       'sender': '+919845012345',
       'body': 'Are we still on for dinner on Saturday? Booked the usual place.',
       'ago': 3600000,
+    },
+    // Credit-card traffic, so the Cards strip and the card-payment line have
+    // something real to show.
+    <String, Object?>{
+      'sender': 'VM-ICICIB',
+      'body': 'Rs.100.00 spent on ICICI Bank Credit Card XX1234 on 07-Dec-26. '
+          'Avl Lmt: Rs.99,900.00. To block card call 18001080.',
+      'ago': 1800000,
+    },
+    <String, Object?>{
+      'sender': 'AD-IDFCFB',
+      'body': 'IDFC FIRST Bank Credit Card XX9999: Rs.1,200 spent at FLIPKART. '
+          'Available Limit: Rs.38,800.',
+      'ago': 7200000,
+    },
+    <String, Object?>{
+      'sender': 'VM-HDFCBK',
+      'body': 'ICICI Bank Credit Card XX1234: Payment of Rs.6,000.00 received. '
+          'Total Amount Due is now Rs.2,000.00.',
+      'ago': 9000000,
     },
   ];
   for (int i = 0; i < fresh.length; i++) {
@@ -250,6 +271,20 @@ void main() {
       'detail-390',
       kPhone,
       (BuildContext _) => MessageDetailScreen(state: state, message: txn),
+    );
+  });
+
+  testWidgets('compose', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    await shoot(
+      tester,
+      'compose-390',
+      kPhone,
+      (BuildContext _) => ComposeScreen(
+        state: state,
+        initialTo: '+91 98450 12345',
+        initialBody: 'Running late, reach in 15 minutes.',
+      ),
     );
   });
 

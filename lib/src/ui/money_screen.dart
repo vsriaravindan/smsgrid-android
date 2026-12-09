@@ -30,6 +30,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
   List<Map<String, Object?>> _merchants = <Map<String, Object?>>[];
   List<Map<String, Object?>> _transactions = <Map<String, Object?>>[];
   Map<String, Object?> _balance = <String, Object?>{};
+  List<Map<String, Object?>> _cards = <Map<String, Object?>>[];
   bool _loading = true;
 
   @override
@@ -53,6 +54,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
     final List<Map<String, Object?>> transactions =
         await widget.state.store.transactions(sinceMs: since);
     final Map<String, Object?> balance = await widget.state.store.latestBalance();
+    final List<Map<String, Object?>> cards = await widget.state.store.cardLimits();
     if (!mounted) return;
     setState(() {
       _summary = summary;
@@ -61,6 +63,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
       _merchants = merchants;
       _transactions = transactions;
       _balance = balance;
+      _cards = cards;
       _loading = false;
     });
   }
@@ -88,6 +91,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
     final double debit = ((_summary['debit'] as num?) ?? 0).toDouble();
     final double credit = ((_summary['credit'] as num?) ?? 0).toDouble();
     final double net = ((_summary['net'] as num?) ?? 0).toDouble();
+    final double cardPayments = ((_summary['card_payments'] as num?) ?? 0).toDouble();
     final int count = ((_summary['count'] as num?) ?? 0).toInt();
     final List<double> series = _dailySeries();
 
@@ -158,6 +162,27 @@ class _MoneyScreenState extends State<MoneyScreen> {
                                 ),
                               ],
                             ),
+                            if (cardPayments > 0) ...<Widget>[
+                              const SizedBox(height: 12),
+                              Row(
+                                children: <Widget>[
+                                  Icon(Icons.credit_card_rounded, size: 14, color: skin.accent2),
+                                  const SizedBox(width: 7),
+                                  Text('Paid to cards',
+                                      style: Typo.body(skin.textFaint, size: 11.5)),
+                                  const Spacer(),
+                                  Text(
+                                    money(cardPayments),
+                                    style: Typo.num(skin.textDim, size: 13, weight: FontWeight.w600),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Card bill payments are money out, but not spending.',
+                                style: Typo.body(skin.textFaint, size: 10.5),
+                              ),
+                            ],
                             if (_balance['balance'] != null) ...<Widget>[
                               const SizedBox(height: 14),
                               Hairline(opacity: 0.6),
@@ -170,7 +195,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
                                   Text(
                                     <String>[
                                       if ((_balance['account'] as String?)?.isNotEmpty == true)
-                                        'Balance after ${_balance['account']}',
+                                        'Account balance ${_balance['account']}',
                                       if ((_balance['account'] as String?)?.isNotEmpty != true)
                                         'Last reported balance',
                                     ].first,
@@ -203,6 +228,61 @@ class _MoneyScreenState extends State<MoneyScreen> {
                               height: 54,
                               highlightIndex: series.length - 1,
                             ),
+                          ),
+                        ),
+                      ],
+                      if (_cards.isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 18),
+                        const SectionHeader(
+                          title: 'Cards',
+                          caption: 'Available limit is credit, not a balance.',
+                        ),
+                        Glass(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Column(
+                            children: <Widget>[
+                              for (final Map<String, Object?> card in _cards)
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                                  child: Row(
+                                    children: <Widget>[
+                                      Icon(Icons.credit_card_rounded,
+                                          size: 15, color: skin.accent2),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: <Widget>[
+                                            Text(
+                                              '${card['account'] ?? 'Card'}',
+                                              style: Typo.body(skin.text, size: 13,
+                                                  weight: FontWeight.w500),
+                                            ),
+                                            Text(
+                                              '${dayLabel(((card['occurred_at'] as num?) ?? 0).toInt())}'
+                                              '${card['due_amount'] != null ? ' · due ${money((card['due_amount'] as num).toDouble())}' : ''}',
+                                              style: Typo.body(skin.textFaint, size: 10.5),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      Column(
+                                        crossAxisAlignment: CrossAxisAlignment.end,
+                                        children: <Widget>[
+                                          Text(
+                                            money((card['available_limit'] as num).toDouble()),
+                                            style: Typo.num(skin.text, size: 13,
+                                                weight: FontWeight.w600),
+                                          ),
+                                          Text('available',
+                                              style: Typo.body(skin.textFaint, size: 9.5)),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                       ],

@@ -15,6 +15,7 @@ import 'package:flutter/material.dart';
 
 import '../app_state.dart';
 import 'codes_screen.dart';
+import 'compose_screen.dart';
 import 'design.dart';
 import 'inbox_screen.dart';
 import 'money_screen.dart';
@@ -33,10 +34,46 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> {
   int _index = 0;
 
+  @override
+  void initState() {
+    super.initState();
+    widget.state.addListener(_onStateChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.state.removeListener(_onStateChanged);
+    super.dispose();
+  }
+
+  /// A `sms:` intent can arrive while the app is already open, so it is checked on
+  /// every state change rather than only at startup.
+  void _onStateChanged() {
+    final ({String to, String body})? pending = widget.state.pendingCompose;
+    if (pending == null || !mounted) return;
+    widget.state.clearComposeIntent();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ComposeScreen(
+            state: widget.state,
+            initialTo: pending.to,
+            initialBody: pending.body,
+          ),
+        ),
+      );
+    });
+  }
+
   static const List<_Dest> _destinations = <_Dest>[
     _Dest('Inbox', Icons.inbox_outlined, Icons.inbox_rounded),
     _Dest('Codes', Icons.password_outlined, Icons.password_rounded),
-    _Dest('Money', Icons.account_balance_wallet_outlined, Icons.account_balance_wallet_rounded),
+    _Dest(
+      'Money',
+      Icons.account_balance_wallet_outlined,
+      Icons.account_balance_wallet_rounded,
+    ),
     _Dest('Due', Icons.event_note_outlined, Icons.event_note_rounded),
     _Dest('Settings', Icons.tune_outlined, Icons.tune_rounded),
   ];

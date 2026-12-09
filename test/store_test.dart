@@ -430,6 +430,69 @@ void main() {
     });
   });
 
+  group('money model', () {
+    test('a card payment is not spending', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, 'Rs.100.00 spent on ICICI Bank Credit Card XX1234 on 07-Dec-26. '
+          'Avl Lmt: Rs.99,900.00.', at: now, id: 'cc_spend');
+      await add(store, 'ICICI Bank Credit Card XX1234: Payment of Rs.6,000.00 received. '
+          'Total Amount Due is now Rs.2,000.00.', at: now - 1000, id: 'cc_pay');
+
+      final Map<String, Object?> summary = await store.ledgerSummary();
+      expect(summary['debit'], 100.0, reason: 'only the spend counts as spending');
+      expect(summary['card_payments'], 6000.0);
+    });
+
+    test('a card limit is not a balance and never enters spending', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, 'Rs.100.00 spent on ICICI Bank Credit Card XX1234 on 07-Dec-26. '
+          'Available limit: Rs.99,900.00 (credit limit Rs.1,00,000.00).', at: now, id: 'limit');
+
+      final Map<String, Object?> summary = await store.ledgerSummary();
+      expect(summary['debit'], 100.0, reason: '₹100 spent, not ₹99,900');
+
+      final List<Map<String, Object?>> txn = await store.transactions();
+      expect((txn.single['available_limit'] as num).toDouble(), 99900.0);
+      expect(txn.single['balance'], isNull, reason: 'a limit is not a balance');
+      expect(txn.single['instrument'], 'credit_card');
+      expect(txn.single['kind'], 'spend');
+
+      expect(await store.latestBalance(), isEmpty, reason: 'no account balance was reported');
+      final List<Map<String, Object?>> limits = await store.cardLimits();
+      expect(limits, hasLength(1));
+      expect((limits.single['available_limit'] as num).toDouble(), 99900.0);
+    });
+
+    test('account balance and card limit are stored in separate columns', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, 'Kotak Bank: Rs.800 debited from your Kotak account XX5678 on 07-12-26. '
+          'Available Balance: Rs.5,400.', at: now, id: 'k');
+      await add(store, 'IDFC FIRST Bank Credit Card XX9999: Rs.1,200 spent at FLIPKART. '
+          'Available Limit: Rs.38,800.', at: now - 1000, id: 'i');
+
+      final Map<String, Object?> bal = await store.latestBalance();
+      expect((bal['balance'] as num).toDouble(), 5400.0);
+
+      final List<Map<String, Object?>> limits = await store.cardLimits();
+      expect(limits, hasLength(1));
+      expect((limits.single['available_limit'] as num).toDouble(), 38800.0);
+    });
+
+    test('merchant rollup ignores card payments', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, 'Rs 200 debited from A/c XX11 at SWIGGY', at: now, id: 's1');
+      await add(store, 'RBL Bank Credit Card XX5678: Payment of Rs.5,000 received.',
+          at: now - 1000, id: 'p1');
+      final List<Map<String, Object?>> spend = await store.merchantSpend();
+      expect(spend, hasLength(1));
+      expect((spend.single['amount'] as num).toDouble(), 200.0);
+    });
+  });
+
   group('counts', () {
     test('category counts describe the searched view, not the whole inbox', () async {
       final Store store = await freshStore();

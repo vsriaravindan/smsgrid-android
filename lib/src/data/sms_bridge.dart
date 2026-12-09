@@ -44,6 +44,14 @@ class SmsPermissionException implements Exception {
   String toString() => 'SmsPermissionException: $message';
 }
 
+/// Thrown when the platform refused to send a message.
+class SmsSendException implements Exception {
+  const SmsSendException(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
 class SmsBridge {
   SmsBridge({MethodChannel? channel})
       : _channel = channel ?? const MethodChannel('app.smsgrid/sms');
@@ -85,6 +93,33 @@ class SmsBridge {
       return const <DeviceSms>[];
     } on PlatformException {
       return const <DeviceSms>[];
+    }
+  }
+
+  /// A compose request handed over by a `sms:` / `smsto:` intent, once.
+  ///
+  /// Android sends these when the user taps a phone number, or when another app
+  /// asks to compose a message. Because SMSGrid can now be the default SMS app it
+  /// has to answer them.
+  Future<({String to, String body})?> consumeComposeIntent() async {
+    try {
+      final Map<dynamic, dynamic>? data =
+          await _channel.invokeMethod<Map<dynamic, dynamic>>('consumeComposeIntent');
+      if (data == null) return null;
+      return (to: '${data['to'] ?? ''}', body: '${data['body'] ?? ''}');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Send one SMS. Only ever called from a screen the user is looking at.
+  Future<void> sendSms({required String to, required String body}) async {
+    try {
+      await _channel.invokeMethod<void>('sendSms', <String, dynamic>{'to': to, 'body': body});
+    } on PlatformException catch (error) {
+      throw SmsSendException(error.message ?? 'Could not send the message');
     }
   }
 

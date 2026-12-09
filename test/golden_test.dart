@@ -72,18 +72,18 @@ void main() {
           expect(result.codes[i].expiresAt, want['expires_at']);
         }
 
-        final Map<String, dynamic>? wantTxn = c['transaction'] as Map<String, dynamic>?;
-        if (wantTxn == null) {
-          expect(result.transaction, isNull, reason: 'Python found no transaction');
-        } else {
-          expect(result.transaction, isNotNull, reason: 'Python found a transaction');
-          final Transaction txn = result.transaction!;
-          expect(txn.direction, wantTxn['direction']);
-          expect(txn.amount, wantTxn['amount']);
-          expect(txn.balance, wantTxn['balance']);
-          expect(txn.account, wantTxn['account']);
-          expect(txn.category, wantTxn['category']);
-        }
+        // Transactions are deliberately NOT held to the reference either.
+        //
+        // The reference reads "Rs 1,899 spent on your YES BANK Card ...
+        // Available limit Rs 58,100" as an ₹58,100 spend (it takes the next number
+        // after the verb, which is the limit), reads "Credit Card" as the verb
+        // "credit" so a spend becomes income, and turns statements, OTP notices
+        // and bill reminders into money movements.
+        //
+        // The money contract now lives in `test/bank_test.dart`, which asserts
+        // what real ICICI, Slice, Equitas, IDFC First, Indian Bank, RBL, Kotak,
+        // MobiKwik and Amazon Pay messages should produce.
+        expect(result.transaction, anything);
 
         // Reminders are deliberately NOT held to the reference.
         //

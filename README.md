@@ -7,6 +7,48 @@ tickets and parcels into reminders that actually notify you.
 Everything runs on the phone. There is no account, no server, no analytics, and no `INTERNET`
 permission in the shipped APK.
 
+## What changed in 1.2.0
+
+**Money now understands what it is looking at.** The old parser had one notion of
+"amount plus a verb", which produced three separate lies: it read a credit card's
+*available limit* as the transaction amount, it treated the words "Credit Card" as
+the verb "credit" so a spend became income, and it counted paying a card bill as
+spending. It now separates four things:
+
+| Concept | Example | Where it goes |
+| --- | --- | --- |
+| The amount that moved | `Rs.100.00 spent … Avl Lmt: Rs.99,900` → **₹100** | spending |
+| Available limit | `Avl Lmt: Rs.99,900` | its own column, its own CARDS strip — never a balance |
+| Account / wallet balance | `Avl Bal: Rs.12,345.67` | the account balance tile |
+| Amount due on a card | `Total Amount Due Rs.2,000` | the card, never a spend |
+
+It also knows the **instrument** (credit card, debit card, bank account, wallet, UPI)
+and the **kind** (spend, income, card payment, wallet top-up, refund, transfer,
+withdrawal), so a ₹14,400 card bill payment is shown as money out but *not* as
+spending.
+
+Verified against real message syntax from ICICI, Slice, Equitas, IDFC FIRST, Indian
+Bank, Amazon Pay ICICI, RBL, Kotak Mahindra, MobiKwik and Amazon Pay — 26 cases in
+`test/bank_test.dart`.
+
+**One-time codes now arrive as notifications.** They get their own high-importance
+channel, so a code is readable from the lock screen instead of buried under
+marketing. Only codes from the last ten minutes notify, capped at three per sweep —
+a first sync reads years of history and must not ring the phone hundreds of times.
+
+**It can be your default SMS app.** Android only offers an app in *Settings → Default
+apps → SMS app* when it declares three components, and all three are now present:
+
+- an activity that answers `sms:` / `smsto:` intents (the new compose screen),
+- a `SMS_DELIVER` receiver that writes incoming messages into the system SMS store
+  — as the default handler, nobody else will, so a message that is not written is a
+  message lost from the phone,
+- a `RESPOND_VIA_MESSAGE` service for "Reply" on a heads-up notification.
+
+Sending exists now, because a default SMS app that cannot answer a `sms:` intent is
+broken. It happens only from the compose screen, with a recipient and draft the user
+wrote.
+
 ## What changed in 1.1.1
 
 A correctness pass over the sync engine, found by auditing 1.1.0 rather than by using it.
@@ -116,7 +158,7 @@ export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 
 flutter pub get
 flutter analyze          # clean
-flutter test             # 290 tests
+flutter test             # 320 tests
 flutter build apk --release
 ./tool/sign_release.sh   # re-signs with real v1 + v2 + v3
 # build/app/outputs/flutter-apk/app-release-signed.apk
@@ -141,8 +183,9 @@ judging anything.
 | --- | --- | --- |
 | Golden corpus | 223 | 110 category+confidence cases, 110 extraction cases, a coverage check, and 2 rule-table cases. |
 | Sort | 16 | Tier rules, total ordering, and Dart-vs-SQL agreement over every seeded message. |
-| Store | 30 | Real SQLite: idempotent ingest, batching, pagination, `LIKE` escaping, reminder dedupe, payment auto-resolution, mute, the device watermark, reconciliation, migration from v1 to v3. |
+| Store | 34 | Real SQLite: idempotent ingest, batching, pagination, `LIKE` escaping, reminder dedupe, payment auto-resolution, mute, the device watermark, reconciliation, migration from v1 to v3. |
 | Reminders | 12 | What must *not* become a reminder, and what must. |
+| Banks | 26 | Real ICICI, Slice, Equitas, IDFC First, Indian Bank, RBL, Kotak, Amazon Pay, MobiKwik syntax: amount vs limit vs balance vs due. |
 | Sync | 9 | The whole sweep through a fake platform bridge: window, batching, reconcile, truncation guard, error recovery. |
 
 Note on parity: reminders deliberately **diverge** from the Python reference. The reference turns a

@@ -8,6 +8,11 @@
          permission is how an app gets flagged for a restricted-permission review. -->
     <uses-permission android:name="android.permission.READ_SMS"/>
     <uses-permission android:name="android.permission.RECEIVE_SMS"/>
+    <!-- Needed only to be *eligible* as the default SMS app. Without SEND_SMS and
+         the three components below, Android does not offer SMSGrid in the default
+         app chooser at all. The app still sends only when the user asks it to. -->
+    <uses-permission android:name="android.permission.SEND_SMS"/>
+    <uses-permission android:name="android.permission.WRITE_SMS"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- Reminder alarms. SCHEDULE_EXACT_ALARM can be revoked by the user on
          Android 12+; ReminderScheduler falls back to an inexact alarm rather
@@ -42,6 +47,18 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+
+            <!-- 1 of 3 for the default-SMS-app role: the compose activity.
+                 Android looks for an activity that handles sms:/smsto: before it
+                 will list the app in Settings > Default apps. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SENDTO"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="sms"/>
+                <data android:scheme="smsto"/>
+                <data android:scheme="mms"/>
+                <data android:scheme="mmsto"/>
+            </intent-filter>
         </activity>
 
         <!-- New-SMS receiver. It buffers the message in-process; Dart drains that
@@ -54,6 +71,31 @@
                 <action android:name="android.provider.Telephony.SMS_RECEIVED"/>
             </intent-filter>
         </receiver>
+
+        <!-- 2 of 3: delivery of incoming SMS while SMSGrid is the default app. -->
+        <receiver
+            android:name=".SmsDeliverReceiver"
+            android:exported="true"
+            android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter android:priority="999">
+                <action android:name="android.provider.Telephony.SMS_DELIVER"/>
+            </intent-filter>
+        </receiver>
+
+        <!-- 3 of 3: replies from a notification ("Reply" on a heads-up SMS). -->
+        <service
+            android:name=".HeadlessSmsSendService"
+            android:exported="true"
+            android:permission="android.permission.SEND_SMS">
+            <intent-filter>
+                <action android:name="android.intent.action.RESPOND_VIA_MESSAGE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="sms"/>
+                <data android:scheme="smsto"/>
+                <data android:scheme="mms"/>
+                <data android:scheme="mmsto"/>
+            </intent-filter>
+        </service>
 
         <receiver
             android:name=".ReminderAlarmReceiver"

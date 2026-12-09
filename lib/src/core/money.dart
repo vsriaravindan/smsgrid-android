@@ -1,0 +1,671 @@
+/// Money events from Indian transactional SMS.
+///
+/// A single "amount plus a verb" is not enough to describe what happened in a
+/// bank SMS, and treating it that way produced three separate lies:
+///
+///  * `Rs.100 spent on ICICI Bank Credit Card XX1234. Avl Lmt: Rs.99,900` was read
+///    as a **debit of ₹99,900** — because the real amount sits *before* the verb
+///    and the parser took the next number it found, which was the available
+///    limit. The limit is not money the user spent.
+///  * `ICICI Bank Credit Card XX1234: Rs 1,499 spent at AMAZON` was read as a
+///    **credit**, because the words "Credit Card" contain the word "credit" and
+///    appeared before the verb.
+///  * `Payment of Rs 5,000 received on your Credit Card` was read as a **debit
+///    spend**, so paying a card bill inflated the month's spending.
+///
+/// So this module separates four things the old code conflated:
+///
+///  * **instrument** — credit card, debit card, bank account, wallet, UPI;
+///  * **kind** — spend, income, card payment, wallet top-up, refund, transfer;
+///  * **the amount that moved**, found by proximity to the verb on either side;
+///  * **the numbers that are not the amount** — available limit, account
+///    balance, total amount due — each extracted into its own field.
+///
+/// The technique that makes the verb search honest is [_mask]: before looking for
+/// verbs, every instrument phrase and every non-transaction clause is blanked out
+/// with spaces *of the same length*, so indices still line up with the original
+/// text. "Credit Card" stops pretending to be the verb "credit".
+library;
+
+// ---------------------------------------------------------------------------
+// rupee amounts
+// ---------------------------------------------------------------------------
+
+const String _moneyPrefix =
+    r'(?:₹|(?<![a-z])rs\.?\s*|(?<![a-z])inr\s*|(?<![a-z])rupees\s*)';
+// The trailing lookahead is load-bearing. Without it the Indian-grouping
+// alternative matches a *prefix*: "Rs 99900" parsed as 999, and "Rs 1200" as 120,
+// because the engine happily accepts the first, shorter branch and never
+// backtracks to the plain-number branch.
+const String _amountPattern =
+    r'([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?![0-9])';
+
+/// `Rs 1,499.00`, `₹499`, `INR 24,500` — the only shape of money this app accepts.
+///
+/// The rupee prefix is required. Indian bank SMS are full of bare numbers —
+/// reference ids, card tails, `call 18001080`, dates like `07-Dec-26` — and a
+/// pattern that accepts a bare number will eventually pick one of them.
+final RegExp rupeeAmountRe = RegExp(
+  '$_moneyPrefix$_amountPattern',
+  caseSensitive: false,
+);
+
+double? moneyValue(String token) {
+  final double? value = double.tryParse(token.replaceAll(',', ''));
+  if (value == null) return null;
+  return (value * 100).roundToDouble() / 100;
+}
+
+/// The first rupee amount in [text], if any.
+double? firstRupeeAmount(String text) {
+  final RegExpMatch? m = rupeeAmountRe.firstMatch(text);
+  if (m == null) return null;
+  return moneyValue(m.group(1)!);
+}
+
+// ---------------------------------------------------------------------------
+// the four quantities
+// ---------------------------------------------------------------------------
+
+/// Text that introduces a number which is **not** the transaction amount.
+///
+/// Masked away before the amount search, and parsed separately afterwards.
+// These patterns interpolate `_moneyPrefix` and `_amountPattern`, so they are
+// ordinary strings, not raw ones: inside `r'...'` the `$` is literal and the
+// pattern would look for the text "$_moneyPrefix" instead of a rupee sign.
+//
+// `_link` is the bit Indian banks put between a label and its number:
+// "Available limit **is** Rs 99900", "Total Amount Due **is now** Rs 2000",
+// "Balance **:** Rs 4500". Without it the label matches and the amount does not.
+const String _link = r'\s*(?:(?:is|now|of|be|remains)\s+)*[:=]?\s*';
+
+final RegExp _availableLimitRe = RegExp(
+  // The word after "available" must be limit/lmt. Allowing an optional
+  // `bal(ance)?` here made "Available Balance: Rs 5,400" report both a balance and
+  // a credit limit of the same number.
+  '(?:available|avl|avail)\\s*(?:credit\\s*)?(?:limit|lmt)\\b$_link'
+  '$_clauseAmount',
+  caseSensitive: false,
+);
+final RegExp _creditLimitRe = RegExp(
+  'credit\\s*limit\\b$_link$_clauseAmount',
+  caseSensitive: false,
+);
+final RegExp _balanceClauseRe = RegExp(
+  '(?:available|avl|avail|closing|current|updated|ledger|remaining|wallet)\\s*'
+  '(?:balance|bal)\\b$_link$_clauseAmount',
+  caseSensitive: false,
+);
+final RegExp _shortBalanceRe = RegExp(
+  // "Balance: Rs 6,900" and "Bal: Rs 4,500" are the same field; requiring the
+  // bare token "bal" missed the spelled-out word.
+  '\\bbal(?:ance)?\\b$_link$_clauseAmount',
+  caseSensitive: false,
+);
+final RegExp _dueClauseRe = RegExp(
+  '(?:total|minimum|min)\\s*(?:amount|amt)?\\s*due\\b$_link$_clauseAmount',
+  caseSensitive: false,
+);
+
+/// Amounts that appear *behind a label* may omit the rupee sign.
+///
+/// "Avl Bal 45,000" and "minimum due 921" are common, and the label is a strong
+/// enough anchor to make a bare number safe. The transaction amount itself still
+/// requires the sign: without an anchor, "call 18001080" and card tails are just
+/// numbers.
+const String _clauseAmount = '(?:$_moneyPrefix)?$_amountPattern';
+
+double? _amountOf(RegExpMatch m) => moneyValue(m.group(1)!);
+
+/// Available credit remaining on a card. Never a balance.
+double? availableLimitOf(String body) {
+  final RegExpMatch? m = _availableLimitRe.firstMatch(body) ?? _creditLimitRe.firstMatch(body);
+  if (m == null) return null;
+  return _amountOf(m);
+}
+
+/// Account or wallet balance after the movement.
+double? balanceOf(String body) {
+  final RegExpMatch? m = _balanceClauseRe.firstMatch(body) ?? _shortBalanceRe.firstMatch(body);
+  if (m == null) return null;
+  return _amountOf(m);
+}
+
+/// Total amount due on a credit card. Not a balance and not a spend.
+double? dueAmountOf(String body) {
+  final RegExpMatch? m = _dueClauseRe.firstMatch(body);
+  if (m == null) return null;
+  return _amountOf(m);
+}
+
+// ---------------------------------------------------------------------------
+// masking
+// ---------------------------------------------------------------------------
+
+/// Phrases replaced by spaces before verb and amount detection.
+///
+/// Length is preserved so a match found in the masked string indexes the same
+/// span in the original. The list is ordered: "credit card" must go before the
+/// bare word "card", and both before any clause that mentions a limit.
+final List<RegExp> _maskPatterns = <RegExp>[
+  // Instrument names, which shadow the verbs.
+  RegExp(r'(?:credit|debit)[\s-]*card', caseSensitive: false),
+  RegExp(r'amazon\s*pay\s*(?:icici\s*bank\s*)?(?:credit\s*)?card', caseSensitive: false),
+  RegExp(r'\b(?:one\s*card|slice\s*card|simpl|cred)\b', caseSensitive: false),
+  RegExp(r'\bcard\b', caseSensitive: false),
+  // Card tails: "XX1234", "ending 4321", "** 1234".
+  RegExp(r'\b(?:xx+|\*{2,}|ending(?:\s*with)?)\s*\d{2,4}\b', caseSensitive: false),
+  // Numbers that are not the amount.
+  _availableLimitRe,
+  _creditLimitRe,
+  _dueClauseRe,
+  _balanceClauseRe,
+  _shortBalanceRe,
+  // Statement noise that carries digits.
+  RegExp(r'\bcall\s+\d{6,}', caseSensitive: false),
+];
+
+String _mask(String body) {
+  final List<int> chars = body.codeUnits.toList(growable: false);
+  final List<int> out = List<int>.from(chars);
+  for (final RegExp pattern in _maskPatterns) {
+    for (final RegExpMatch m in pattern.allMatches(body)) {
+      for (int i = m.start; i < m.end; i++) {
+        out[i] = 0x20;
+      }
+    }
+  }
+  return String.fromCharCodes(out);
+}
+
+// ---------------------------------------------------------------------------
+// verbs
+// ---------------------------------------------------------------------------
+
+final RegExp _debitVerbs = RegExp(
+  r'\b(?:debited|debit|spent|withdrawn|withdrawal|paid|payment\s+of|purchases?|purchased|'
+  r'transferred|transfer\s+of|sent|deducted|charged|used\s+for|dr)\b',
+  caseSensitive: false,
+);
+
+final RegExp _creditVerbs = RegExp(
+  r'\b(?:credited|credit|received|deposited|refund(?:ed)?|reversed|cashback|'
+  r'salary|added\s+to|cr)\b',
+  caseSensitive: false,
+);
+
+// ---------------------------------------------------------------------------
+// instruments and kinds
+// ---------------------------------------------------------------------------
+
+const List<String> _cardBrands = <String>[
+  'slice', 'onecard', 'one card', 'simpl', 'cred', 'fibe', 'uni card',
+];
+
+const List<String> _walletBrands = <String>[
+  'mobikwik', 'amazon pay', 'paytm', 'freecharge', 'phonepe wallet', 'jiowallet',
+];
+
+/// UPI handles Indian banks actually issue. A bare `@anything` is an email.
+final RegExp _upiRe = RegExp(
+  r'\bupi\b|@(?:ybl|oksbi|okhdfcbank|okicici|okaxis|apl|ibl|axl|paytm)',
+);
+
+/// Which rail the money moved on.
+enum Instrument {
+  creditCard('credit_card'),
+  debitCard('debit_card'),
+  account('account'),
+  wallet('wallet'),
+  upi('upi'),
+  unknown('unknown');
+
+  const Instrument(this.wire);
+  final String wire;
+}
+
+Instrument instrumentOf(String body) {
+  final String low = body.toLowerCase();
+  final bool saysCreditCard = RegExp(r'credit[\s-]*card').hasMatch(low);
+  final bool saysDebitCard = RegExp(r'debit[\s-]*card').hasMatch(low);
+  final bool brandCard = _cardBrands.any((String b) => low.contains(b));
+  final bool wallet = _walletBrands.any((String b) => low.contains(b));
+
+  if (saysCreditCard) return Instrument.creditCard;
+  if (saysDebitCard) return Instrument.debitCard;
+  // "Slice Card", "Amazon Pay ICICI Bank Credit Card" arrive without the literal
+  // words; the brand plus "card" is enough to know it is a card.
+  if (brandCard && low.contains('card')) return Instrument.creditCard;
+  if (wallet) return Instrument.wallet;
+  // An account debit that merely *used* UPI is an account movement; only a
+  // message with no account reference is a pure UPI transfer.
+  if (RegExp(r'\b(?:a/?c|acc(?:ount)?|acct)\b').hasMatch(low)) return Instrument.account;
+  if (_upiRe.hasMatch(low)) return Instrument.upi;
+  // A bare issuer plus "credit limit" implies a card even without the word.
+  if (availableLimitOf(body) != null) return Instrument.creditCard;
+  return Instrument.unknown;
+}
+
+/// Why the money moved.
+///
+/// `cardPayment` is its own kind on purpose: paying a card bill must not count as
+/// spending, or a month with one ₹50,000 bill payment looks like a spending spree.
+enum TxKind {
+  spend('spend'),
+  income('income'),
+  cardPayment('card_payment'),
+  refund('refund'),
+  transfer('transfer'),
+  withdrawal('withdrawal'),
+  walletTopup('wallet_topup');
+
+  const TxKind(this.wire);
+  final String wire;
+}
+
+TxKind kindOf({
+  required String body,
+  required String direction,
+  required Instrument instrument,
+}) {
+  final String low = body.toLowerCase();
+  // "Payment of Rs 5,000 received on your Credit Card" is a bill payment, not a
+  // purchase: counting it as spend makes one card payment look like a spree.
+  if (instrument == Instrument.creditCard &&
+      RegExp(r'\bpayment\b').hasMatch(low) &&
+      !RegExp(r'\b(?:spent|purchase[sd]?)\b').hasMatch(low)) {
+    return TxKind.cardPayment;
+  }
+  if (direction == 'credit') {
+    if (instrument == Instrument.creditCard) return TxKind.cardPayment;
+    if (RegExp(r'\brefund(?:ed)?\b|\breversal\b|\bcashback\b').hasMatch(low)) {
+      return TxKind.refund;
+    }
+    if (instrument == Instrument.wallet) return TxKind.walletTopup;
+    if (RegExp(r'\bsalary\b|\binterest\b|\bdividend\b').hasMatch(low)) return TxKind.income;
+    return TxKind.income;
+  }
+  if (RegExp(r'\batm\b|\bcash\s+withdrawal\b|\bwithdrawn\b').hasMatch(low)) {
+    return TxKind.withdrawal;
+  }
+  if (RegExp(r'\bneft\b|\bimps\b|\brtgs\b').hasMatch(low) &&
+      RegExp(r'\btransfer(?:red)?\b').hasMatch(low)) {
+    return TxKind.transfer;
+  }
+  return TxKind.spend;
+}
+
+/// The rail name: `upi`, `card`, `wallet`, `netbanking`, `atm`, `auto_debit`.
+String? methodOf(String body) {
+  final String low = body.toLowerCase();
+  if (RegExp(r'\bupi\b|@(?:ybl|oksbi|okhdfcbank|okicici|okaxis|apl|paytm)\b').hasMatch(low)) {
+    return 'upi';
+  }
+  if (RegExp(r'\batm\b').hasMatch(low)) return 'atm';
+  if (RegExp(r'\bneft\b').hasMatch(low)) return 'neft';
+  if (RegExp(r'\bimps\b').hasMatch(low)) return 'imps';
+  if (RegExp(r'\bautopay\b|\bauto[-\s]?debit\b|\bsi\b|\bstanding\s+instruction\b').hasMatch(low)) {
+    return 'auto_debit';
+  }
+  if (RegExp(r'\bnet\s?banking\b|\binternet\s?banking\b').hasMatch(low)) return 'netbanking';
+  if (RegExp(r'\bcard\b|\bpos\b|\becom\b').hasMatch(low)) return 'card';
+  if (_walletBrands.any((String b) => low.contains(b))) return 'wallet';
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// merchant / counterparty
+// ---------------------------------------------------------------------------
+
+/// Brand keyword → spend category. First hit wins, so specific brands come first.
+const Map<String, String> merchantCategories = <String, String>{
+  // food
+  'swiggy': 'food', 'zomato': 'food', 'domino': 'food', 'eatfit': 'food', 'box8': 'food',
+  'blinkit': 'food', 'zepto': 'food', 'bigbasket': 'food', 'instamart': 'food', 'dunzo': 'food',
+  'starbucks': 'food', 'kfc': 'food', 'mcdonald': 'food', 'burger': 'food', 'pizza': 'food',
+  'cafe': 'food', 'restaurant': 'food', 'bakery': 'food', 'haldiram': 'food', 'chai': 'food',
+  // shopping
+  'amazon': 'shopping', 'flipkart': 'shopping', 'myntra': 'shopping', 'ajio': 'shopping',
+  'nykaa': 'shopping', 'meesho': 'shopping', 'snapdeal': 'shopping', 'tatacliq': 'shopping',
+  'croma': 'shopping', 'reliance': 'shopping', 'ikea': 'shopping', 'decathlon': 'shopping',
+  'lifestyle': 'shopping', 'shoppers stop': 'shopping', 'firstcry': 'shopping',
+  // travel
+  'uber': 'travel', 'ola': 'travel', 'rapido': 'travel', 'irctc': 'travel', 'indigo': 'travel',
+  'air india': 'travel', 'vistara': 'travel', 'spicejet': 'travel', 'akasa': 'travel',
+  'redbus': 'travel', 'makemytrip': 'travel', 'goibibo': 'travel', 'cleartrip': 'travel',
+  'ixigo': 'travel', 'yatra': 'travel', 'oyo': 'travel',
+  // utilities
+  'jio': 'utilities', 'airtel': 'utilities', 'vodafone': 'utilities', 'vi ': 'utilities',
+  'bsnl': 'utilities', 'bescom': 'utilities', 'electricity': 'utilities', 'gas bill': 'utilities',
+  'broadband': 'utilities', 'act fibernet': 'utilities', 'tata power': 'utilities',
+  // entertainment
+  'netflix': 'entertainment', 'hotstar': 'entertainment', 'spotify': 'entertainment',
+  'prime video': 'entertainment', 'sonyliv': 'entertainment', 'zee5': 'entertainment',
+  'bookmyshow': 'entertainment', 'pvr': 'entertainment', 'inox': 'entertainment',
+  'youtube': 'entertainment', 'google one': 'entertainment',
+  // income
+  'salary': 'income', 'interest': 'income', 'dividend': 'income', 'refund': 'income',
+  // health
+  'apollo': 'health', 'pharmeasy': 'health', '1mg': 'health', 'practo': 'health',
+  'hospital': 'health', 'pharmacy': 'health', 'cult': 'health', 'netmeds': 'health',
+  // education
+  'byju': 'education', 'unacademy': 'education', 'coursera': 'education', 'udemy': 'education',
+  'school': 'education', 'college': 'education', 'vedantu': 'education',
+  // fuel
+  'indian oil': 'fuel', 'iocl': 'fuel', 'bpcl': 'fuel', 'hp petrol': 'fuel', 'shell': 'fuel',
+  'petrol': 'fuel', 'fuel': 'fuel',
+  // finance
+  'zerodha': 'transfer', 'groww': 'transfer', 'upstox': 'transfer', 'mutual fund': 'transfer',
+  'sip': 'transfer', 'nps': 'transfer', 'ppf': 'transfer',
+  'credit card bill': 'transfer', 'card payment': 'transfer',
+  // cash
+  'atm': 'cash', 'cash withdrawal': 'cash',
+};
+
+/// Words that end a merchant name. Without this, `SWIGGY. Available limit` yields a
+/// merchant called "SWIGGY. Available".
+const Set<String> _merchantStop = <String>{
+  'available', 'avl', 'avail', 'limit', 'lmt', 'balance', 'bal', 'total', 'due',
+  'amount', 'amt', 'min', 'minimum', 'is', 'now', 'by', 'for', 'from', 'to', 'at',
+  'on', 'via', 'your', 'the', 'a', 'an', 'this', 'that', 'and', 'with', 'has',
+  'have', 'been', 'was', 'successfully', 'ending', 'no', 'number',
+  'account', 'acct', 'a/c', 'card', 'wallet', 'txn', 'transaction', 'ref', 'upi',
+  'bank', 'credit', 'debit', 'please', 'call', 'sms', 'info', 'not', 'you',
+};
+
+String titleCaseText(String value) {
+  final List<String> parts = value.split(' ');
+  final List<String> out = <String>[];
+  for (final String part in parts) {
+    if (part.isEmpty) {
+      out.add(part);
+      continue;
+    }
+    out.add(part[0].toUpperCase() + (part.length > 1 ? part.substring(1).toLowerCase() : ''));
+  }
+  return out.join(' ');
+}
+
+bool _isUpper(String s) => s == s.toUpperCase() && s.toLowerCase() != s;
+bool _isLower(String s) => s == s.toLowerCase() && s.toUpperCase() != s;
+
+String trimChars(String s, String chars) {
+  int start = 0;
+  int end = s.length;
+  while (start < end && chars.contains(s[start])) {
+    start++;
+  }
+  while (end > start && chars.contains(s[end - 1])) {
+    end--;
+  }
+  return s.substring(start, end);
+}
+
+/// Trim a merchant candidate down to something a human would recognise.
+String? _cleanMerchant(String? name) {
+  if (name == null || name.isEmpty) return null;
+  final String cleaned = name.replaceAll(RegExp(r"[^A-Za-z0-9&'\-.\s]"), ' ');
+  final List<String> words = cleaned
+      .split(RegExp(r'\s+'))
+      .where((String w) => w.isNotEmpty)
+      .toList();
+
+  // Cut at the first stop word rather than only trimming the ends: the capture is
+  // greedy and routinely runs into the next clause.
+  final List<String> kept = <String>[];
+  for (final String word in words) {
+    final String bare = trimChars(word.toLowerCase(), '.-');
+    if (_merchantStop.contains(bare)) break;
+    kept.add(word);
+    if (kept.length == 3) break;
+  }
+  if (kept.isEmpty) return null;
+  final String joined = trimChars(kept.join(' '), ' .-');
+  if (joined.length < 2) return null;
+  if (RegExp(r'^[xX*\d]+$').hasMatch(joined)) return null;
+  return tidyMerchant(joined);
+}
+
+String tidyMerchant(String name) {
+  String cleaned = name.replaceAll(RegExp(r'\s+'), ' ').trim();
+  cleaned = trimChars(cleaned, ' .,-/');
+  if (_isUpper(cleaned) && cleaned.length > 3) return titleCaseText(cleaned);
+  if (_isLower(cleaned) && cleaned.length > 2) return titleCaseText(cleaned);
+  return cleaned.length > 60 ? cleaned.substring(0, 60) : cleaned;
+}
+
+final RegExp _vpaRe =
+    RegExp(r'\b([a-z0-9][a-z0-9._\-]{1,30})@([a-z]{2,20})\b', caseSensitive: false);
+final RegExp _upiInfoRe = RegExp(
+  r'\bUPI\s*/\s*[A-Z0-9]+\s*/\s*[A-Z0-9]+\s*/\s*([A-Za-z0-9 _\-]{2,40})',
+  caseSensitive: false,
+);
+final RegExp _atMerchantRe = RegExp(
+  // '.' is deliberately not in the character class: it lets the capture run from
+  // "SWIGGY." into the next sentence.
+  r"\b(?:at|to|towards|from)\s+((?:[A-Z][A-Za-z0-9&'\-]*)(?:\s+[A-Z][A-Za-z0-9&'\-]*){0,2})",
+);
+
+String? _extractMerchant(String body) {
+  final RegExpMatch? upiInfo = _upiInfoRe.firstMatch(body);
+  if (upiInfo != null) {
+    final String? name = _cleanMerchant(upiInfo.group(1));
+    if (name != null) return name;
+  }
+  final RegExpMatch? toVpa = RegExp(
+    r'\b(?:to|towards)\s+(?:vpa\s+|upi\s+id\s+)?([a-z0-9][a-z0-9._\-]{1,30})@([a-z]{2,20})\b',
+    caseSensitive: false,
+  ).firstMatch(body);
+  if (toVpa != null) {
+    final String? name = _cleanMerchant(toVpa.group(1)!.replaceAll('.', ' ').replaceAll('_', ' '));
+    if (name != null) return name;
+  }
+  final RegExpMatch? vpa = _vpaRe.firstMatch(body);
+  if (vpa != null) {
+    final String? name = _cleanMerchant(vpa.group(1)!.replaceAll('.', ' ').replaceAll('_', ' '));
+    if (name != null) return name;
+  }
+  for (final RegExpMatch m in _atMerchantRe.allMatches(body)) {
+    final String? name = _cleanMerchant(m.group(1));
+    if (name != null) return name;
+  }
+  return null;
+}
+
+String merchantCategory(String? name) {
+  if (name == null || name.isEmpty) return 'other';
+  final String low = name.toLowerCase();
+  for (final MapEntry<String, String> entry in merchantCategories.entries) {
+    if (low.contains(entry.key)) return entry.value;
+  }
+  return 'other';
+}
+
+// ---------------------------------------------------------------------------
+// accounts
+// ---------------------------------------------------------------------------
+
+final RegExp _accountRe = RegExp(
+  r'\b(?:a/?c|acc(?:ount)?|acct|card)\s*(?:no\.?|number)?\s*[:#]?\s*'
+  r'(?:ending\s*(?:with\s*)?|xx+|\*+|\.\.\.?)*\s*([0-9]{2,4}|[xX*]{2,6}[0-9]{2,4})\b',
+  caseSensitive: false,
+);
+final RegExp _cardEndingRe = RegExp(
+  r'\b(?:card|cc)\s*(?:no\.?)?\s*(?:ending\s*(?:with\s*)?|xx+|\*+)\s*([0-9]{4})\b',
+  caseSensitive: false,
+);
+
+String? _extractAccount(String body) {
+  final RegExpMatch? card = _cardEndingRe.firstMatch(body);
+  if (card != null) return 'XX${card.group(1)}';
+  final RegExpMatch? m = _accountRe.firstMatch(body);
+  if (m == null) return null;
+  final String digits = m.group(1)!.replaceAll(RegExp(r'\D'), '');
+  if (digits.length < 2) return null;
+  final String tail = digits.length > 4 ? digits.substring(digits.length - 4) : digits;
+  return 'XX$tail';
+}
+
+final RegExp _txnRefRe = RegExp(
+  r'\b(?:txn|ref|rrn|utr|upi)\s*(?:id|no\.?|ref)?\s*[:#]?\s*([A-Z0-9]{8,24})',
+  caseSensitive: false,
+);
+
+// ---------------------------------------------------------------------------
+// the model and the entry point
+// ---------------------------------------------------------------------------
+
+/// One money movement, with the things that are *not* the amount kept apart.
+class Transaction {
+  const Transaction({
+    required this.direction,
+    required this.kind,
+    required this.instrument,
+    required this.amount,
+    required this.currency,
+    required this.category,
+    required this.occurredAt,
+    this.method,
+    this.account,
+    this.merchant,
+    this.balance,
+    this.availableLimit,
+    this.dueAmount,
+    this.ref,
+    this.raw,
+  });
+
+  /// `debit` = money left the user, `credit` = money arrived.
+  final String direction;
+
+  /// Why it moved: spend, income, cardPayment, refund, transfer, withdrawal,
+  /// walletTopup. A card payment is not a spend.
+  final String kind;
+
+  /// `credit_card`, `debit_card`, `account`, `wallet`, `upi`, `unknown`.
+  final String instrument;
+
+  final double amount;
+  final String currency;
+  final String? method;
+  final String? account;
+  final String? merchant;
+  final String category;
+
+  /// Account or wallet balance after the movement. Never a card limit.
+  final double? balance;
+
+  /// Remaining credit on a card. Never a balance.
+  final double? availableLimit;
+
+  /// Total amount due on a card. Never a spend.
+  final double? dueAmount;
+
+  final int occurredAt;
+  final String? ref;
+  final String? raw;
+
+  bool get isCard => instrument == 'credit_card' || instrument == 'debit_card';
+  bool get isSpend => direction == 'debit' && kind == 'spend';
+}
+
+/// Parse one money movement out of [body], or null if it is not one.
+///
+/// [occurredAt] is the timestamp to record; the caller owns date parsing so this
+/// module has no dependency on the date code and no cycle with `extract.dart`.
+Transaction? extractTransaction(
+  String body, {
+  required int nowMs,
+  int? occurredAt,
+}) {
+  if (body.isEmpty) return null;
+
+  // Read the non-amount quantities from the original text, then work on a masked
+  // copy so they cannot be mistaken for the amount and instrument names cannot be
+  // mistaken for verbs.
+  final double? availableLimit = availableLimitOf(body);
+  final double? balance = balanceOf(body);
+  final double? dueAmount = dueAmountOf(body);
+  final String masked = _mask(body);
+
+  final RegExpMatch? debit = _debitVerbs.firstMatch(masked);
+  final RegExpMatch? credit = _creditVerbs.firstMatch(masked);
+  if (debit == null && credit == null) return null;
+
+  final String direction;
+  final int verbStart;
+  final int verbEnd;
+  if (debit != null && credit != null) {
+    // "Rs 500 debited ... Rs 500 credited" happens on reversals; earliest wins.
+    final bool debitFirst = debit.start <= credit.start;
+    direction = debitFirst ? 'debit' : 'credit';
+    verbStart = debitFirst ? debit.start : credit.start;
+    verbEnd = debitFirst ? debit.end : credit.end;
+  } else {
+    direction = debit != null ? 'debit' : 'credit';
+    verbStart = (debit ?? credit)!.start;
+    verbEnd = (debit ?? credit)!.end;
+  }
+
+  // The masked body has the limit/balance/due clauses blanked, so every rupee
+  // amount left in it is a genuine candidate.
+  final double? amount = _nearestAmount(masked, verbStart, verbEnd);
+  if (amount == null || amount <= 0) return null;
+
+  final Instrument instrument = instrumentOf(body);
+  final TxKind kind = kindOf(body: body, direction: direction, instrument: instrument);
+  final String? merchant = _extractMerchant(body);
+
+  String category = merchantCategory(merchant);
+  if (kind == TxKind.cardPayment) category = 'transfer';
+  if (category == 'other') {
+    if (kind == TxKind.income || kind == TxKind.walletTopup || kind == TxKind.refund) {
+      category = 'income';
+    } else if (kind == TxKind.withdrawal) {
+      category = 'cash';
+    } else if (RegExp(r'\bneft\b|\bimps\b|\brtgs\b|\bupi\b', caseSensitive: false).hasMatch(body)) {
+      category = 'transfer';
+    }
+  }
+
+  final int occurred = occurredAt ?? nowMs;
+
+  return Transaction(
+    direction: direction,
+    kind: kind.wire,
+    instrument: instrument.wire,
+    amount: amount,
+    currency: 'INR',
+    method: methodOf(body),
+    account: _extractAccount(body),
+    merchant: merchant,
+    category: category,
+    balance: balance,
+    availableLimit: availableLimit,
+    dueAmount: dueAmount,
+    occurredAt: occurred,
+    ref: _txnRefRe.firstMatch(body)?.group(1),
+    raw: body.length > 500 ? body.substring(0, 500) : body,
+  );
+}
+
+/// The rupee amount closest to the verb, on either side.
+///
+/// Choosing only amounts *after* the verb is what turned `Rs 100 spent on ICICI
+/// Bank Credit Card. Avl Lmt: Rs 99,900` into a ₹99,900 debit: the real amount
+/// was before the verb, so the parser took the next number it could find.
+double? _nearestAmount(String masked, int verbStart, int verbEnd) {
+  double? best;
+  int bestDistance = 1 << 30;
+  for (final RegExpMatch m in rupeeAmountRe.allMatches(masked)) {
+    final double? value = moneyValue(m.group(1)!);
+    if (value == null) continue;
+    final int distance =
+        m.end <= verbStart ? verbStart - m.end : (m.start >= verbEnd ? m.start - verbEnd : 0);
+    if (distance < bestDistance) {
+      best = value;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
