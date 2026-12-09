@@ -1016,6 +1016,20 @@ class Store {
     return rows.isEmpty ? <String, Object?>{} : rows.first;
   }
 
+  /// The parsed money event for one message, if it produced one.
+  ///
+  /// The inbox row only carries aggregates; the detail screen wants to say
+  /// "credit card · upi · ₹99,900 limit left", which needs the row itself.
+  Future<Map<String, Object?>?> transactionFor(int messageId) async {
+    final List<Map<String, Object?>> rows = await _db.query(
+      'transactions',
+      where: 'message_id = ?',
+      whereArgs: <Object?>[messageId],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.first;
+  }
+
   /// The newest available limit for each card.
   ///
   /// A limit is not a balance, so it gets its own query and its own tile: a card

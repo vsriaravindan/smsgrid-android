@@ -883,6 +883,7 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
   List<UserRule> _rules = <UserRule>[];
   sort.RankSignals? _signals;
   Classification? _verdict;
+  Map<String, Object?>? _txn;
 
   @override
   void initState() {
@@ -895,10 +896,12 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
     final int id = (_message['id']! as num).toInt();
     final List<UserRule> rules = await widget.state.store.userRules();
     final sort.RankSignals? signals = await widget.state.store.signalsFor(id);
+    final Map<String, Object?>? txn = await widget.state.store.transactionFor(id);
     if (!mounted) return;
     setState(() {
       _rules = rules;
       _signals = signals;
+      _txn = txn;
       _verdict = widget.state.engine.classify(
         (_message['sender'] as String?) ?? '',
         (_message['body'] as String?) ?? '',
@@ -1116,8 +1119,8 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
                               ? Icons.south_west_rounded
                               : Icons.north_east_rounded,
                           color: direction == 'credit' ? skin.positive : skin.accent2,
-                          title: '${direction == 'credit' ? 'Credit' : 'Debit'} ${money(amount)}',
-                          detail: 'Parsed from this message into your passbook',
+                          title: _moneyTitle(direction ?? 'debit', amount),
+                          detail: _moneyDetail(),
                           skin: skin,
                         ),
                       if (dueAt != null)
@@ -1263,6 +1266,54 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
         ),
       ),
     );
+  }
+
+  /// "Spent ₹100 on a credit card" reads better than "Debit ₹100".
+  String _moneyTitle(String direction, double amount) {
+    final String kind = (_txn?['kind'] as String?) ?? 'spend';
+    final String instrument = (_txn?['instrument'] as String?) ?? '';
+    switch (kind) {
+      case 'card_payment':
+        return 'Paid ${money(amount)} to card';
+      case 'wallet_topup':
+        return '${money(amount)} added to wallet';
+      case 'income':
+        return 'Received ${money(amount)}';
+      case 'refund':
+        return 'Refund ${money(amount)}';
+      case 'withdrawal':
+        return 'Withdrew ${money(amount)}';
+    }
+    if (instrument == 'credit_card' || instrument == 'debit_card') {
+      return 'Spent ${money(amount)}';
+    }
+    return '${direction == 'credit' ? 'Received' : 'Paid'} ${money(amount)}';
+  }
+
+  /// The instrument, the rail, and — separately — a limit, a balance or a due.
+  String _moneyDetail() {
+    final Map<String, Object?>? txn = _txn;
+    if (txn == null) return 'Parsed from this message into your passbook';
+    final List<String> parts = <String>[];
+    final String instrument = (txn['instrument'] as String?) ?? '';
+    final String? method = txn['method'] as String?;
+    if (instrument.isNotEmpty && instrument != 'unknown') {
+      parts.add(<String, String>{
+        'credit_card': 'Credit card',
+        'debit_card': 'Debit card',
+        'account': 'Bank account',
+        'wallet': 'Wallet',
+        'upi': 'UPI',
+      }[instrument] ?? instrument);
+    }
+    if (method != null && method.isNotEmpty) parts.add(method.replaceAll('_', ' '));
+    final double? limit = (txn['available_limit'] as num?)?.toDouble();
+    final double? balance = (txn['balance'] as num?)?.toDouble();
+    final double? due = (txn['due_amount'] as num?)?.toDouble();
+    if (limit != null) parts.add('${money(limit)} limit left');
+    if (balance != null) parts.add('${money(balance)} balance');
+    if (due != null) parts.add('${money(due)} due');
+    return parts.isEmpty ? 'Parsed from this message into your passbook' : parts.join(' · ');
   }
 
   double _scoreFraction(String category) {
