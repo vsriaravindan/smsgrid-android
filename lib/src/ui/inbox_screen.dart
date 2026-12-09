@@ -45,6 +45,7 @@ class _InboxScreenState extends State<InboxScreen> {
   int _offset = 0;
   int _critical = 0;
   bool _loading = true;
+  int _seenVersion = 0;
   bool _loadingMore = false;
   String? _error;
   String _category = 'all';
@@ -59,6 +60,7 @@ class _InboxScreenState extends State<InboxScreen> {
     super.initState();
     _scroll.addListener(_onScroll);
     widget.state.addListener(_onStateChanged);
+    _seenVersion = widget.state.dataVersion;
     _load();
   }
 
@@ -74,6 +76,12 @@ class _InboxScreenState extends State<InboxScreen> {
 
   void _onStateChanged() {
     if (!mounted) return;
+    // New messages arrived: refresh in place, without the first-load spinner.
+    if (widget.state.dataVersion != _seenVersion) {
+      _seenVersion = widget.state.dataVersion;
+      _load(silent: true);
+      return;
+    }
     setState(() {});
   }
 
@@ -87,8 +95,17 @@ class _InboxScreenState extends State<InboxScreen> {
 
   int get _pageSize => kDefaultPageSize;
 
-  Future<void> _load() async {
-    setState(() => _loading = true);
+  /// Reload the list.
+  ///
+  /// [silent] keeps the current rows on screen while the query runs. Coming back
+  /// from a message, or a new SMS landing, must not look like a cold start — the
+  /// list is already there and only needs updating.
+  Future<void> _load({bool silent = false}) async {
+    if (silent) {
+      if (_loading) return;
+    } else {
+      setState(() => _loading = true);
+    }
     try {
       final String? category = _category == 'starred' ? null : _category;
       final bool? starred = _category == 'starred' ? true : null;
@@ -176,13 +193,13 @@ class _InboxScreenState extends State<InboxScreen> {
         ),
       ),
     );
-    await _load();
+    await _load(silent: true);
     await widget.state.refreshCounts();
   }
 
   Future<void> _toggleSort() async {
     await widget.state.setSortMode(_smart ? SortMode.newest : SortMode.smart);
-    await _load();
+    await _load(silent: true);
   }
 
   Future<void> _markAllRead() async {

@@ -166,6 +166,79 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 const SizedBox(height: 18),
+                const SectionHeader(
+                  title: 'Messages',
+                  caption: 'Whether SMSGrid is your phone\'s SMS app.',
+                ),
+                Glass(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Icon(
+                            state.isDefaultSmsApp
+                                ? Icons.check_circle_rounded
+                                : Icons.info_outline_rounded,
+                            size: 18,
+                            color: state.isDefaultSmsApp ? skin.positive : skin.warning,
+                          ),
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Text(
+                              state.isDefaultSmsApp
+                                  ? 'SMSGrid is your default SMS app'
+                                  : 'SMSGrid is not your default SMS app',
+                              style: Typo.body(skin.text, size: 13.5, weight: FontWeight.w500),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        state.isDefaultSmsApp
+                            ? 'New messages arrive here directly, and SMSGrid sends '
+                              'and stores them.'
+                            : 'Set it as default to send and receive from SMSGrid. '
+                              'Android only offers apps that declare the full set of '
+                              'SMS components.',
+                        style: Typo.body(skin.textFaint, size: 11.5, height: 1.45),
+                      ),
+                      if (!state.isDefaultSmsApp) ...<Widget>[
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton(
+                            onPressed: () async {
+                              await state.requestDefaultSmsApp();
+                              // The system prompt returns here; give the OS a
+                              // moment before re-reading which app holds the role.
+                              await Future<void>.delayed(const Duration(seconds: 1));
+                              await state.refreshDefaultSmsApp();
+                            },
+                            child: const Text('Set as default SMS app'),
+                          ),
+                        ),
+                        if (!state.canRequestDefaultSmsRole) ...<Widget>[
+                          const SizedBox(height: 8),
+                          Text(
+                            'If the app is not listed, open Settings → Apps → Default '
+                            'apps → SMS app.',
+                            style: Typo.body(skin.textFaint, size: 11, height: 1.4),
+                          ),
+                        ],
+                      ],
+                      const SizedBox(height: 10),
+                      Text(
+                        'Message alerts are posted by Android even when SMSGrid is '
+                        'closed. Bill reminders are separate, below.',
+                        style: Typo.body(skin.textFaint, size: 11, height: 1.4),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
                 const SectionHeader(title: 'Reminders'),
                 Glass(
                   padding: const EdgeInsets.all(4),
@@ -174,7 +247,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     onChanged: (bool value) => state.setNotificationsEnabled(value),
                     activeThumbColor: skin.dark ? const Color(0xFF04131A) : Colors.white,
                     activeTrackColor: skin.accent,
-                    title: Text('Notify me when a bill is due',
+                    title: Text('Notify me about bills',
                         style: Typo.body(skin.text, size: 13.5, weight: FontWeight.w500)),
                     subtitle: Text(
                       'A notification a day before each due date. Rescheduled after a reboot.',

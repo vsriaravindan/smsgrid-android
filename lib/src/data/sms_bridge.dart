@@ -96,6 +96,56 @@ class SmsBridge {
     }
   }
 
+  /// Mirror the notification switch natively.
+  ///
+  /// The receiver posts notifications with the app closed, so it cannot read the
+  /// Dart-side setting; it has to be copied to native storage when it changes.
+  Future<void> setNotificationsEnabled(bool enabled) async {
+    try {
+      await _channel.invokeMethod<void>(
+        'setNotificationsEnabled',
+        <String, dynamic>{'enabled': enabled},
+      );
+    } on MissingPluginException {
+      // Tests and non-Android builds have no native side.
+    } on PlatformException {
+      // A failed mirror only affects background alerts.
+    }
+  }
+
+  /// Whether the OS currently treats SMSGrid as the SMS app.
+  Future<bool> isDefaultSmsApp() async {
+    try {
+      return await _channel.invokeMethod<bool>('isDefaultSmsApp') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Whether this Android version can show a role prompt at all.
+  Future<bool> canRequestDefaultSmsApp() async {
+    try {
+      return await _channel.invokeMethod<bool>('canRequestDefaultSmsApp') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Ask the OS for the SMS role (shows the system's own prompt).
+  Future<void> requestDefaultSmsApp() async {
+    try {
+      await _channel.invokeMethod<void>('requestDefaultSmsApp');
+    } on MissingPluginException {
+      // Nothing to ask in tests.
+    } on PlatformException {
+      // The user declined, or the device has no role manager.
+    }
+  }
+
   /// A compose request handed over by a `sms:` / `smsto:` intent, once.
   ///
   /// Android sends these when the user taps a phone number, or when another app

@@ -41,6 +41,9 @@ class SmsDeliverReceiver : BroadcastReceiver() {
             val body = bodyBuilder.toString()
             persist(context, sender, body, timestamp)
             SmsBridge.deliver(id = "${sender}_$timestamp", address = sender, body = body, date = timestamp)
+            // As the default SMS app, the system's own notifier no longer exists,
+            // so if this does not notify then nothing does.
+            Notifier.message(context, sender, body, timestamp)
         }
     }
 

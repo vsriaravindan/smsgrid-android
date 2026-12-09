@@ -278,6 +278,8 @@ void main() {
     });
   });
 
+  _realDeviceCases();
+
   group('the reported bug, end to end', () {
     test('₹100 on a ₹1,00,000 limit never becomes −₹99,900', () {
       final Transaction t = parse(
@@ -299,6 +301,84 @@ void main() {
             'Minimum Due Rs 450.00, due date 15-Dec-26.'),
         isNull,
       );
+    });
+  });
+}
+
+/// Cases taken from real messages on the owner's phone (Dec 2026). Each one was
+/// wrong in the shipped build, so each one is pinned here.
+void _realDeviceCases() {
+  group('real device messages', () {
+    test('a refund credited to a card is a refund, not a bill payment', () {
+      final Transaction t = extractTransaction(
+        'AMAZON PAY IN E COMMERC refund of Rs 799.28 credited to your '
+        'ICICI Bank Credit Card XX5005 on 05-DEC-26.',
+        nowMs: kNow,
+      )!;
+      expect(t.amount, 799.28);
+      expect(t.instrument, 'credit_card');
+      expect(t.kind, 'refund', reason: 'money came back, it did not go out');
+      expect(t.direction, 'credit');
+    });
+
+    test('"ICICI Bank Card" is a credit card even when the merchant is Amazon Pay', () {
+      final Transaction t = extractTransaction(
+        'INR 700.00 spent using ICICI Bank Card XX5005 on 09-Dec-26 on AMAZON PAY '
+        'IN E. Avl Limit: INR 1,16,125.69. If not you, call 1800 2662/SMS BLOCK '
+        '5005 to 9215676766.',
+        nowMs: kNow,
+      )!;
+      expect(t.amount, 700.0);
+      expect(t.instrument, 'credit_card',
+          reason: 'AMAZON PAY here is the shop, not the wallet');
+      expect(t.availableLimit, 116125.69);
+      expect(t.account, 'XX5005');
+    });
+
+    test('a card spend at a starred merchant keeps the merchant and the limit', () {
+      final Transaction t = extractTransaction(
+        'INR 162.00 spent using ICICI Bank Card XX5005 on 06-Dec-26 on RAZ*Swiggy. '
+        'Avl Limit: INR 1,17,056.69.',
+        nowMs: kNow,
+      )!;
+      expect(t.amount, 162.0);
+      expect(t.availableLimit, 117056.69);
+      expect(t.merchant?.toLowerCase(), contains('swiggy'));
+    });
+
+    test('lender-side "we have received your payment" is money OUT', () {
+      final Transaction t = extractTransaction(
+        'Dear Customer, We have received a payment of INR 5223.00 with Receipt ID '
+        'pay_U7IdROmBqAEZju, on 03-Dec-2026 against your Loan A/C no. 13143062 '
+        'Credit Saison',
+        nowMs: kNow,
+      )!;
+      expect(t.amount, 5223.0);
+      expect(t.direction, 'debit',
+          reason: 'the lender received it; the customer paid it');
+      expect(t.kind, 'loan_payment');
+    });
+
+    test('a slice card repayment is a card payment, not income', () {
+      final Transaction t = extractTransaction(
+        'Repayment of Rs.200 received for the slice credit card. The amount has '
+        'been credited to your card account - slice',
+        nowMs: kNow,
+      )!;
+      expect(t.amount, 200.0);
+      expect(t.direction, 'debit');
+      expect(t.kind, 'card_payment');
+      expect(t.instrument, 'credit_card');
+    });
+
+    test('a limit is never the transaction amount', () {
+      final Transaction t = extractTransaction(
+        'INR 700.00 spent using ICICI Bank Card XX5005 on 09-Dec-26. '
+        'Avl Limit: INR 1,16,125.69.',
+        nowMs: kNow,
+      )!;
+      expect(t.amount, 700.0, reason: 'not 116125.69');
+      expect(t.amount, isNot(t.availableLimit));
     });
   });
 }

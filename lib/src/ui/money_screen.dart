@@ -22,6 +22,23 @@ class MoneyScreen extends StatefulWidget {
   State<MoneyScreen> createState() => _MoneyScreenState();
 }
 
+/// Exact below a lakh, compact above it.
+///
+/// The narrow stat tiles cannot hold "₹19,41,46,977.43" — the number ran into the
+/// label next to it. Precision matters for the amount you just paid; for a
+/// six-month total, "₹19.41Cr" is the honest reading.
+String _short(num value) =>
+    value.abs() >= 100000 ? moneyCompact(value) : money(value);
+
+String _hero(num value) => _short(value);
+
+String _tile(num value) => _short(value);
+
+String _tileSigned(num value) {
+  final String prefix = value >= 0 ? '+' : '−';
+  return '$prefix${_short(value.abs())}';
+}
+
 class _MoneyScreenState extends State<MoneyScreen> {
   int _days = 30;
   Map<String, Object?> _summary = <String, Object?>{};
@@ -140,13 +157,13 @@ class _MoneyScreenState extends State<MoneyScreen> {
                           children: <Widget>[
                             Text('SPENT', style: Typo.label(skin.textFaint)),
                             const SizedBox(height: 4),
-                            Text(money(debit), style: Typo.hero(skin.text, size: 38)),
+                            Text(_hero(debit), style: Typo.hero(skin.text, size: 38)),
                             const SizedBox(height: 12),
                             Row(
                               children: <Widget>[
                                 Expanded(
                                   child: StatTile(
-                                    value: money(credit),
+                                    value: _tile(credit),
                                     label: 'received',
                                     color: skin.positive,
                                     icon: Icons.south_west_rounded,
@@ -154,7 +171,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
                                 ),
                                 Expanded(
                                   child: StatTile(
-                                    value: signedMoney(net),
+                                    value: _tileSigned(net),
                                     label: 'net',
                                     color: net >= 0 ? skin.positive : skin.danger,
                                     icon: Icons.balance_rounded,

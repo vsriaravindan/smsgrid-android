@@ -92,6 +92,18 @@ Future<AppState> seed() async {
   // Live OTPs and an arriving parcel, so Codes and Due are not empty.
   final List<Map<String, Object?>> fresh = <Map<String, Object?>>[
     <String, Object?>{
+      'sender': 'Jk-icicit-s',
+      'body': 'AMAZON PAY IN E COMMERC refund of Rs 799.28 credited to your '
+          'ICICI Bank Credit Card XX5005 on 05-DEC-26.',
+      'ago': 600000,
+    },
+    <String, Object?>{
+      'sender': 'Ad-icicit-s',
+      'body': 'INR 700.00 spent using ICICI Bank Card XX5005 on 09-Dec-26 on '
+          'AMAZON PAY IN E. Avl Limit: INR 1,16,125.69.',
+      'ago': 1200000,
+    },
+    <String, Object?>{
       'sender': 'VM-HDFCBK',
       'body': '482913 is your OTP for net banking login. Valid for 10 minutes. '
           'Do not share this code with anyone, including bank staff.',
@@ -127,6 +139,18 @@ Future<AppState> seed() async {
       'body': 'IDFC FIRST Bank Credit Card XX9999: Rs.1,200 spent at FLIPKART. '
           'Available Limit: Rs.38,800.',
       'ago': 7200000,
+    },
+    <String, Object?>{
+      'sender': 'Jk-icicit-s',
+      'body': 'AMAZON PAY IN E COMMERC refund of Rs 799.28 credited to your '
+          'ICICI Bank Credit Card XX5005 on 05-DEC-26.',
+      'ago': 600000,
+    },
+    <String, Object?>{
+      'sender': 'Ad-icicit-s',
+      'body': 'INR 700.00 spent using ICICI Bank Card XX5005 on 09-Dec-26 on '
+          'AMAZON PAY IN E. Avl Limit: INR 1,16,125.69.',
+      'ago': 1200000,
     },
     <String, Object?>{
       'sender': 'VM-HDFCBK',

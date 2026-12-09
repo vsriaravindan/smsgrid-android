@@ -115,6 +115,30 @@ final RegExp _dueClauseRe = RegExp(
 /// numbers.
 const String _clauseAmount = '(?:$_moneyPrefix)?$_amountPattern';
 
+/// Nearest rupee amount to the verb, skipping values that belong to other fields.
+double? _nearestAmountExcept(
+  String masked,
+  int verbStart,
+  int verbEnd,
+  Set<double> excluded,
+) {
+  double? best;
+  int bestDistance = 1 << 30;
+  for (final RegExpMatch m in rupeeAmountRe.allMatches(masked)) {
+    final double? value = moneyValue(m.group(1)!);
+    if (value == null || value <= 0) continue;
+    if (excluded.contains(value)) continue;
+    final int distance = m.start >= verbEnd
+        ? m.start - verbEnd
+        : verbStart - m.end;
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = value;
+    }
+  }
+  return best;
+}
+
 double? _amountOf(RegExpMatch m) => moneyValue(m.group(1)!);
 
 /// Available credit remaining on a card. Never a balance.
@@ -206,6 +230,24 @@ const List<String> _walletBrands = <String>[
   'mobikwik', 'amazon pay', 'paytm', 'freecharge', 'phonepe wallet', 'jiowallet',
 ];
 
+/// The lender talking about its own books, which inverts the verb.
+final RegExp _lenderVoiceRe = RegExp(
+  r'\bwe\s+have\s+received\s+a\s+payment\b',
+  caseSensitive: false,
+);
+
+/// "repayment ... received", "amount has been credited to your card account".
+final RegExp _cardRepaidRe = RegExp(
+  r'\brepayment\b.*?\breceived\b|credited\s+to\s+your\s+card\s+account',
+  caseSensitive: false,
+);
+
+/// A loan account, so an instalment is not a card bill.
+final RegExp _loanRe = RegExp(r'\bloan\b', caseSensitive: false);
+
+/// The bare word "card" as a payment instrument.
+final RegExp _cardWordRe = RegExp(r'\bcard\b');
+
 /// UPI handles Indian banks actually issue. A bare `@anything` is an email.
 final RegExp _upiRe = RegExp(
   r'\bupi\b|@(?:ybl|oksbi|okhdfcbank|okicici|okaxis|apl|ibl|axl|paytm)',
@@ -236,6 +278,13 @@ Instrument instrumentOf(String body) {
   // "Slice Card", "Amazon Pay ICICI Bank Credit Card" arrive without the literal
   // words; the brand plus "card" is enough to know it is a card.
   if (brandCard && low.contains('card')) return Instrument.creditCard;
+  // A card's available limit is decisive, and it must beat the wallet check below.
+  // "INR 700 spent using ICICI Bank Card ... Avl Limit: INR 1,16,125" was being
+  // classified as a *wallet* purely because the shop was named "AMAZON PAY" — the
+  // merchant is what was bought, not what paid for it.
+  if (availableLimitOf(body) != null && _cardWordRe.hasMatch(low)) {
+    return Instrument.creditCard;
+  }
   if (wallet) return Instrument.wallet;
   // An account debit that merely *used* UPI is an account movement; only a
   // message with no account reference is a pure UPI transfer.
@@ -257,7 +306,10 @@ enum TxKind {
   refund('refund'),
   transfer('transfer'),
   withdrawal('withdrawal'),
-  walletTopup('wallet_topup');
+  walletTopup('wallet_topup'),
+  /// A loan instalment. Its own kind because it is neither spending nor a card
+  /// bill: it pays down a balance the app never sees.
+  loanPayment('loan_payment');
 
   const TxKind(this.wire);
   final String wire;
@@ -271,6 +323,11 @@ TxKind kindOf({
   final String low = body.toLowerCase();
   // "Payment of Rs 5,000 received on your Credit Card" is a bill payment, not a
   // purchase: counting it as spend makes one card payment look like a spree.
+  // Refunds are checked first. "refund of Rs 799.28 credited to your ICICI Bank
+  // Credit Card" is money coming back; matching the credit-card branch first
+  // labelled it "paid to card", i.e. exactly backwards.
+  final bool refl = RegExp(r'\brefund(?:ed)?\b|\breversal\b|\bcashback\b').hasMatch(low);
+  if (refl) return TxKind.refund;
   if (instrument == Instrument.creditCard &&
       RegExp(r'\bpayment\b').hasMatch(low) &&
       !RegExp(r'\b(?:spent|purchase[sd]?)\b').hasMatch(low)) {
@@ -278,9 +335,6 @@ TxKind kindOf({
   }
   if (direction == 'credit') {
     if (instrument == Instrument.creditCard) return TxKind.cardPayment;
-    if (RegExp(r'\brefund(?:ed)?\b|\breversal\b|\bcashback\b').hasMatch(low)) {
-      return TxKind.refund;
-    }
     if (instrument == Instrument.wallet) return TxKind.walletTopup;
     if (RegExp(r'\bsalary\b|\binterest\b|\bdividend\b').hasMatch(low)) return TxKind.income;
     return TxKind.income;
@@ -428,6 +482,15 @@ String? _cleanMerchant(String? name) {
 
 String tidyMerchant(String name) {
   String cleaned = name.replaceAll(RegExp(r'\s+'), ' ').trim();
+  // Payment processors prefix the shop: "RAZ*Swiggy", "PAYU*XYZ", "CASHFREE*AB".
+  // The separator is sometimes already a space by the time we get here, so only
+  // known processor prefixes are stripped — cutting any leading capitalised word
+  // would turn "ICICI Bank" into "Bank".
+  cleaned = cleaned.replaceFirst(
+    RegExp(r'^(?:RAZ|RAZORPAY|PAYU|CASHFREE|BILLDESK|EASEBUZZ|PAYTM|CCAVENUE|OLAM)[\*\s]+',
+        caseSensitive: false),
+    '',
+  );
   cleaned = trimChars(cleaned, ' .,-/');
   if (_isUpper(cleaned) && cleaned.length > 3) return titleCaseText(cleaned);
   if (_isLower(cleaned) && cleaned.length > 2) return titleCaseText(cleaned);
@@ -443,7 +506,9 @@ final RegExp _upiInfoRe = RegExp(
 final RegExp _atMerchantRe = RegExp(
   // '.' is deliberately not in the character class: it lets the capture run from
   // "SWIGGY." into the next sentence.
-  r"\b(?:at|to|towards|from)\s+((?:[A-Z][A-Za-z0-9&'\-]*)(?:\s+[A-Z][A-Za-z0-9&'\-]*){0,2})",
+  // '*' is in the class because processors prefix the shop: "on RAZ*Swiggy".
+  // Without it the capture stopped at "RAZ" and the real merchant was lost.
+  r"\b(?:at|on|to|towards|from)\s+((?:[A-Z][A-Za-z0-9&'\-*]*)(?:\s+[A-Z][A-Za-z0-9&'\-*]*){0,2})",
 );
 
 String? _extractMerchant(String body) {
@@ -592,7 +657,15 @@ Transaction? extractTransaction(
   final RegExpMatch? credit = _creditVerbs.firstMatch(masked);
   if (debit == null && credit == null) return null;
 
-  final String direction;
+  // A lender describes its own books: "we have received a payment of Rs 5223
+  // against your Loan A/C" and "Repayment of Rs 200 received for the slice credit
+  // card" both mean the *customer* paid. Taken at face value, the verb credits
+  // the customer's account and the money appears as income.
+  final String low = body.toLowerCase();
+  final bool lenderVoice = _lenderVoiceRe.hasMatch(masked) ||
+      _cardRepaidRe.hasMatch(masked);
+
+  String direction;
   final int verbStart;
   final int verbEnd;
   if (debit != null && credit != null) {
@@ -607,13 +680,38 @@ Transaction? extractTransaction(
     verbEnd = (debit ?? credit)!.end;
   }
 
+  if (lenderVoice) direction = 'debit';
+
   // The masked body has the limit/balance/due clauses blanked, so every rupee
   // amount left in it is a genuine candidate.
-  final double? amount = _nearestAmount(masked, verbStart, verbEnd);
+  double? amount = _nearestAmount(masked, verbStart, verbEnd);
   if (amount == null || amount <= 0) return null;
 
+  // The amount that moved can never *be* the limit, the balance or the amount
+  // due; those are different quantities that happen to sit near the same verb.
+  // If the nearest number is one of them, take the next candidate instead — this
+  // is what inflated a real ledger to a nine-crore "spent" total.
+  final double? guardLimit = availableLimitOf(body);
+  final double? guardBalance = balanceOf(body);
+  final double? guardDue = dueAmountOf(body);
+  if ((guardLimit != null && amount == guardLimit) ||
+      (guardBalance != null && amount == guardBalance) ||
+      (guardDue != null && amount == guardDue)) {
+    amount = _nearestAmountExcept(masked, verbStart, verbEnd, <double>{
+      ?guardLimit,
+      ?guardBalance,
+      ?guardDue,
+    });
+    if (amount == null || amount <= 0) return null;
+  }
+
   final Instrument instrument = instrumentOf(body);
-  final TxKind kind = kindOf(body: body, direction: direction, instrument: instrument);
+  TxKind kind = kindOf(body: body, direction: direction, instrument: instrument);
+  if (lenderVoice) {
+    kind = _loanRe.hasMatch(low) && !_cardWordRe.hasMatch(low)
+        ? TxKind.loanPayment
+        : TxKind.cardPayment;
+  }
   final String? merchant = _extractMerchant(body);
 
   String category = merchantCategory(merchant);

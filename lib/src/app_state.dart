@@ -47,8 +47,6 @@ const String _kFullSweepKey = 'last_full_sweep';
 /// How often a sync re-reads the entire inbox instead of only what is new.
 const Duration kFullSweepEvery = Duration(hours: 24);
 
-/// Only codes that arrived this recently are worth interrupting the user for.
-const int kOtpNotifyWindowMs = 10 * 60 * 1000;
 
 // ignore_for_file: prefer_initializing_formals
 class AppState extends ChangeNotifier {
@@ -79,6 +77,13 @@ class AppState extends ChangeNotifier {
 
   /// A recoverable failure from the last sync. Cleared on the next success.
   String? lastError;
+
+  /// Bumped whenever the stored messages change.
+  ///
+  /// The inbox watches this instead of reloading on every notification, so a new
+  /// SMS shows up on its own while an unrelated state change (a tapped toggle, a
+  /// theme switch) does not trigger a refetch.
+  int dataVersion = 0;
 
   /// A compose request handed over by an `sms:` intent, waiting to be shown.
   ({String to, String body})? pendingCompose;
@@ -124,6 +129,12 @@ class AppState extends ChangeNotifier {
       await _loadPrefs();
       await store.rerank();
       await refreshCounts();
+      // Message alerts are posted by the native receiver, so the grant has to be
+      // asked for here — not from the bill-reminder path, which returns early
+      // when that toggle is off and would leave alerts silently suppressed.
+      await _ensureNotificationPermission();
+      await _bridge.setNotificationsEnabled(notificationsEnabled);
+      await refreshDefaultSmsApp();
       phase = AppPhase.ready;
     } catch (e) {
       phase = AppPhase.error;
@@ -164,12 +175,36 @@ class AppState extends ChangeNotifier {
     notificationsEnabled = enabled;
     notifyListeners();
     await store.setSetting(_kNotifyKey, enabled ? 'true' : 'false');
+    // Copy it to native storage: the receiver posts message alerts with the app
+    // closed, so it cannot read the Dart-side setting on its own.
+    await _bridge.setNotificationsEnabled(enabled);
     if (enabled) {
       await Permission.notification.request();
       await scheduleReminders();
     } else {
       await _notifications.cancelAll();
     }
+  }
+
+  /// True when the OS currently treats SMSGrid as the default SMS app.
+  bool isDefaultSmsApp = false;
+
+  /// False on Android 9 and older, where there is no role prompt and the user has
+  /// to go through Settings by hand.
+  bool canRequestDefaultSmsRole = true;
+
+  /// Re-read the OS role. Cheap, so it is safe on every resume.
+  Future<void> refreshDefaultSmsApp() async {
+    final bool value = await _bridge.isDefaultSmsApp();
+    canRequestDefaultSmsRole = await _bridge.canRequestDefaultSmsApp();
+    if (value == isDefaultSmsApp) return;
+    isDefaultSmsApp = value;
+    notifyListeners();
+  }
+
+  /// Show the system's own prompt for the SMS role.
+  Future<void> requestDefaultSmsApp() async {
+    await _bridge.requestDefaultSmsApp();
   }
 
   /// Pick up a compose request from a `sms:` intent, if the platform has one.
@@ -215,6 +250,7 @@ class AppState extends ChangeNotifier {
   Future<void> resume() async {
     if (!isReady) return;
     await checkComposeIntent();
+    await refreshDefaultSmsApp();
     if (await Permission.sms.status.isGranted) {
       await syncInbox();
     }
@@ -253,7 +289,6 @@ class AppState extends ChangeNotifier {
       final int? since = mark == null ? null : mark - 60000;
       final List<DeviceSms> fromInbox = await _bridge.readInbox(limit: limit, since: since);
 
-      final int beforeIngest = await store.maxMessageId();
       lastImported = await store.ingestMany(
         <SmsRecord>[
           for (final DeviceSms sms in fromInbox)
@@ -281,7 +316,9 @@ class AppState extends ChangeNotifier {
       }
 
       synced = true;
-      await _notifyNewCodes(beforeIngest);
+      // Notifications are posted by the native receiver, which runs with the app
+      // closed. Notifying here as well would double every alert.
+      if (lastImported > 0) dataVersion++;
       await store.resolveDeliveredParcels();
       await store.rerank();
       await refreshCounts();
@@ -310,49 +347,6 @@ class AppState extends ChangeNotifier {
     } finally {
       busy = false;
       notifyListeners();
-    }
-  }
-
-  /// Notify for one-time codes that just arrived.
-  ///
-  /// Only codes from the last few minutes: a first full sync reads the whole
-  /// inbox, and posting a notification per historical OTP would bury the phone.
-  /// Capped as well, because a batch of bank messages can carry several.
-  Future<void> _notifyNewCodes(int afterMessageId) async {
-    if (!notificationsEnabled) return;
-    final int now = DateTime.now().millisecondsSinceEpoch;
-    final List<Map<String, Object?>> rows = await store.db.rawQuery('''
-      SELECT c.id AS code_id, c.code, c.purpose, c.expires_at, m.sender, m.received_at
-        FROM codes c
-        JOIN messages m ON m.id = c.message_id
-        LEFT JOIN threads t ON t.id = m.thread_id
-       WHERE m.id > ?
-         AND c.used = 0
-         AND c.expires_at > ?
-         AND m.received_at > ?
-         AND COALESCE(t.muted, 0) = 0
-         AND COALESCE(t.blocked, 0) = 0
-       ORDER BY c.id DESC
-       LIMIT 3
-    ''', <Object?>[afterMessageId, now, now - kOtpNotifyWindowMs]);
-
-    if (rows.isEmpty) return;
-    await _ensureNotificationPermission();
-    for (final Map<String, Object?> row in rows) {
-      final String code = (row['code'] as String?) ?? '';
-      if (code.isEmpty) continue;
-      final String sender = (row['sender'] as String?) ?? '';
-      final String purpose = (row['purpose'] as String?) ?? 'otp';
-      final int expiresAt = (row['expires_at'] as num?)?.toInt() ?? now;
-      await _notifications.showNow(
-        id: (row['code_id']! as num).toInt(),
-        title: code,
-        body: <String>[
-          sender.isEmpty ? 'One-time code' : sender,
-          purpose.toUpperCase(),
-          'expires in ${((expiresAt - now) / 60000).ceil().clamp(1, 99)} min',
-        ].join(' · '),
-      );
     }
   }
 

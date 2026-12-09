@@ -1,8 +1,11 @@
 package app.smsgrid.smsgrid
 
+import android.app.role.RoleManager
 import android.content.Intent
 import android.database.Cursor
+import android.provider.Settings
 import android.net.Uri
+import android.provider.Telephony
 import android.telephony.SmsManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -76,6 +79,46 @@ class MainActivity : FlutterActivity() {
 
                     // The compose activity's hand-off: Dart asks once, then it is
                     // cleared so a rotation does not reopen the same message.
+                    // The settings switch, mirrored so the receiver (which runs
+                    // with the app closed) can honour it.
+                    "setNotificationsEnabled" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: true
+                        Notifier.setEnabled(this, enabled)
+                        result.success(null)
+                    }
+
+                    "isDefaultSmsApp" -> {
+                        result.success(SmsRoles.isDefaultSmsApp(this))
+                    }
+
+                    "canRequestDefaultSmsApp" -> {
+                        result.success(SmsRoles.hasRoleManager(this))
+                    }
+
+                    // Ask for the SMS role. On Android 10+ the system shows its own
+                    // prompt; older versions fall back to the settings screen.
+                    "requestDefaultSmsApp" -> {
+                        try {
+                            if (SmsRoles.canRequestRole(this)) {
+                                val manager = getSystemService(RoleManager::class.java)
+                                startActivity(manager.createRequestRoleIntent(RoleManager.ROLE_SMS))
+                            } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                                startActivity(
+                                    Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+                                )
+                            } else {
+                                startActivity(
+                                    Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT).apply {
+                                        putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, packageName)
+                                    }
+                                )
+                            }
+                            result.success(null)
+                        } catch (error: Exception) {
+                            result.error("role_failed", error.message, null)
+                        }
+                    }
+
                     "consumeComposeIntent" -> {
                         result.success(pendingCompose)
                         pendingCompose = null
@@ -161,6 +204,7 @@ class MainActivity : FlutterActivity() {
 
         ReminderScheduler.ensureChannel(this)
         ReminderScheduler.ensureOtpChannel(this)
+        Notifier.ensureChannels(this)
     }
 
     /**

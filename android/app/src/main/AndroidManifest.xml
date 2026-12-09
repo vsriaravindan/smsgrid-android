@@ -82,11 +82,27 @@
             </intent-filter>
         </receiver>
 
+        <!-- MMS delivery, also required of a default SMS app. Handled minimally:
+             the app acknowledges the push so it is a complete candidate. -->
+        <receiver
+            android:name=".WapPushDeliverReceiver"
+            android:exported="true"
+            android:permission="android.permission.BROADCAST_WAP_PUSH">
+            <intent-filter>
+                <action android:name="android.provider.Telephony.WAP_PUSH_DELIVER"/>
+                <data android:mimeType="application/vnd.wap.mms-message"/>
+            </intent-filter>
+        </receiver>
+
         <!-- 3 of 3: replies from a notification ("Reply" on a heads-up SMS). -->
+        <!-- The permission on this service must be SEND_RESPOND_VIA_MESSAGE, not
+             SEND_SMS. Android checks the declared permission when deciding whether
+             the app is a valid default-SMS candidate, so requiring the wrong one
+             keeps the app out of Settings > Default apps entirely. -->
         <service
             android:name=".HeadlessSmsSendService"
             android:exported="true"
-            android:permission="android.permission.SEND_SMS">
+            android:permission="android.permission.SEND_RESPOND_VIA_MESSAGE">
             <intent-filter>
                 <action android:name="android.intent.action.RESPOND_VIA_MESSAGE"/>
                 <category android:name="android.intent.category.DEFAULT"/>

@@ -32,6 +32,11 @@ class SmsReceiver : BroadcastReceiver() {
                 body = body,
                 date = timestamp
             )
+            // Notify from here, not from Dart: the receiver runs whether or not
+            // the app is open, which is exactly when an alert is worth having.
+            if (!SmsRoles.isDefaultSmsApp(context)) {
+                Notifier.message(context, sender, body, timestamp)
+            }
         }
     }
 }
