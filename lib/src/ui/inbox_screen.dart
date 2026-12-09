@@ -46,6 +46,10 @@ class _InboxScreenState extends State<InboxScreen> {
   int _critical = 0;
   bool _loading = true;
   int _seenVersion = 0;
+
+  /// Ids under selection. Empty means normal browsing.
+  final Set<int> _selected = <int>{};
+  bool get _selecting => _selected.isNotEmpty;
   bool _loadingMore = false;
   String? _error;
   String _category = 'all';
@@ -197,19 +201,76 @@ class _InboxScreenState extends State<InboxScreen> {
     await widget.state.refreshCounts();
   }
 
-  Future<void> _toggleSort() async {
-    await widget.state.setSortMode(_smart ? SortMode.newest : SortMode.smart);
+  /// Apply a bulk change and leave selection mode.
+  Future<void> _bulk({bool? read, bool? star}) async {
+    final List<int> ids = _selected.toList();
+    if (ids.isEmpty) return;
+    if (read != null) await widget.state.store.markMany(ids, read: read);
+    if (star != null) await widget.state.store.starMany(ids, starred: star);
+    if (!mounted) return;
+    setState(_selected.clear);
+    await widget.state.refreshCounts();
     await _load(silent: true);
   }
 
-  Future<void> _markAllRead() async {
-    await widget.state.store.markAllRead(_category == 'starred' ? null : _category);
-    await widget.state.refreshCounts();
-    await _load();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Marked every visible message as read')),
+  Future<void> _bulkDelete() async {
+    final List<int> ids = _selected.toList();
+    if (ids.isEmpty) return;
+    final int n = ids.length;
+    final bool ok = await _confirm(
+      'Delete $n ${n == 1 ? 'message' : 'messages'}?',
+      'They leave the inbox. The device copy is untouched, so this only changes what SMSGrid shows.',
     );
+    if (!ok) return;
+    await widget.state.store.deleteMany(ids);
+    if (!mounted) return;
+    setState(_selected.clear);
+    await widget.state.refreshCounts();
+    await _load(silent: true);
+  }
+
+  Future<void> _bulkBlock() async {
+    final Set<int> threadIds =
+        await widget.state.store.threadIdsOf(_selected);
+    if (threadIds.isEmpty) return;
+    final int n = threadIds.length;
+    final bool ok = await _confirm(
+      'Block $n ${n == 1 ? 'sender' : 'senders'}?',
+      'They are treated as spam from now on and stop becoming alarms.',
+    );
+    if (!ok) return;
+    for (final int t in threadIds) {
+      await widget.state.store.blockThread(t);
+    }
+    if (!mounted) return;
+    setState(_selected.clear);
+    await _load(silent: true);
+  }
+
+  Future<bool> _confirm(String title, String body) async {
+    final bool? answer = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Confirm'),
+          ),
+        ],
+      ),
+    );
+    return answer ?? false;
+  }
+
+  Future<void> _toggleSort() async {
+    await widget.state.setSortMode(_smart ? SortMode.newest : SortMode.smart);
+    await _load(silent: true);
   }
 
   @override
@@ -222,8 +283,26 @@ class _InboxScreenState extends State<InboxScreen> {
         children: <Widget>[
           ScreenHeader(
             title: 'Inbox',
-            caption: _total == 0 ? 'Nothing sorted yet' : '$_total messages',
-            actions: <Widget>[
+            caption: _selecting
+                ? '${_selected.length} selected'
+                : (_total == 0 ? 'Nothing sorted yet' : '$_total messages'),
+            actions: _selecting
+                ? <Widget>[
+                    RoundButton(
+                      icon: Icons.close_rounded,
+                      tooltip: 'Cancel selection',
+                      onPressed: () => setState(_selected.clear),
+                    ),
+                  ]
+                : <Widget>[
+                    RoundButton(
+                      icon: Icons.checklist_rounded,
+                      tooltip: 'Select messages',
+                      onPressed: _rows.isEmpty
+                          ? null
+                          : () => setState(() => _selected.add(
+                              ((_rows.first['id'] as num?) ?? 0).toInt())),
+                    ),
               RoundButton(
                 icon: _smart ? Icons.auto_awesome_rounded : Icons.schedule_rounded,
                 tooltip: _smart ? 'Smart order — tap for newest first' : 'Newest first — tap for smart order',
@@ -234,11 +313,6 @@ class _InboxScreenState extends State<InboxScreen> {
                 icon: _searchOpen ? Icons.close_rounded : Icons.search_rounded,
                 tooltip: 'Search',
                 onPressed: () => setState(() => _searchOpen = !_searchOpen),
-              ),
-              RoundButton(
-                icon: Icons.done_all_rounded,
-                tooltip: 'Mark all read',
-                onPressed: state.unreadCount == 0 ? null : _markAllRead,
               ),
               RoundButton(
                 icon: Icons.edit_rounded,
@@ -266,15 +340,32 @@ class _InboxScreenState extends State<InboxScreen> {
               ),
             ),
           _StatusStrip(state: state, skin: skin, critical: _critical),
-          _FilterRow(
-            selected: _category,
-            counts: _counts,
-            skin: skin,
-            onSelect: (String c) {
-              setState(() => _category = c);
-              _load();
-            },
-          ),
+          if (_selecting)
+            _SelectionBar(
+              count: _selected.length,
+              skin: skin,
+              onMarkRead: () => _bulk(read: true),
+              onMarkUnread: () => _bulk(read: false),
+              onStar: () => _bulk(star: true),
+              onDelete: _bulkDelete,
+              onBlock: _bulkBlock,
+              onSelectAll: () => setState(() {
+                _selected
+                  ..clear()
+                  ..addAll(_rows.map((Map<String, Object?> r) =>
+                      ((r['id'] as num?) ?? 0).toInt()));
+              }),
+            )
+          else
+            _FilterRow(
+              selected: _category,
+              counts: _counts,
+              skin: skin,
+              onSelect: (String c) {
+                setState(() => _category = c);
+                _load();
+              },
+            ),
           if (_error != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
@@ -336,13 +427,34 @@ class _InboxScreenState extends State<InboxScreen> {
                             : null,
                       )
                     : _MessageList(
+                        selectedIds: _selecting ? _selected : null,
+                        onSelect: (int id) => setState(() {
+                          if (_selected.contains(id)) {
+                            _selected.remove(id);
+                          } else {
+                            _selected.add(id);
+                          }
+                        }),
                         rows: _rows,
                         smart: _smart,
                         scroll: _scroll,
                         loadingMore: _loadingMore,
                         total: _total,
                         skin: skin,
-                        onTap: _open,
+                        onTap: (Map<String, Object?> row) {
+                          final int id = ((row['id'] as num?) ?? 0).toInt();
+                          if (_selecting) {
+                            setState(() {
+                              if (_selected.contains(id)) {
+                                _selected.remove(id);
+                              } else {
+                                _selected.add(id);
+                              }
+                            });
+                            return;
+                          }
+                          _open(row);
+                        },
                         onRefresh: () async {
                           await state.syncInbox();
                           await _load();
@@ -504,6 +616,121 @@ class _FilterRow extends StatelessWidget {
   }
 }
 
+/// The actions available on a selection, in place of the category filters.
+class _SelectionBar extends StatelessWidget {
+  const _SelectionBar({
+    required this.count,
+    required this.skin,
+    required this.onMarkRead,
+    required this.onMarkUnread,
+    required this.onStar,
+    required this.onDelete,
+    required this.onBlock,
+    required this.onSelectAll,
+  });
+
+  final int count;
+  final Skin skin;
+  final VoidCallback onMarkRead;
+  final VoidCallback onMarkUnread;
+  final VoidCallback onStar;
+  final VoidCallback onDelete;
+  final VoidCallback onBlock;
+  final VoidCallback onSelectAll;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 2, 14, 8),
+      child: Glass(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: Row(
+          children: <Widget>[
+            _Action(
+              icon: Icons.done_rounded,
+              label: 'Read',
+              skin: skin,
+              onTap: onMarkRead,
+            ),
+            _Action(
+              icon: Icons.mark_email_unread_outlined,
+              label: 'Unread',
+              skin: skin,
+              onTap: onMarkUnread,
+            ),
+            _Action(
+              icon: Icons.star_outline_rounded,
+              label: 'Star',
+              skin: skin,
+              onTap: onStar,
+            ),
+            _Action(
+              icon: Icons.block_rounded,
+              label: 'Block',
+              skin: skin,
+              onTap: onBlock,
+            ),
+            _Action(
+              icon: Icons.delete_outline_rounded,
+              label: 'Delete',
+              skin: skin,
+              danger: true,
+              onTap: onDelete,
+            ),
+            const Spacer(),
+            TextButton(
+              onPressed: onSelectAll,
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 36),
+              ),
+              child: Text('All', style: Typo.body(skin.textDim, size: 11.5)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Action extends StatelessWidget {
+  const _Action({
+    required this.icon,
+    required this.label,
+    required this.skin,
+    required this.onTap,
+    this.danger = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final Skin skin;
+  final VoidCallback onTap;
+  final bool danger;
+
+  @override
+  Widget build(BuildContext context) {
+    final Color colour = danger ? skin.danger : skin.textDim;
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(icon, size: 16, color: colour),
+              const SizedBox(height: 2),
+              Text(label, style: Typo.body(colour, size: 9.5)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _MessageList extends StatelessWidget {
   const _MessageList({
     required this.rows,
@@ -514,6 +741,8 @@ class _MessageList extends StatelessWidget {
     required this.skin,
     required this.onTap,
     required this.onRefresh,
+    this.selectedIds,
+    this.onSelect,
   });
 
   final List<Map<String, Object?>> rows;
@@ -524,6 +753,10 @@ class _MessageList extends StatelessWidget {
   final Skin skin;
   final ValueChanged<Map<String, Object?>> onTap;
   final Future<void> Function() onRefresh;
+
+  /// Null when not selecting; rows then render exactly as before.
+  final Set<int>? selectedIds;
+  final ValueChanged<int>? onSelect;
 
   /// Build a flat list of section headers and rows, so the section pinning is
   /// just another item index rather than a nested sliver tree.
@@ -583,7 +816,12 @@ class _MessageList extends StatelessWidget {
             child: _MessageRow(
               row: row,
               skin: skin,
+              selected: selectedIds
+                  ?.contains(((row['id'] as num?) ?? 0).toInt()),
               onTap: () => onTap(row),
+              onLongPress: onSelect == null
+                  ? null
+                  : () => onSelect!(((row['id'] as num?) ?? 0).toInt()),
             ),
           );
         },
@@ -652,11 +890,21 @@ class _BucketHeader extends StatelessWidget {
 }
 
 class _MessageRow extends StatelessWidget {
-  const _MessageRow({required this.row, required this.skin, required this.onTap});
+  const _MessageRow({
+    required this.row,
+    required this.skin,
+    required this.onTap,
+    this.selected,
+    this.onLongPress,
+  });
 
   final Map<String, Object?> row;
   final Skin skin;
   final VoidCallback onTap;
+
+  /// Null when not in selection mode.
+  final bool? selected;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -696,7 +944,11 @@ class _MessageRow extends StatelessWidget {
         radius: 16,
         padding: const EdgeInsets.fromLTRB(12, 12, 14, 12),
         onTap: onTap,
-        borderColor: unread ? accent.withValues(alpha: 0.28) : null,
+        onLongPress: onLongPress,
+        borderColor: selected == true
+            ? skin.accent
+            : (unread ? accent.withValues(alpha: 0.28) : null),
+        glow: selected == true ? skin.accent : null,
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[

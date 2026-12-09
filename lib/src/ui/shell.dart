@@ -14,6 +14,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
+import 'cards_screen.dart';
 import 'codes_screen.dart';
 import 'compose_screen.dart';
 import 'design.dart';
@@ -74,6 +75,7 @@ class _AppShellState extends State<AppShell> {
       Icons.account_balance_wallet_outlined,
       Icons.account_balance_wallet_rounded,
     ),
+    _Dest('Cards', Icons.credit_card_outlined, Icons.credit_card_rounded),
     _Dest('Due', Icons.event_note_outlined, Icons.event_note_rounded),
     _Dest('Settings', Icons.tune_outlined, Icons.tune_rounded),
   ];
@@ -85,8 +87,10 @@ class _AppShellState extends State<AppShell> {
       case 2:
         return MoneyScreen(state: widget.state);
       case 3:
-        return RemindersScreen(state: widget.state);
+        return CardsScreen(state: widget.state);
       case 4:
+        return RemindersScreen(state: widget.state);
+      case 5:
         return SettingsScreen(state: widget.state);
       default:
         return InboxScreen(state: widget.state);
@@ -225,12 +229,24 @@ class ScreenHeader extends StatelessWidget {
                   shaderCallback: (Rect bounds) => LinearGradient(
                     colors: <Color>[skin.text, skin.text.withValues(alpha: 0.82)],
                   ).createShader(bounds),
-                  child: Text(title, style: Typo.hero(skin.text)),
+                  child: Text(
+                    title,
+                    // Ellipsis rather than a mid-word break: with several actions
+                    // beside it, "Inbox" was rendering as "Inbo" / "x".
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Typo.hero(skin.text),
+                  ),
                 ),
                 if (caption != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
-                    child: Text(caption!, style: Typo.body(skin.textDim, size: 12.5)),
+                    child: Text(
+                      caption!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Typo.body(skin.textDim, size: 12.5),
+                    ),
                   ),
               ],
             ),

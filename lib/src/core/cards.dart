@@ -1,0 +1,325 @@
+/// Credit-card cycles: who the card is, what it is owed, and what has been paid.
+///
+/// The hard part is not reading one message, it is not reading the same thing
+/// twice. Two habits of Indian card messaging make that the whole problem:
+///
+///  * A bill is announced by several merchants. "Your ICICI card is due for
+///    60,000" arrives from three apps for one bill. That is one debt, not three.
+///  * A repayment is announced twice. Your bank says "Rs 500 debited" and the card
+///    says "payment of Rs 500 received" — one payment, seen from both ends.
+///
+/// Both are handled by giving the *event* an identity rather than the message:
+/// a bill by (card, cycle), a payment by (card, amount, day).
+library;
+
+import 'money.dart';
+
+/// Which card a message is about.
+class CardId {
+  const CardId({required this.issuer, this.last4, this.label});
+
+  final String issuer;
+  final String? last4;
+  final String? label;
+
+  String get key => last4 == null || last4!.isEmpty ? '$issuer|$label' : '$issuer|$last4';
+
+  String get display {
+    final String who = issuer.toUpperCase();
+    final String tail = last4 == null ? '' : ' $last4';
+    final String named = label == null ? '' : ' · $label';
+    return '$who$tail$named';
+  }
+
+  @override
+  bool operator ==(Object other) => other is CardId && other.key == key;
+
+  @override
+  int get hashCode => key.hashCode;
+}
+
+/// The digits right after the word "card" — never an account number.
+///
+/// "Rs 500 debited from your ICICI Bank A/c XX3202 towards credit card XX5005"
+/// contains two tails and only one is the card. Taking the first four digits in
+/// the message attributed the payment to the bank account.
+final RegExp _cardTailRe = RegExp(
+  r'card[^0-9]{0,18}(?:xx|x{2,6})?\s*(\d{4})\b',
+  caseSensitive: false,
+);
+final RegExp _xxTailRe = RegExp(r'\b[xX]{2,6}(\d{4})\b');
+
+/// Recognise the card. Issuers are the ones this app is actually used with.
+CardId? cardOf(String body) {
+  final String low = body.toLowerCase();
+  final bool cardWord = RegExp(r'\bcard\b').hasMatch(low);
+
+  final String? tail =
+      _cardTailRe.firstMatch(body)?.group(1) ?? _xxTailRe.firstMatch(body)?.group(1);
+
+  String? issuer;
+  if (RegExp(r'\bslice\b').hasMatch(low)) {
+    issuer = 'slice';
+  } else if (RegExp(r'\brbl\b|ratnakar').hasMatch(low)) {
+    issuer = 'rbl';
+  } else if (RegExp(r'\bicici\b').hasMatch(low)) {
+    issuer = 'icici';
+  } else if (RegExp(r'\bhdfc\b').hasMatch(low)) {
+    issuer = 'hdfc';
+  } else if (RegExp(r'\baxis\b').hasMatch(low)) {
+    issuer = 'axis';
+  } else if (RegExp(r'\bsbi\b|state bank').hasMatch(low)) {
+    issuer = 'sbi';
+  } else if (RegExp(r'\bkotak\b').hasMatch(low)) {
+    issuer = 'kotak';
+  } else if (RegExp(r'\bidfc\b').hasMatch(low)) {
+    issuer = 'idfc';
+  } else if (RegExp(r'\bindian\s*bank\b').hasMatch(low)) {
+    issuer = 'indian_bank';
+  } else if (RegExp(r'\bamazon\s*pay\b').hasMatch(low) && cardWord) {
+    issuer = 'amazon_pay';
+  }
+
+  if (issuer == null) return null;
+  // Issuer plus a tail is not enough: "debited from your ICICI Bank A/c XX3202"
+  // names an *account*. Only a card word, or a card-branded line, makes it a card.
+  if (!cardWord) return null;
+
+  String? label;
+  if (issuer == 'icici' && RegExp(r'amazon\s*pay').hasMatch(low)) {
+    label = 'Amazon Pay';
+  } else if (issuer == 'icici' && RegExp(r'\bcoral\b').hasMatch(low)) {
+    label = 'Coral';
+  } else if (issuer == 'rbl' && RegExp(r'save\s*max|savemax').hasMatch(low)) {
+    label = 'SaveMax';
+  }
+
+  return CardId(issuer: issuer, last4: tail, label: label);
+}
+
+/// Money as merchants write it: "Rs 60k", "1.5L", "Rs 20,000".
+///
+/// `money.dart` requires the rupee sign and full digits, which is right for a
+/// bank's own wording and wrong for a merchant's.
+final RegExp _shorthandRe = RegExp(
+  r'(?:rs\.?|inr|₹)?\s*([0-9]+(?:\.[0-9]+)?)\s*(k|l|lac|lakh|cr|crore)\b',
+  caseSensitive: false,
+);
+
+final RegExp _dueAmountRe = RegExp(
+  // The k/L branch is listed first: with the plain-digit branch first, "60k"
+  // matched as 60 and the suffix was never seen.
+  '(?:total\\s*(?:amount\\s*)?due|amount\\s*due|total\\s*due|bill\\s*(?:amount|of)?|due\\s*(?:amount|for|of)?)'
+  // Every linking word a bank uses, repeated: "is now", "amount is", "due for".
+  // Allowing only one left "is now" unmatched, so the search fell through to the
+  // minimum-due figure later in the same sentence.
+  r'\s*(?:(?:is|now|of|amount|amt|the)\s+)*[:=]?\s*(?:rs\.?|inr|₹)?\s*'
+  // "1.5L" and "60k" are how people and apps write these; the bare 'l' is real.
+  r'([0-9]+(?:\.[0-9]+)?\s*(?:k|lac|lakh|cr|crore|l)\b|[0-9][0-9,]*(?:\.[0-9]{1,2})?)',
+  caseSensitive: false,
+);
+final RegExp _minDueRe = RegExp(
+  r'(?:minimum|min)\s*(?:amount\s*)?due\s*(?:is|of|:|:)?\s*(?:rs\.?|inr|₹)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)',
+  caseSensitive: false,
+);
+const List<String> _months = <String>[
+  'jan', 'feb', 'mar', 'apr', 'may', 'jun',
+  'jul', 'aug', 'sep', 'oct', 'nov', 'dec',
+];
+final RegExp _dueDateRe = RegExp(
+  r'(?:due\s*date|due\s*on|pay\s*by|by)\D{0,12}'
+  r'(\d{1,2})\s*[-\s/.]?\s*([A-Za-z]{3,9}|\d{1,2})\s*[-\s/.]?\s*(\d{2,4})?',
+  caseSensitive: false,
+);
+final RegExp _ddmmyyyyRe = RegExp(
+  r'\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})\b',
+);
+
+/// Expand "60k" / "1.5L" / "2Cr" into rupees.
+double? _expand(String token) {
+  final String cleaned = token.trim().toLowerCase().replaceAll(',', '');
+  final RegExpMatch? m = RegExp(r'^([0-9]+(?:\.[0-9]+)?)\s*(k|l|lac|lakh|cr|crore)?$')
+      .firstMatch(cleaned);
+  if (m == null) return null;
+  final double? value = double.tryParse(m.group(1)!);
+  if (value == null) return null;
+  final String? unit = m.group(2);
+  return switch (unit) {
+    null => value,
+    'k' => value * 1000,
+    'l' || 'lac' || 'lakh' => value * 100000,
+    'cr' || 'crore' => value * 10000000,
+    _ => value,
+  };
+}
+
+/// A bill being announced.
+class BillNotice {
+  const BillNotice({
+    required this.card,
+    required this.dueAmount,
+    this.minimumDue,
+    this.dueAt,
+    this.cycleKey,
+  });
+
+  final CardId card;
+  final double dueAmount;
+  final double? minimumDue;
+  final int? dueAt;
+
+  /// "2026-12" — one bill per card per cycle is the entire dedupe story.
+  final String? cycleKey;
+}
+
+int? _parseDate(String day, String monthPart, String? yearPart, {required int nowMs}) {
+  final int? dayNum = int.tryParse(day);
+  if (dayNum == null || dayNum < 1 || dayNum > 31) return null;
+
+  int? monthIdx;
+  final int? asNumber = int.tryParse(monthPart);
+  if (asNumber != null) {
+    if (asNumber < 1 || asNumber > 12) return null;
+    monthIdx = asNumber - 1;
+  } else {
+    final String key = monthPart.toLowerCase();
+    for (int i = 0; i < _months.length; i++) {
+      if (key.startsWith(_months[i])) {
+        monthIdx = i;
+        break;
+      }
+    }
+  }
+  if (monthIdx == null) return null;
+
+  int year = DateTime.fromMillisecondsSinceEpoch(nowMs).year;
+  if (yearPart != null) {
+    final int? y = int.tryParse(yearPart);
+    if (y != null) year = y < 100 ? 2000 + y : y;
+  }
+  return DateTime(year, monthIdx + 1, dayNum, 12).millisecondsSinceEpoch;
+}
+
+/// Read a bill announcement, if this message is one.
+BillNotice? billOf(String body, {required int nowMs}) {
+  final CardId? card = cardOf(body);
+  if (card == null) return null;
+
+  final String low = body.toLowerCase();
+  // A payment notice mentions the card too; it is not a new bill.
+  if (RegExp(r'\bpayment\b.{0,20}\breceived\b|\brepayment\b').hasMatch(low) &&
+      !RegExp(r'\bdue\b').hasMatch(low)) {
+    return null;
+  }
+
+  final RegExpMatch? dueMatch = _dueAmountRe.firstMatch(body);
+  if (dueMatch == null) return null;
+
+  double? amount = _expand(dueMatch.group(1)!);
+  if (amount == null || amount <= 0) {
+    // "due for 60k" is matched by the shorthand pass instead.
+    final RegExpMatch? short = _shorthandRe.firstMatch(body);
+    if (short != null) amount = _expand('${short.group(1)}${short.group(2)}');
+  }
+  if (amount == null || amount <= 0) return null;
+
+  // A minimum-due figure is not the bill.
+  final double? minimum = _minDueRe.firstMatch(body) == null
+      ? null
+      : _expand(_minDueRe.firstMatch(body)!.group(1)!);
+
+  int? dueAt;
+  final RegExpMatch? dateMatch = _dueDateRe.firstMatch(body);
+  if (dateMatch != null) {
+    dueAt = _parseDate(dateMatch.group(1)!, dateMatch.group(2)!, dateMatch.group(3),
+        nowMs: nowMs);
+  }
+  if (dueAt == null) {
+    final RegExpMatch? numeric = _ddmmyyyyRe.firstMatch(body);
+    if (numeric != null) {
+      dueAt = _parseDate(numeric.group(1)!, numeric.group(2)!, numeric.group(3),
+          nowMs: nowMs);
+    }
+  }
+
+  final int anchor = dueAt ?? nowMs;
+  final DateTime when = DateTime.fromMillisecondsSinceEpoch(anchor);
+  final String cycle =
+      '${when.year}-${when.month.toString().padLeft(2, '0')}';
+
+  return BillNotice(card: card, dueAmount: amount, minimumDue: minimum, dueAt: dueAt, cycleKey: cycle);
+}
+
+/// A repayment being announced.
+class PaymentNotice {
+  const PaymentNotice({
+    required this.card,
+    required this.amount,
+    required this.source,
+  });
+
+  final CardId card;
+  final double amount;
+
+  /// Which side of the payment this message came from.
+  ///
+  /// `card` is the card issuer confirming receipt; `bank` is the account reporting
+  /// the debit. One payment produces both, and they must fold into one.
+  final String source;
+}
+
+final RegExp _cardPaidRe = RegExp(
+  r'\bpayment\b|\brepayment\b|\bpaid\b',
+  caseSensitive: false,
+);
+
+/// Read a repayment announcement, or null.
+PaymentNotice? paymentOf(String body, {required int nowMs}) {
+  final CardId? card = cardOf(body);
+  if (card == null) return null;
+  final String low = body.toLowerCase();
+
+  // A loan instalment is not a card payment; money.dart owns that distinction.
+  if (RegExp(r'\bloan\b').hasMatch(low)) return null;
+  if (!_cardPaidRe.hasMatch(low)) return null;
+  // "total amount due" is a bill, not a payment, even though it says "amount".
+  if (RegExp(r'\bdue\b').hasMatch(low) &&
+      !RegExp(r'\breceived\b|\bcredited\b').hasMatch(low)) {
+    return null;
+  }
+
+  final RegExpMatch? credit = RegExp(
+    r'(?:received|credited|repaid)',
+    caseSensitive: false,
+  ).firstMatch(low);
+
+  // The card issuer confirming it received money, versus a bank reporting a debit.
+  final bool fromCard = credit != null &&
+      RegExp(r'\bcard\b|card\s*account').hasMatch(low);
+  final bool fromBank = RegExp(r'\bdebited\b|\bdr\b|towards|to\s+card').hasMatch(low);
+
+  final String source = fromCard ? 'card' : (fromBank ? 'bank' : 'card');
+
+  final double? limit = availableLimitOf(body);
+  final double? balance = balanceOf(body);
+  double? amount = firstRupeeAmount(body);
+  if (amount == null) return null;
+  if ((limit != null && amount == limit) || (balance != null && amount == balance)) {
+    return null;
+  }
+  if (amount <= 0) return null;
+
+  return PaymentNotice(card: card, amount: amount, source: source);
+}
+
+/// Day bucket, so the two halves of one payment collide and two payments on
+/// different days do not.
+String dayKey(int epochMs) {
+  final DateTime d = DateTime.fromMillisecondsSinceEpoch(epochMs);
+  return '${d.year}-${d.month.toString().padLeft(2, '0')}-'
+      '${d.day.toString().padLeft(2, '0')}';
+}
+
+/// Identity of a repayment: same card, same amount, same day is one payment.
+String paymentKey(CardId card, double amount, int at) =>
+    '${card.key}|${amount.toStringAsFixed(2)}|${dayKey(at)}';

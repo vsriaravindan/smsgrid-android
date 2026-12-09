@@ -7,6 +7,27 @@ tickets and parcels into reminders that actually notify you.
 Everything runs on the phone. There is no account, no server, no analytics, and no `INTERNET`
 permission in the shipped APK.
 
+## Why there is no on-device model
+
+Considered and rejected, on arithmetic rather than taste.
+
+At 4-bit quantisation a model needs about half a byte per parameter, so a 100 MB
+budget buys roughly 135M parameters — and that is before the native runtime
+(15–25 MB per ABI) and a tokenizer, in an app whose Flutter engine alone is 54 MB.
+The models that fit at that size cannot reliably turn *"INR 700.00 spent using
+ICICI Bank Card XX5005 on 09-Dec-26. Avl Limit: INR 1,16,125.69"* into a structured
+amount-versus-limit decision. Getting that wrong is worse than not having it: the
+failure mode is a wrong rupee figure the owner cannot see is wrong.
+
+The alternative — a deterministic parser, with every real message the owner has
+sent pinned as a test — is what the app does instead. `test/cards_test.dart` and
+`test/bank_test.dart` exist precisely so a wrong reading is caught here rather than
+discovered in a ledger later.
+
+If a model is ever added it should run as an *assistant* that proposes a parse for
+messages the rules cannot handle, with the rule result shown alongside it — never
+as the thing the numbers come from.
+
 ## What changed in 1.2.0
 
 **Money now understands what it is looking at.** The old parser had one notion of

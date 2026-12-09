@@ -211,22 +211,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           width: double.infinity,
                           child: FilledButton(
                             onPressed: () async {
-                              await state.requestDefaultSmsApp();
-                              // The system prompt returns here; give the OS a
-                              // moment before re-reading which app holds the role.
-                              await Future<void>.delayed(const Duration(seconds: 1));
-                              await state.refreshDefaultSmsApp();
+                              final String outcome =
+                                  await state.requestDefaultSmsApp();
+                              if (!context.mounted) return;
+                              // Say what happened. A button that reports nothing is
+                              // indistinguishable from one that does nothing.
+                              final String message = switch (outcome) {
+                                'role_prompt' =>
+                                  'Android is asking you to confirm. Choose SMSGrid.',
+                                'already_default' => 'SMSGrid is already the default.',
+                                'change_dialog' =>
+                                  'Choose SMSGrid in the dialog Android opened.',
+                                _ when outcome.startsWith('role_error') ||
+                                        outcome.contains('settings') =>
+                                  'Android would not offer the choice. The checks below '
+                                      'show which requirement it objects to.',
+                                _ => 'Nothing opened. The checks below show why.',
+                              };
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text(message)),
+                              );
                             },
                             child: const Text('Set as default SMS app'),
                           ),
                         ),
-                        if (!state.canRequestDefaultSmsRole) ...<Widget>[
-                          const SizedBox(height: 8),
-                          Text(
-                            'If the app is not listed, open Settings → Apps → Default '
-                            'apps → SMS app.',
-                            style: Typo.body(skin.textFaint, size: 11, height: 1.4),
-                          ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'If no prompt appears, open Settings → Apps → Default apps '
+                          '→ SMS app and pick SMSGrid.',
+                          style: Typo.body(skin.textFaint, size: 11, height: 1.4),
+                        ),
+                        if (state.roleReport.isNotEmpty) ...<Widget>[
+                          const SizedBox(height: 10),
+                          _RoleChecklist(state: state, skin: skin),
                         ],
                       ],
                       const SizedBox(height: 10),
@@ -236,6 +253,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         style: Typo.body(skin.textFaint, size: 11, height: 1.4),
                       ),
                     ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const SectionHeader(
+                  title: 'Privacy',
+                  caption: 'Keep balances out of sight until you prove it is you.',
+                ),
+                Glass(
+                  padding: const EdgeInsets.all(4),
+                  child: SwitchListTile(
+                    value: state.biometricLock,
+                    onChanged: state.biometricsAvailable
+                        ? (bool v) => state.setBiometricLock(v)
+                        : null,
+                    activeThumbColor: skin.dark ? const Color(0xFF04131A) : Colors.white,
+                    activeTrackColor: skin.accent,
+                    secondary: Icon(Icons.fingerprint_rounded,
+                        size: 18, color: skin.textDim),
+                    title: Text('Require fingerprint for balances',
+                        style: Typo.body(skin.text, size: 13.5,
+                            weight: FontWeight.w500)),
+                    subtitle: Text(
+                      state.biometricsAvailable
+                          ? 'Account balances stay hidden until you unlock. Amounts '
+                              'and totals still show, so the app stays usable.'
+                          : 'No fingerprint is enrolled on this device, so this is '
+                              'unavailable.',
+                      style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 18),
@@ -607,6 +653,70 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Requirement-by-requirement report from the device's own PackageManager.
+///
+/// When Android refuses to offer the SMS role, this is the only way to find out
+/// which of the four required components it is unhappy with.
+class _RoleChecklist extends StatelessWidget {
+  const _RoleChecklist({required this.state, required this.skin});
+
+  final AppState state;
+  final Skin skin;
+
+  @override
+  Widget build(BuildContext context) {
+    final Map<String, Object?> r = state.roleReport;
+    final List<(String, bool)> checks = <(String, bool)>[
+      ('Compose activity (sms:)', r['hasSendToActivity'] == true),
+      ('SMS delivery receiver', r['hasDeliverReceiver'] == true),
+      ('MMS receiver', r['hasWapPushReceiver'] == true),
+      ('Reply service', r['hasRespondService'] == true),
+    ];
+    final bool roleAvailable = r['roleAvailable'] == true;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text('Device checks',
+            style: Typo.label(skin.textFaint)),
+        const SizedBox(height: 6),
+        for (final (String label, bool ok) in checks)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 3),
+            child: Row(
+              children: <Widget>[
+                Icon(ok ? Icons.check_rounded : Icons.close_rounded,
+                    size: 13, color: ok ? skin.positive : skin.danger),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(label,
+                      style: Typo.body(skin.textDim, size: 11, height: 1.35)),
+                ),
+              ],
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 3),
+          child: Row(
+            children: <Widget>[
+              Icon(roleAvailable ? Icons.check_rounded : Icons.close_rounded,
+                  size: 13, color: roleAvailable ? skin.positive : skin.danger),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Android offers the SMS role on this device',
+                  style: Typo.body(skin.textDim, size: 11, height: 1.35),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Text('Android ${r['sdk'] ?? '?'}',
+            style: Typo.body(skin.textFaint, size: 10)),
+      ],
     );
   }
 }

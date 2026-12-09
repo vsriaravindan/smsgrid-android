@@ -321,6 +321,7 @@ class Glass extends StatelessWidget {
     this.radius = 20,
     this.glow,
     this.onTap,
+    this.onLongPress,
     this.borderColor,
   });
 
@@ -329,6 +330,10 @@ class Glass extends StatelessWidget {
   final double radius;
   final Color? glow;
   final VoidCallback? onTap;
+
+  /// Long press is how a list enters selection mode without a visible checkbox
+  /// taking up space on every row.
+  final VoidCallback? onLongPress;
   final Color? borderColor;
 
   @override
@@ -356,12 +361,13 @@ class Glass extends StatelessWidget {
       ),
       child: Padding(padding: padding, child: child),
     );
-    if (onTap == null) return content;
+    if (onTap == null && onLongPress == null) return content;
     return Material(
       color: Colors.transparent,
       child: InkWell(
         borderRadius: shape,
         onTap: onTap,
+        onLongPress: onLongPress,
         splashColor: skin.accent.withValues(alpha: 0.06),
         highlightColor: skin.accent.withValues(alpha: 0.04),
         child: content,

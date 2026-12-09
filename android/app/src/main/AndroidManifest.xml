@@ -11,6 +11,9 @@
     <!-- Needed only to be *eligible* as the default SMS app. Without SEND_SMS and
          the three components below, Android does not offer SMSGrid in the default
          app chooser at all. The app still sends only when the user asks it to. -->
+    <!-- Fingerprint/facial unlock, used only to reveal a balance when the owner
+         switches that on. No biometric data is stored by the app. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
     <uses-permission android:name="android.permission.SEND_SMS"/>
     <uses-permission android:name="android.permission.WRITE_SMS"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>

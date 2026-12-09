@@ -135,14 +135,29 @@ class SmsBridge {
     }
   }
 
-  /// Ask the OS for the SMS role (shows the system's own prompt).
-  Future<void> requestDefaultSmsApp() async {
+  /// Ask the OS for the SMS role. Returns what the platform did, so the UI can say
+  /// "the prompt is open" rather than nothing at all.
+  Future<String> requestDefaultSmsApp() async {
     try {
-      await _channel.invokeMethod<void>('requestDefaultSmsApp');
+      return await _channel.invokeMethod<String>('requestDefaultSmsApp') ?? 'unknown';
     } on MissingPluginException {
-      // Nothing to ask in tests.
+      return 'unsupported';
+    } on PlatformException catch (error) {
+      return 'error:${error.message}';
+    }
+  }
+
+  /// What this device thinks of our default-SMS eligibility.
+  Future<Map<String, Object?>> smsRoleReport() async {
+    try {
+      final Map<Object?, Object?>? raw =
+          await _channel.invokeMethod<Map<Object?, Object?>>('smsRoleReport');
+      if (raw == null) return <String, Object?>{};
+      return raw.map((Object? k, Object? v) => MapEntry('$k', v));
+    } on MissingPluginException {
+      return <String, Object?>{};
     } on PlatformException {
-      // The user declined, or the device has no role manager.
+      return <String, Object?>{};
     }
   }
 

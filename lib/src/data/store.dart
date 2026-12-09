@@ -18,12 +18,13 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart' as sql;
 
+import '../core/cards.dart';
 import '../core/extract.dart';
 import '../core/rules.dart';
 import '../core/sort.dart';
 
 /// Schema version. Bump this *and* add a branch to [_migrate] for every change.
-const int kSchemaVersion = 5;
+const int kSchemaVersion = 6;
 
 /// Default page size for the inbox. Big enough to fill a tall screen, small
 /// enough that the first frame is not blocked behind a ten-thousand-row query.
@@ -67,6 +68,7 @@ class Store {
     await _applyV3(db);
     await _applyV4(db);
     await _applyV5(db);
+    await _applyV6(db);
   }
 
   /// The version 1 shape, byte for byte.
@@ -223,6 +225,60 @@ class Store {
   /// direction and one `balance` column, so "Avl Lmt" and "Avl Bal" landed in the
   /// same field and the ledger added a card's remaining limit to its spending.
   /// Content identity, so a message seen twice under two id schemes is stored once.
+  /// Version 6: credit-card cycles.
+  ///
+  /// `cycle_key` is the whole trick. Several merchants send "your ICICI card is
+  /// due for 60,000" in the same month; a bill is identified by the card *and*
+  /// the cycle, so the second and third messages update one row instead of adding
+  /// three. `dedupe_key` does the same job for repayments, where the bank's debit
+  /// and the card's credit are one payment seen twice.
+  static Future<void> _applyV6(sql.Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS cards (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        issuer TEXT NOT NULL,
+        last4 TEXT,
+        label TEXT,
+        cycle_day INTEGER,
+        created_at INTEGER NOT NULL,
+        UNIQUE(issuer, last4)
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS card_bills (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        card_id INTEGER NOT NULL,
+        cycle_key TEXT NOT NULL,
+        due_amount REAL NOT NULL,
+        minimum_due REAL,
+        due_at INTEGER,
+        statement_at INTEGER,
+        message_id INTEGER,
+        updated_at INTEGER NOT NULL,
+        UNIQUE(card_id, cycle_key)
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS card_payments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        card_id INTEGER NOT NULL,
+        cycle_key TEXT NOT NULL,
+        amount REAL NOT NULL,
+        paid_at INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        dedupe_key TEXT NOT NULL,
+        message_id INTEGER,
+        UNIQUE(card_id, dedupe_key)
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_card_bills_cycle ON card_bills(card_id, cycle_key)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_card_payments_at ON card_payments(card_id, paid_at)',
+    );
+  }
+
   static Future<void> _applyV5(sql.Database db) async {
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_messages_content '
@@ -246,6 +302,7 @@ class Store {
     if (from < 3) await _applyV3(db);
     if (from < 4) await _applyV4(db);
     if (from < 5) await _applyV5(db);
+    if (from < 6) await _applyV6(db);
   }
 
   // -------------------------------------------------------------------------
@@ -434,6 +491,24 @@ class Store {
         now: now,
         receivedAt: record.receivedAt,
       );
+    }
+
+    // Card cycles. A repayment is checked before a bill: "payment received, total
+    // due is now Rs 59,500" is both, and it must move the balance down rather than
+    // restate the bill.
+    final PaymentNotice? paid = paymentOf(record.body, nowMs: record.receivedAt);
+    if (paid != null) {
+      await recordCardPayment(
+        paid,
+        paidAt: record.receivedAt,
+        messageId: messageId,
+        executor: txn,
+      );
+    } else {
+      final BillNotice? bill = billOf(record.body, nowMs: record.receivedAt);
+      if (bill != null) {
+        await upsertCardBill(bill, messageId: messageId, executor: txn);
+      }
     }
 
     final Delivery? d = entities.delivery;
@@ -1043,6 +1118,149 @@ class Store {
   ///
   /// The inbox row only carries aggregates; the detail screen wants to say
   /// "credit card · upi · ₹99,900 limit left", which needs the row itself.
+  // -------------------------------------------------------------------------
+  // credit-card cycles
+  // -------------------------------------------------------------------------
+
+  /// Find or create the card row, always by (issuer, last4).
+  Future<int> ensureCard(CardId card, {sql.DatabaseExecutor? executor}) async {
+    final sql.DatabaseExecutor db = executor ?? _db;
+    final List<Map<String, Object?>> found = await db.query(
+      'cards',
+      columns: <String>['id'],
+      where: 'issuer = ? AND COALESCE(last4, \'\') = ?',
+      whereArgs: <Object?>[card.issuer, card.last4 ?? ''],
+      limit: 1,
+    );
+    if (found.isNotEmpty) return (found.first['id']! as num).toInt();
+    return db.insert('cards', <String, Object?>{
+      'issuer': card.issuer,
+      'last4': card.last4,
+      'label': card.label,
+      'created_at': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+
+  /// Record a bill. One row per (card, cycle) — a second merchant announcing the
+  /// same bill updates that row instead of adding another 60,000 of debt.
+  Future<bool> upsertCardBill(
+    BillNotice bill, {
+    int? messageId,
+    sql.DatabaseExecutor? executor,
+  }) async {
+    final String? cycle = bill.cycleKey;
+    if (cycle == null) return false;
+    final sql.DatabaseExecutor db = executor ?? _db;
+    final int cardId = await ensureCard(bill.card, executor: db);
+    final int now = DateTime.now().millisecondsSinceEpoch;
+
+    final List<Map<String, Object?>> existing = await db.query(
+      'card_bills',
+      columns: <String>['id', 'due_amount'],
+      where: 'card_id = ? AND cycle_key = ?',
+      whereArgs: <Object?>[cardId, cycle],
+      limit: 1,
+    );
+
+    if (existing.isEmpty) {
+      await db.insert('card_bills', <String, Object?>{
+        'card_id': cardId,
+        'cycle_key': cycle,
+        'due_amount': bill.dueAmount,
+        'minimum_due': bill.minimumDue,
+        'due_at': bill.dueAt,
+        'statement_at': now,
+        'message_id': messageId,
+        'updated_at': now,
+      });
+      return true;
+    }
+
+    // A repeat announcement is not new debt. Only a *different* figure is worth
+    // writing, and that is a correction to the same bill, not an addition.
+    final double was = ((existing.first['due_amount'] as num?) ?? 0).toDouble();
+    if (was == bill.dueAmount && bill.dueAt == null) return false;
+    await db.update(
+      'card_bills',
+      <String, Object?>{
+        'due_amount': bill.dueAmount,
+        if (bill.minimumDue != null) 'minimum_due': bill.minimumDue,
+        if (bill.dueAt != null) 'due_at': bill.dueAt,
+        'updated_at': now,
+      },
+      where: 'card_id = ? AND cycle_key = ?',
+      whereArgs: <Object?>[cardId, cycle],
+    );
+    return was != bill.dueAmount;
+  }
+
+  /// Record a repayment. The bank's debit and the card's credit produce the same
+  /// dedupe key, so the second one is ignored and the balance drops once.
+  Future<bool> recordCardPayment(
+    PaymentNotice payment, {
+    required int paidAt,
+    int? messageId,
+    sql.DatabaseExecutor? executor,
+  }) async {
+    final sql.DatabaseExecutor db = executor ?? _db;
+    final int cardId = await ensureCard(payment.card, executor: db);
+    final String key = paymentKey(payment.card, payment.amount, paidAt);
+    final DateTime when = DateTime.fromMillisecondsSinceEpoch(paidAt);
+    final String cycle = '${when.year}-${when.month.toString().padLeft(2, '0')}';
+
+    // Cycle first: a payment with no bill row still needs somewhere to live, and
+    // the later bill for that cycle must be able to find it.
+    final List<Map<String, Object?>> already = await db.query(
+      'card_payments',
+      columns: <String>['id'],
+      where: 'card_id = ? AND dedupe_key = ?',
+      whereArgs: <Object?>[cardId, key],
+      limit: 1,
+    );
+    if (already.isNotEmpty) return false;
+
+    await db.insert('card_payments', <String, Object?>{
+      'card_id': cardId,
+      'cycle_key': cycle,
+      'amount': payment.amount,
+      'paid_at': paidAt,
+      'source': payment.source,
+      'dedupe_key': key,
+      'message_id': messageId,
+    });
+    return true;
+  }
+
+  /// Every card with its current cycle: what is owed, what has been paid, when.
+  Future<List<Map<String, Object?>>> cardCycles() async {
+    return _db.rawQuery('''
+      SELECT c.id, c.issuer, c.last4, c.label,
+             b.cycle_key, b.due_amount, b.minimum_due, b.due_at,
+             COALESCE(p.paid, 0) AS paid
+        FROM cards c
+        LEFT JOIN card_bills b
+               ON b.card_id = c.id
+              AND b.cycle_key = (
+                    SELECT MAX(b2.cycle_key) FROM card_bills b2 WHERE b2.card_id = c.id
+                  )
+        LEFT JOIN (
+              SELECT card_id, cycle_key, SUM(amount) AS paid
+                FROM card_payments GROUP BY card_id, cycle_key
+        ) p ON p.card_id = c.id AND p.cycle_key = b.cycle_key
+       ORDER BY (b.due_amount - COALESCE(p.paid, 0)) DESC, c.issuer
+    ''');
+  }
+
+  /// Repayments for one cycle, for the card detail screen.
+  Future<List<Map<String, Object?>>> cardPaymentsFor(int cardId, String cycle) async {
+    return _db.query(
+      'card_payments',
+      where: 'card_id = ? AND cycle_key = ?',
+      whereArgs: <Object?>[cardId, cycle],
+      orderBy: 'paid_at DESC',
+    );
+  }
+
   Future<Map<String, Object?>?> transactionFor(int messageId) async {
     final List<Map<String, Object?>> rows = await _db.query(
       'transactions',
@@ -1114,6 +1332,43 @@ class Store {
     );
   }
 
+  /// Every money movement of one kind, for the drill-down behind a total.
+  ///
+  /// "Paid to cards ₹4,02,280" is a number you cannot argue with until you can see
+  /// the rows behind it — so the total is tappable and this is what it opens.
+  Future<List<Map<String, Object?>>> transactionsOfKind(
+    String kind, {
+    int? sinceMs,
+    int limit = 400,
+  }) async {
+    final String where = sinceMs != null
+        ? 'WHERE t.kind = ? AND t.occurred_at >= ?'
+        : 'WHERE t.kind = ?';
+    return _db.rawQuery(
+      'SELECT t.*, m.sender AS sender, m.body AS body'
+      '  FROM transactions t'
+      '  LEFT JOIN messages m ON m.id = t.message_id'
+      ' $where'
+      ' ORDER BY t.occurred_at DESC, t.id DESC LIMIT ?',
+      <Object?>[kind, ?sinceMs, limit],
+    );
+  }
+
+  /// Every spend on one day, for the bar you tapped in the chart.
+  Future<List<Map<String, Object?>>> spendOnDay({
+    required int dayStartMs,
+    required int dayEndMs,
+  }) async {
+    return _db.rawQuery(
+      'SELECT t.*, m.sender AS sender, m.body AS body'
+      '  FROM transactions t'
+      '  LEFT JOIN messages m ON m.id = t.message_id'
+      ' WHERE t.kind = \'spend\' AND t.occurred_at >= ? AND t.occurred_at < ?'
+      ' ORDER BY t.occurred_at DESC, t.id DESC',
+      <Object?>[dayStartMs, dayEndMs],
+    );
+  }
+
   /// Latest delivery row per tracking id, so a parcel that sends five SMS shows
   /// one card with its newest status instead of five cards.
   Future<List<Map<String, Object?>>> deliveries() async {
@@ -1162,6 +1417,87 @@ class Store {
     await _db.update('messages', <String, Object?>{'starred': starred ? 1 : 0},
         where: 'id = ?', whereArgs: <Object?>[messageId]);
     await rerank();
+  }
+
+  // -------------------------------------------------------------------------
+  // bulk actions (selection mode)
+  // -------------------------------------------------------------------------
+
+  /// SQLite caps host parameters, so ids are chunked rather than one `IN (...)`.
+  static const int _idChunk = 400;
+
+  String _placeholders(int n) => List<String>.filled(n, '?').join(',');
+
+  Future<void> markMany(Iterable<int> ids, {bool read = true}) async {
+    final List<int> list = ids.toList();
+    if (list.isEmpty) return;
+    await _db.transaction((sql.Transaction txn) async {
+      for (int i = 0; i < list.length; i += _idChunk) {
+        final List<int> part = list.sublist(
+            i, i + _idChunk > list.length ? list.length : i + _idChunk);
+        await txn.rawUpdate(
+          'UPDATE messages SET read = ? WHERE id IN (${_placeholders(part.length)})',
+          <Object?>[read ? 1 : 0, ...part],
+        );
+      }
+    });
+    await rerank();
+  }
+
+  Future<void> starMany(Iterable<int> ids, {bool starred = true}) async {
+    final List<int> list = ids.toList();
+    if (list.isEmpty) return;
+    await _db.transaction((sql.Transaction txn) async {
+      for (int i = 0; i < list.length; i += _idChunk) {
+        final List<int> part = list.sublist(
+            i, i + _idChunk > list.length ? list.length : i + _idChunk);
+        await txn.rawUpdate(
+          'UPDATE messages SET starred = ? WHERE id IN (${_placeholders(part.length)})',
+          <Object?>[starred ? 1 : 0, ...part],
+        );
+      }
+    });
+    await rerank();
+  }
+
+  /// Soft delete, like [deleteMessage]: the row stays so the device sweep does not
+  /// re-import it as new.
+  Future<int> deleteMany(Iterable<int> ids) async {
+    final List<int> list = ids.toList();
+    if (list.isEmpty) return 0;
+    int touched = 0;
+    await _db.transaction((sql.Transaction txn) async {
+      for (int i = 0; i < list.length; i += _idChunk) {
+        final List<int> part = list.sublist(
+            i, i + _idChunk > list.length ? list.length : i + _idChunk);
+        touched += await txn.rawUpdate(
+          'UPDATE messages SET deleted = 1 WHERE id IN (${_placeholders(part.length)})',
+          <Object?>[...part],
+        );
+      }
+    });
+    await rerank();
+    return touched;
+  }
+
+  /// The thread ids behind a set of messages, for block/mute on a mixed selection.
+  Future<Set<int>> threadIdsOf(Iterable<int> ids) async {
+    final List<int> list = ids.toList();
+    if (list.isEmpty) return <int>{};
+    final Set<int> out = <int>{};
+    for (int i = 0; i < list.length; i += _idChunk) {
+      final List<int> part = list.sublist(
+          i, i + _idChunk > list.length ? list.length : i + _idChunk);
+      final List<Map<String, Object?>> rows = await _db.rawQuery(
+        'SELECT DISTINCT thread_id FROM messages '
+        'WHERE id IN (${_placeholders(part.length)}) AND thread_id IS NOT NULL',
+        <Object?>[...part],
+      );
+      for (final Map<String, Object?> r in rows) {
+        out.add((r['thread_id']! as num).toInt());
+      }
+    }
+    return out;
   }
 
   Future<void> setReminderStatus(int id, String status) async {

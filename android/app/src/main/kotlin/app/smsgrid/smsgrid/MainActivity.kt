@@ -7,7 +7,7 @@ import android.provider.Settings
 import android.net.Uri
 import android.provider.Telephony
 import android.telephony.SmsManager
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
@@ -22,7 +22,7 @@ import io.flutter.plugin.common.MethodChannel
  * platform surface small enough to audit, which matters for an app whose entire
  * permission request is "read my text messages".
  */
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
 
     private val smsChannel = "app.smsgrid/sms"
     private val notificationChannel = "app.smsgrid/notifications"
@@ -98,24 +98,22 @@ class MainActivity : FlutterActivity() {
                     // Ask for the SMS role. On Android 10+ the system shows its own
                     // prompt; older versions fall back to the settings screen.
                     "requestDefaultSmsApp" -> {
+                        // Report what actually happened. Silently returning success
+                        // is how a dead button looks identical to a working one.
                         try {
-                            if (SmsRoles.canRequestRole(this)) {
-                                val manager = getSystemService(RoleManager::class.java)
-                                startActivity(manager.createRequestRoleIntent(RoleManager.ROLE_SMS))
-                            } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                                startActivity(
-                                    Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
-                                )
-                            } else {
-                                startActivity(
-                                    Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT).apply {
-                                        putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, packageName)
-                                    }
-                                )
-                            }
-                            result.success(null)
+                            result.success(SmsRoles.requestRole(this))
                         } catch (error: Exception) {
                             result.error("role_failed", error.message, null)
+                        }
+                    }
+
+                    // Which eligibility requirement this device dislikes, so the
+                    // user can see it instead of guessing.
+                    "smsRoleReport" -> {
+                        try {
+                            result.success(SmsRoles.report(this))
+                        } catch (error: Exception) {
+                            result.error("report_failed", error.message, null)
                         }
                     }
 

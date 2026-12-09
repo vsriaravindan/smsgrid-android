@@ -12,6 +12,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show MissingPluginException, rootBundle;
+import 'package:local_auth/local_auth.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'core/rules.dart';
@@ -43,6 +44,9 @@ const String _kThemeKey = 'theme_mode';
 const String _kSortKey = 'sort_mode';
 const String _kNotifyKey = 'notify_enabled';
 const String _kFullSweepKey = 'last_full_sweep';
+
+/// Persisted key for the fingerprint gate on balances.
+const String kBiometricKey = 'biometric_balance_lock';
 
 /// How often a sync re-reads the entire inbox instead of only what is new.
 const Duration kFullSweepEvery = Duration(hours: 24);
@@ -155,6 +159,10 @@ class AppState extends ChangeNotifier {
       orElse: () => SortMode.smart,
     );
     notificationsEnabled = (await store.getSetting(_kNotifyKey)) != 'false';
+    biometricLock = (await store.getSetting(kBiometricKey)) == '1';
+    // A lock that cannot be satisfied would hide the balance forever, so it is
+    // switched off when the device has no enrolled fingerprint.
+    await checkBiometrics();
   }
 
   Future<void> setThemeMode(AppThemeMode mode) async {
@@ -186,6 +194,18 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Hide balances behind a fingerprint until the owner unlocks them.
+  ///
+  /// Only balances: hiding every figure would make the app useless, and the point
+  /// is that someone glancing at your phone learns nothing about your money.
+  bool biometricLock = false;
+
+  /// True once the current session has proved the fingerprint.
+  bool balanceUnlocked = false;
+
+  /// Whether this device has any enrolled biometric.
+  bool biometricsAvailable = false;
+
   /// True when the OS currently treats SMSGrid as the default SMS app.
   bool isDefaultSmsApp = false;
 
@@ -197,14 +217,88 @@ class AppState extends ChangeNotifier {
   Future<void> refreshDefaultSmsApp() async {
     final bool value = await _bridge.isDefaultSmsApp();
     canRequestDefaultSmsRole = await _bridge.canRequestDefaultSmsApp();
-    if (value == isDefaultSmsApp) return;
+    final bool changed = value != isDefaultSmsApp;
     isDefaultSmsApp = value;
+    // Also refresh the diagnostic, so the settings card can show the device's
+    // verdict without the user having to tap the button first.
+    await refreshRoleReport();
+    if (changed) notifyListeners();
+  }
+
+  /// What the platform said when the role was requested, so the UI can be honest.
+  String lastRoleOutcome = '';
+
+  /// What this device thinks of our eligibility, requirement by requirement.
+  Map<String, Object?> roleReport = <String, Object?>{};
+
+  Future<void> checkBiometrics() async {
+    try {
+      final LocalAuthentication auth = LocalAuthentication();
+      biometricsAvailable =
+          await auth.canCheckBiometrics || await auth.isDeviceSupported();
+    } catch (_) {
+      biometricsAvailable = false;
+    }
+    if (biometricLock && !biometricsAvailable) {
+      biometricLock = false;
+      balanceUnlocked = true;
+      await store.setSetting(kBiometricKey, '0');
+    }
+  }
+
+  Future<void> setBiometricLock(bool value) async {
+    if (value && !biometricsAvailable) return;
+    biometricLock = value;
+    // Turning it on does not immediately reveal anything; turning it off does.
+    balanceUnlocked = !value;
+    await store.setSetting(kBiometricKey, value ? '1' : '0');
+    notifyListeners();
+  }
+
+  /// Ask for the fingerprint. Returns true when the balance may be shown.
+  Future<bool> unlockBalance() async {
+    if (!biometricLock || balanceUnlocked) {
+      balanceUnlocked = true;
+      notifyListeners();
+      return true;
+    }
+    try {
+      final LocalAuthentication auth = LocalAuthentication();
+      final bool ok = await auth.authenticate(
+        localizedReason: 'Unlock to show your balances',
+        // biometricOnly stays false so the device PIN also works: a wet or
+        // injured finger should not lock you out of your own balance.
+        biometricOnly: false,
+        persistAcrossBackgrounding: true,
+      );
+      if (ok) balanceUnlocked = true;
+      notifyListeners();
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Re-hide the balance, for when the app goes to the background.
+  void lockBalanceAgain() {
+    if (!biometricLock) return;
+    balanceUnlocked = false;
     notifyListeners();
   }
 
   /// Show the system's own prompt for the SMS role.
-  Future<void> requestDefaultSmsApp() async {
-    await _bridge.requestDefaultSmsApp();
+  Future<String> requestDefaultSmsApp() async {
+    final String outcome = await _bridge.requestDefaultSmsApp();
+    lastRoleOutcome = outcome;
+    await refreshDefaultSmsApp();
+    await refreshRoleReport();
+    notifyListeners();
+    return outcome;
+  }
+
+  Future<void> refreshRoleReport() async {
+    roleReport = await _bridge.smsRoleReport();
+    notifyListeners();
   }
 
   /// Pick up a compose request from a `sms:` intent, if the platform has one.

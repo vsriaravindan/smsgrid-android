@@ -10,7 +10,9 @@ import 'package:flutter/material.dart';
 
 import '../app_state.dart';
 import 'design.dart';
+import 'daily_spend_screen.dart';
 import 'format.dart';
+import 'money_detail_screen.dart';
 import 'shell.dart';
 
 class MoneyScreen extends StatefulWidget {
@@ -40,6 +42,33 @@ String _tileSigned(num value) {
 }
 
 class _MoneyScreenState extends State<MoneyScreen> {
+  Future<void> _openKind(String kind, String title, String caption) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => MoneyDetailScreen(
+          state: widget.state,
+          title: title,
+          caption: caption,
+          loader: () => widget.state.store
+              .transactionsOfKind(kind, sinceMs: _sinceMs()),
+        ),
+      ),
+    );
+    await _load();
+  }
+
+  Future<void> _openDaily() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => DailySpendScreen(state: widget.state),
+      ),
+    );
+  }
+
+  int? _sinceMs() => _days == 0
+      ? null
+      : DateTime.now().millisecondsSinceEpoch - _days * 86400000;
+
   int _days = 30;
   Map<String, Object?> _summary = <String, Object?>{};
   List<Map<String, Object?>> _byCategory = <Map<String, Object?>>[];
@@ -182,7 +211,12 @@ class _MoneyScreenState extends State<MoneyScreen> {
                             ),
                             if (cardPayments > 0) ...<Widget>[
                               const SizedBox(height: 12),
-                              Row(
+                              InkWell(
+                                onTap: () => _openKind('card_payment',
+                                    'Paid to cards',
+                                    'Card bill payments are money out, but not spending.'),
+                                borderRadius: BorderRadius.circular(8),
+                                child: Row(
                                 children: <Widget>[
                                   Icon(Icons.credit_card_rounded, size: 14, color: skin.accent2),
                                   const SizedBox(width: 7),
@@ -193,7 +227,11 @@ class _MoneyScreenState extends State<MoneyScreen> {
                                     money(cardPayments),
                                     style: Typo.num(skin.textDim, size: 13, weight: FontWeight.w600),
                                   ),
+                                  const SizedBox(width: 6),
+                                  Icon(Icons.chevron_right_rounded,
+                                      size: 15, color: skin.textFaint),
                                 ],
+                              ),
                               ),
                               const SizedBox(height: 2),
                               Text(
@@ -203,7 +241,12 @@ class _MoneyScreenState extends State<MoneyScreen> {
                             ],
                             if (loanPayments > 0) ...<Widget>[
                               const SizedBox(height: 10),
-                              Row(
+                              InkWell(
+                                onTap: () => _openKind('loan_payment',
+                                    'Loan instalments',
+                                    'An EMI pays down a loan; it is not a purchase.'),
+                                borderRadius: BorderRadius.circular(8),
+                                child: Row(
                                 children: <Widget>[
                                   Icon(Icons.account_balance_rounded,
                                       size: 14, color: skin.accent2),
@@ -216,7 +259,11 @@ class _MoneyScreenState extends State<MoneyScreen> {
                                     style: Typo.num(skin.textDim, size: 13,
                                         weight: FontWeight.w600),
                                   ),
+                                  const SizedBox(width: 6),
+                                  Icon(Icons.chevron_right_rounded,
+                                      size: 15, color: skin.textFaint),
                                 ],
+                              ),
                               ),
                               const SizedBox(height: 2),
                               Text(
@@ -243,10 +290,28 @@ class _MoneyScreenState extends State<MoneyScreen> {
                                     style: Typo.body(skin.textFaint, size: 11.5),
                                   ),
                                   const Spacer(),
-                                  Text(
-                                    money((_balance['balance'] as num).toDouble()),
-                                    style: Typo.num(skin.text, size: 15, weight: FontWeight.w700),
-                                  ),
+                                  if (widget.state.biometricLock &&
+                                      !widget.state.balanceUnlocked)
+                                    TextButton.icon(
+                                      onPressed: () async {
+                                        await widget.state.unlockBalance();
+                                      },
+                                      icon: const Icon(Icons.fingerprint_rounded,
+                                          size: 16),
+                                      label: Text('Reveal',
+                                          style: Typo.body(skin.accent, size: 12)),
+                                      style: TextButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 8),
+                                        minimumSize: const Size(0, 32),
+                                      ),
+                                    )
+                                  else
+                                    Text(
+                                      money((_balance['balance'] as num).toDouble()),
+                                      style: Typo.num(skin.text, size: 15,
+                                          weight: FontWeight.w700),
+                                    ),
                                 ],
                               ),
                             ],
@@ -261,13 +326,30 @@ class _MoneyScreenState extends State<MoneyScreen> {
                         ),
                         Glass(
                           padding: const EdgeInsets.fromLTRB(16, 18, 16, 12),
-                          child: SizedBox(
-                            height: 60,
-                            child: SpectrumBar(
-                              values: series,
-                              colors: <Color>[skin.accent, skin.accent2],
-                              height: 54,
-                              highlightIndex: series.length - 1,
+                          child: InkWell(
+                            onTap: _openDaily,
+                            child: Column(
+                              children: <Widget>[
+                                SizedBox(
+                                  height: 60,
+                                  child: SpectrumBar(
+                                    values: series,
+                                    colors: <Color>[skin.accent, skin.accent2],
+                                    height: 54,
+                                    highlightIndex: series.length - 1,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: <Widget>[
+                                    Text('Tap for day by day',
+                                        style: Typo.body(skin.textFaint, size: 10.5)),
+                                    const Spacer(),
+                                    Icon(Icons.chevron_right_rounded,
+                                        size: 15, color: skin.textFaint),
+                                  ],
+                                ),
+                              ],
                             ),
                           ),
                         ),

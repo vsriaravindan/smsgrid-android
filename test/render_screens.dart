@@ -24,9 +24,10 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:smsgrid/src/app_state.dart';
 import 'package:smsgrid/src/core/rules.dart';
 import 'package:smsgrid/src/data/store.dart';
+import 'package:smsgrid/src/ui/cards_screen.dart';
 import 'package:smsgrid/src/ui/codes_screen.dart';
-import 'package:smsgrid/src/ui/compose_screen.dart';
 import 'package:smsgrid/src/ui/design.dart';
+import 'package:smsgrid/src/ui/compose_screen.dart';
 import 'package:smsgrid/src/ui/inbox_screen.dart';
 import 'package:smsgrid/src/ui/money_screen.dart';
 import 'package:smsgrid/src/ui/reminders_screen.dart';
@@ -92,6 +93,29 @@ Future<AppState> seed() async {
   // Live OTPs and an arriving parcel, so Codes and Due are not empty.
   final List<Map<String, Object?>> fresh = <Map<String, Object?>>[
     <String, Object?>{
+      'sender': 'AD-ICICIB',
+      'body': 'Your ICICI Bank Credit Card XX5005 statement for Nov 2026 has been '
+          'generated. Total Amount Due is now Rs.60,000.00, minimum due Rs.3,000.00, '
+          'due date 25-12-2026.',
+      'ago': 604800000,
+    },
+    <String, Object?>{
+      'sender': 'VK-SLICEB',
+      'body': 'Your slice credit card bill of Rs 20,000 is due on 18-12-2026.',
+      'ago': 500000000,
+    },
+    <String, Object?>{
+      'sender': 'AX-RBLBNK',
+      'body': 'RBL Bank SaveMax Credit Card XX1234 total amount due is Rs.12,500 '
+          'on 22-12-2026',
+      'ago': 400000000,
+    },
+    <String, Object?>{
+      'sender': 'VK-SLICEB',
+      'body': 'Payment of Rs 500 received on your slice credit card. Thank you.',
+      'ago': 90000000,
+    },
+    <String, Object?>{
       'sender': 'Jx-crdsai-s',
       'body': 'Dear Customer, We have received a payment of INR 5223.00 with '
           'Receipt ID pay_U7Id, on 03-Dec-2026 against your Loan A/C no. 13143062 '
@@ -146,6 +170,29 @@ Future<AppState> seed() async {
       'body': 'IDFC FIRST Bank Credit Card XX9999: Rs.1,200 spent at FLIPKART. '
           'Available Limit: Rs.38,800.',
       'ago': 7200000,
+    },
+    <String, Object?>{
+      'sender': 'AD-ICICIB',
+      'body': 'Your ICICI Bank Credit Card XX5005 statement for Nov 2026 has been '
+          'generated. Total Amount Due is now Rs.60,000.00, minimum due Rs.3,000.00, '
+          'due date 25-12-2026.',
+      'ago': 604800000,
+    },
+    <String, Object?>{
+      'sender': 'VK-SLICEB',
+      'body': 'Your slice credit card bill of Rs 20,000 is due on 18-12-2026.',
+      'ago': 500000000,
+    },
+    <String, Object?>{
+      'sender': 'AX-RBLBNK',
+      'body': 'RBL Bank SaveMax Credit Card XX1234 total amount due is Rs.12,500 '
+          'on 22-12-2026',
+      'ago': 400000000,
+    },
+    <String, Object?>{
+      'sender': 'VK-SLICEB',
+      'body': 'Payment of Rs 500 received on your slice credit card. Thank you.',
+      'ago': 90000000,
     },
     <String, Object?>{
       'sender': 'Jx-crdsai-s',
@@ -324,6 +371,37 @@ void main() {
         initialBody: 'Running late, reach in 15 minutes.',
       ),
     );
+  });
+
+  testWidgets('inbox selection', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    tester.view.physicalSize = kPhone;
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(wrap(Builder(builder: (_) => AppShell(state: state)),
+        Skin.darkSkin));
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+    });
+    await tester.pumpAndSettle();
+
+    // Long-press a row to enter selection mode, which is the only way the bar
+    // appears — and the only way to see whether six actions fit at 390px.
+    // Long-pressing the sender name lands on the row's InkWell, which is the
+    // gesture that enters selection mode.
+    final Finder row = find.text('HDFCBK').first;
+    await tester.longPress(row);
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byType(AppShell),
+      matchesGoldenFile('goldens/inbox-selection-390.png'),
+    );
+  });
+
+  testWidgets('cards', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    await shoot(tester, 'cards-390', kPhone,
+        (BuildContext _) => CardsScreen(state: state));
   });
 
   testWidgets('codes', (WidgetTester tester) async {

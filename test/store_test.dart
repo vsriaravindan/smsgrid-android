@@ -530,6 +530,66 @@ void main() {
     });
   });
 
+  group('credit card cycles', () {
+    test('three merchants announcing one bill add it once', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store,
+          'Your ICICI Bank Credit Card XX5005 is due for 60k. Pay now to avoid late fee.',
+          at: now, id: 'm1');
+      await add(store,
+          'Reminder: ICICI Credit Card XX5005 amount due Rs 60,000. Due date 25-12-2026.',
+          at: now + 60000, id: 'm2', sender: 'VM-ICICIB');
+      await add(store,
+          'ICICI Bank Credit Card XX5005 total amount due is Rs.60,000 on 25 Dec 2026',
+          at: now + 120000, id: 'm3', sender: 'AD-ICICIB');
+
+      final List<Map<String, Object?>> cycles = await store.cardCycles();
+      expect(cycles, hasLength(1), reason: 'one card, not one per message');
+      expect((cycles.single['due_amount'] as num).toDouble(), 60000.0,
+          reason: 'one debt of 60,000, not 180,000');
+    });
+
+    test('a payment reduces the due exactly once from two SMS', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store,
+          'Your ICICI Bank Credit Card XX5005 total amount due is Rs.20,000. '
+          'Due date 25-12-2026.',
+          at: now - 86400000, id: 'bill');
+
+      // The same 500 rupee repayment, seen from the bank and from the card.
+      await add(store, 'Rs 500 debited from A/c XX3202 towards ICICI Credit Card '
+          'XX5005 payment', at: now, id: 'bank', sender: 'VM-HDFCBK');
+      await add(store, 'Payment of Rs 500 received on your ICICI Credit Card XX5005. '
+          'Thank you.', at: now + 1000, id: 'card', sender: 'AD-ICICIB');
+
+      final List<Map<String, Object?>> cycles = await store.cardCycles();
+      final Map<String, Object?> c = cycles.single;
+      final double due = (c['due_amount'] as num).toDouble();
+      final double paid = (c['paid'] as num).toDouble();
+      expect(due, 20000.0);
+      expect(paid, 500.0, reason: 'one payment, not 1,000');
+      expect(due - paid, 19500.0, reason: 'the outstanding must drop by one payment');
+    });
+
+    test('two payments on different days both count', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store,
+          'Your ICICI Bank Credit Card XX5005 total amount due is Rs.20,000.',
+          at: now - 3 * 86400000, id: 'bill');
+      await add(store, 'Payment of Rs 500 received on your ICICI Credit Card XX5005.',
+          at: now - 2 * 86400000, id: 'p1');
+      await add(store, 'Payment of Rs 500 received on your ICICI Credit Card XX5005.',
+          at: now - 86400000, id: 'p2');
+
+      final double paid =
+          ((await store.cardCycles()).single['paid'] as num).toDouble();
+      expect(paid, 1000.0);
+    });
+  });
+
   group('counts', () {
     test('category counts describe the searched view, not the whole inbox', () async {
       final Store store = await freshStore();

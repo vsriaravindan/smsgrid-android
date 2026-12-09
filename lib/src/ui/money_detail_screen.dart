@@ -1,0 +1,187 @@
+/// The rows behind a total.
+///
+/// A sum you cannot open is a sum you have to trust. "Paid to cards ₹4,02,280"
+/// becomes arguable the moment you can see which payments made it, and that is
+/// how a wrong parse gets noticed at all.
+library;
+
+// ignore_for_file: deprecated_member_use
+
+import 'package:flutter/material.dart';
+
+import '../app_state.dart';
+import 'design.dart';
+import 'format.dart';
+import 'shell.dart';
+
+class MoneyDetailScreen extends StatefulWidget {
+  const MoneyDetailScreen({
+    super.key,
+    required this.state,
+    required this.title,
+    required this.caption,
+    required this.loader,
+  });
+
+  final AppState state;
+  final String title;
+  final String caption;
+
+  /// Loads the rows. Passed in so one screen serves every total.
+  final Future<List<Map<String, Object?>>> Function() loader;
+
+  @override
+  State<MoneyDetailScreen> createState() => _MoneyDetailScreenState();
+}
+
+class _MoneyDetailScreenState extends State<MoneyDetailScreen> {
+  List<Map<String, Object?>> _rows = <Map<String, Object?>>[];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final List<Map<String, Object?>> rows = await widget.loader();
+    if (!mounted) return;
+    setState(() {
+      _rows = rows;
+      _loading = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Skin skin = SkinScope.of(context);
+    final double total = _rows.fold<double>(
+      0,
+      (double sum, Map<String, Object?> r) =>
+          sum + (((r['amount'] as num?) ?? 0).toDouble()),
+    );
+
+    return Aurora(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: PageFrame(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 16, 4),
+                child: Row(
+                  children: <Widget>[
+                    RoundButton(
+                      icon: Icons.arrow_back_rounded,
+                      tooltip: 'Back',
+                      onPressed: () => Navigator.of(context).maybePop(),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(widget.title,
+                          style: Typo.title(skin.text, size: 17)),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
+                child: Text(
+                  _loading
+                      ? widget.caption
+                      : '${_rows.length} ${_rows.length == 1 ? 'entry' : 'entries'} · '
+                          '${money(total)} total',
+                  style: Typo.body(skin.textFaint, size: 11.5, height: 1.45),
+                ),
+              ),
+              Expanded(
+                child: _loading
+                    ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                    : _rows.isEmpty
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(28),
+                              child: Text(
+                                'Nothing recorded here yet.',
+                                textAlign: TextAlign.center,
+                                style: Typo.body(skin.textFaint, size: 12.5),
+                              ),
+                            ),
+                          )
+                        : ListView.separated(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+                            itemCount: _rows.length,
+                            separatorBuilder: (BuildContext _, int _) =>
+                                const SizedBox(height: 8),
+                            itemBuilder: (BuildContext context, int i) {
+                              final Map<String, Object?> r = _rows[i];
+                              final double amount =
+                                  ((r['amount'] as num?) ?? 0).toDouble();
+                              final int at =
+                                  ((r['occurred_at'] as num?) ?? 0).toInt();
+                              final String? merchant = r['merchant'] as String?;
+                              final String? account = r['account'] as String?;
+                              final String? sender = r['sender'] as String?;
+                              final double? limit =
+                                  (r['available_limit'] as num?)?.toDouble();
+                              final double? balance =
+                                  (r['balance'] as num?)?.toDouble();
+
+                              final List<String> bits = <String>[
+                                if (account != null && account.isNotEmpty) account,
+                                if (merchant != null && merchant.isNotEmpty) merchant,
+                                if (sender != null && sender.isNotEmpty) sender,
+                                if (limit != null) '${money(limit)} limit left',
+                                if (balance != null) '${money(balance)} balance',
+                              ];
+
+                              return Glass(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 14, vertical: 11),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Icon(
+                                      Icons.circle,
+                                      size: 8,
+                                      color: skin.accent2,
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: <Widget>[
+                                          Text(
+                                            money(amount),
+                                            style: Typo.num(skin.text, size: 14,
+                                                weight: FontWeight.w600),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            bits.isEmpty
+                                                ? dayLabel(at)
+                                                : '${dayLabel(at)} · ${bits.join(' · ')}',
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: Typo.body(skin.textFaint,
+                                                size: 10.5, height: 1.4),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
