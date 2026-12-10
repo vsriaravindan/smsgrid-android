@@ -221,4 +221,99 @@ void main() {
           reason: 'and its money must not resolve');
     });
   });
+
+  group('D8: a restated debit folds, two real payments do not', () {
+    test('the same debit announced twice on two days is one payment', () async {
+      final Store s = await Store.open(path: inMemoryDatabasePath);
+      addTearDown(s.close);
+      final int at = DateTime.utc(2026, 12, 1).millisecondsSinceEpoch;
+
+      // A bill first, so the card exists with a tail and both alerts resolve to it.
+      await s.ingest(
+        externalId: 'bill',
+        sender: 'AD-ICICIB',
+        body: 'Your ICICI Bank Credit Card XX5005 total amount due is Rs.20,000. '
+            'Due date 25-12-2026.',
+        receivedAt: at - 86400000,
+        engine: engine,
+      );
+      // The same debit, announced on two days: a bank re-sending its alert. Both
+      // messages state the same balance after the money left, which is what makes
+      // them one movement rather than two.
+      for (final (String id, int day) in <(String, int)>[('a', 0), ('b', 2)]) {
+        await s.ingest(
+          externalId: 'debit_$id',
+          sender: 'VM-ICICIB',
+          body: 'Rs 6,000.00 debited from A/c XX4321 towards ICICI Credit Card '
+              'payment. Avl Bal INR 44,000.',
+          receivedAt: at + day * 86400000,
+          engine: engine,
+        );
+      }
+
+      expect(await s.db.query('card_payments'), hasLength(1),
+          reason: 'one movement, announced twice');
+      expect((await s.cardCycles()).single['paid'] as num, 6000.0);
+    });
+
+    test('two genuine payments of the same amount keep both balances', () async {
+      final Store s = await Store.open(path: inMemoryDatabasePath);
+      addTearDown(s.close);
+      final int at = DateTime.utc(2026, 12, 1).millisecondsSinceEpoch;
+      await s.ingest(
+        externalId: 'bill',
+        sender: 'AD-ICICIB',
+        body: 'Your ICICI Bank Credit Card XX5005 total amount due is Rs.20,000. '
+            'Due date 25-12-2026.',
+        receivedAt: at - 86400000,
+        engine: engine,
+      );
+      // Two real payments of ₹500, each with its own balance, one day apart. The
+      // running balance is lower after the second, which is exactly the difference
+      // between this and a restatement.
+      for (final (String id, int day, String bal) in <(String, int, String)>[
+        ('a', 0, '9,000'),
+        ('b', 1, '8,500'),
+      ]) {
+        await s.ingest(
+          externalId: 'pay_$id',
+          sender: 'VM-ICICIB',
+          body: 'Rs 500.00 debited from A/c XX4321 towards ICICI Credit Card '
+              'payment. Avl Bal INR $bal.',
+          receivedAt: at + day * 86400000,
+          engine: engine,
+        );
+      }
+      expect(await s.db.query('card_payments'), hasLength(2),
+          reason: 'two real payments, not one');
+      expect((await s.cardCycles()).single['paid'] as num, 1000.0);
+    });
+
+    test('without a balance the payment stands rather than being dropped', () async {
+      final Store s = await Store.open(path: inMemoryDatabasePath);
+      addTearDown(s.close);
+      final int at = DateTime.utc(2026, 12, 1).millisecondsSinceEpoch;
+      await s.ingest(
+        externalId: 'bill',
+        sender: 'AD-ICICIB',
+        body: 'Your ICICI Bank Credit Card XX5005 total amount due is Rs.20,000. '
+            'Due date 25-12-2026.',
+        receivedAt: at - 86400000,
+        engine: engine,
+      );
+      for (final (String id, int day) in <(String, int)>[('a', 0), ('b', 1)]) {
+        await s.ingest(
+          externalId: 'nobal_$id',
+          sender: 'VM-ICICIB',
+          body: 'Rs 500.00 debited from A/c XX4321 towards ICICI Credit Card '
+              'payment.',
+          receivedAt: at + day * 86400000,
+          engine: engine,
+        );
+      }
+      // Nothing to distinguish them, so both count: losing a real payment is the
+      // worse error of the two.
+      expect(await s.db.query('card_payments'), hasLength(2));
+    });
+  });
 }

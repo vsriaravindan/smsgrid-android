@@ -1106,6 +1106,9 @@ class Store {
         paid,
         paidAt: record.receivedAt,
         messageId: messageId,
+        // Passed in so a debit the bank announces twice folds: the repeated alert
+        // repeats the running balance, two real payments cannot.
+        balanceAfter: t?.balance,
         executor: txn,
       );
     } else {
@@ -2115,10 +2118,19 @@ class Store {
 
   /// Record a repayment. The bank's debit and the card's credit produce the same
   /// dedupe key, so the second one is ignored and the balance drops once.
+  ///
+  /// A restatement is folded by [balanceAfter], not by the day: two genuine payments
+  /// of the same amount on different days leave a *different* account balance, while
+  /// the same debit announced twice (a bank re-sending an alert, a daily digest)
+  /// repeats the same balance to the rupee. Keying on the day alone counted a
+  /// restated debit twice; keying on the amount alone would have collapsed two
+  /// genuine payments, which `store_test.dart` pins. The balance line is the one
+  /// field that separates the two cases, so it is what decides.
   Future<bool> recordCardPayment(
     PaymentNotice payment, {
     required int paidAt,
     int? messageId,
+    double? balanceAfter,
     sql.DatabaseExecutor? executor,
   }) async {
     final sql.DatabaseExecutor db = executor ?? _db;
@@ -2152,6 +2164,22 @@ class Store {
       limit: 1,
     );
     if (already.isNotEmpty) return false;
+
+    // Same card, same amount, an earlier day, and the same account balance after
+    // it — that is one movement announced twice, not two movements. Only a balance
+    // we can actually read can settle the question; without one, the payment stands,
+    // because dropping a real payment is worse than counting a restatement.
+    if (balanceAfter != null) {
+      final List<Map<String, Object?>> restated = await db.rawQuery(
+        'SELECT p.id FROM card_payments p '
+        'JOIN transactions t ON t.message_id = p.message_id '
+        'WHERE p.card_id = ? AND p.amount = ? AND p.paid_at < ? '
+        '  AND t.balance IS NOT NULL AND t.balance = ? '
+        'LIMIT 1',
+        <Object?>[cardId, payment.amount, paidAt, balanceAfter],
+      );
+      if (restated.isNotEmpty) return false;
+    }
 
     await db.insert('card_payments', <String, Object?>{
       'card_id': cardId,

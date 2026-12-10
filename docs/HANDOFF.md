@@ -37,13 +37,13 @@ Read `docs/DESIGN.md` §"cash flow" first; the money model changed shape, not ju
   channels, and every tap.
 - **The backup file picker does not exist yet.** The container, the codec and the restore logic are
   tested end to end; the system picker is one named function per direction, unwired.
-- **A card payment restated on two different days counts twice.** `card_payments` folds the two
-  sides of one payment (the bank debit and the card's confirmation) and now folds them even when
-  one message omits the card's last four digits — the dedupe key is built from the resolved card
-  row. What it does not do is fold two *bank* announcements of the same debit on different days:
-  `paymentKey` buckets by calendar day on purpose, because `store_test.dart` pins that two
-  payments of the same amount on different days are two payments. Changing one breaks the other,
-  so this is documented rather than half-fixed.
+- **A card payment restated on two different days folds only when the balance proves it.** `card_payments`
+  folds the two sides of one payment (the bank debit and the card's confirmation), and folds them even
+  when one message omits the card's last four digits — the dedupe key is built from the resolved card
+  row. For a *restated* debit, the discriminator is the running balance: the same debit announced twice
+  reports the same balance to the rupee, while two genuine payments of the same amount leave different
+  balances. An alert with no balance line cannot be told apart from a second real payment, so it counts
+  as one — losing a real payment is the worse error. Pinned in `test/qa_findings_test.dart` (D8).
 - **FTS5 search is deliberately absent.** Android's system SQLite has no FTS5 before API 30 and
   minSdk is 24; bundling a native SQLite adds build risk to fix a 16 ms search at 15k rows.
 
