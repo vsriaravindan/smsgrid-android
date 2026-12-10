@@ -1,0 +1,312 @@
+# SMSGrid — design and data model
+
+This is the deep document: how a message becomes a row, what each table means, and which rules
+are load-bearing. `AGENTS.md` has the workflow and the traps; `docs/HANDOFF.md` has current state.
+
+## 1. The model in one paragraph
+
+SMS is the only input. Every incoming message is classified (Personal / Transactions / Orders /
+Promotions / Spam) and then mined for entities: money movements, one-time codes, obligations
+(bills, travel, appointments) and parcels. Everything is stored locally in SQLite, and every
+screen is a query over that store. There is no server, no account and no model: the classifier is
+rules, and the money parser is arithmetic over text. Two derived columns make the app fast:
+`messages.rank_tier` (precomputed ordering) and the card tables (precomputed statement state).
+
+## 2. Data flow
+
+```
+Android                                     Dart
+─────────────────────────────────────────────────────────────────────────────
+content://sms/inbox  ──readInbox──▶  SmsBridge.readInbox ──▶ AppState.syncInbox
+SmsReceiver (buffer, app alive) ─drainPending─▶         (batch, one transaction)
+                                                        │
+                                                        ▼
+                                              Store.ingest / ingestMany
+                                                        │
+                            ┌───────────────────────────┴─────────────────────┐
+                            ▼                                                 ▼
+                 RulesEngine.classify()                        extract() entities
+                 (rules.json + user rules)                     (dates, codes, reminders,
+                            │                                   deliveries)
+                            ▼                                                 ▼
+                 messages.category / confidence               transactions · codes ·
+                 messages.rank_tier (rerank)                  reminders · deliveries
+```
+
+Reads are direct SQL through `Store`; `AppState` holds the loaded lists and counts and calls
+`notifyListeners()` so the shell rebuilds. There is exactly one `AppState` per app.
+
+Two ingestion entry points matter:
+
+- **Not the default SMS app**: `SMS_RECEIVED` → `SmsReceiver` buffers in-process → Dart drains it
+  via `drainPending`. The system's own SMS app stores the message.
+- **Default SMS app**: `SMS_DELIVER` → `SmsDeliverReceiver` writes to `content://sms/inbox`
+  itself (nobody else will), buffers for Dart, and posts the notification.
+
+`AppState.syncInbox` always does an incremental ContentResolver sweep from the newest local
+timestamp minus a minute of overlap (ids make re-reading harmless), with a full sweep every
+`kFullSweepEvery` (24h) and on first run. `ingest` is keyed on `external_id` (`sms_<platformId>`),
+so overlapping sources never duplicate a message.
+
+## 3. Schema (version 8)
+
+`kSchemaVersion` in `lib/src/data/store.dart`. **Bump it and add a `_applyVN` branch for every
+change.** `_create` builds the current shape by running v1 + each `_applyVN`, so a fresh install
+and an upgrade converge.
+
+### Core tables (v1)
+
+| Table | Notable columns | Uniqueness / indexes |
+| --- | --- | --- |
+| `threads` | `address`, `name`, `last_at`, `category`, `muted`, `archived` | `address` UNIQUE |
+| `messages` | `external_id`, `thread_id`, `sender`, `body`, `received_at`, `direction`, `sim`, `category`, `confidence`, `starred`, `read`, `archived`, `blocked`, `deleted`, `raw_meta`, `created_at` | `external_id` UNIQUE; indexes on `thread_id`, `received_at DESC`, `category` |
+| `codes` | `message_id`, `code`, `purpose`, `expires_at`, `used` | index `(used, expires_at)` |
+| `transactions` | `message_id`, `direction`, `amount`, `currency`, `account`, `merchant`, `category`, `balance`, `occurred_at`, `raw` | index on `message_id` |
+| `reminders` | `message_id`, `kind`, `title`, `due_at`, `amount`, `status`, `notes`, `created_at` | index `(status, due_at)` |
+| `deliveries` | `message_id`, `courier`, `tracking_id`, `status`, `eta`, `merchant` | index on `message_id` |
+| `user_rules` | `kind`, `pattern`, `category`, `weight` | — |
+
+Every list query filters `deleted = 0` and orders by `rank_tier, received_at DESC`.
+
+### Added later
+
+| Version | Change |
+| --- | --- |
+| v2 | `messages.rank_tier`; `threads.blocked`; `reminders.fingerprint/issuer/paid_at/source/notify_at`; `settings(key,value)` |
+| v3 | indexes for the live ranked list, plus reminder dedupe |
+| v4 | money model: `transactions.kind/instrument/method/available_limit/due_amount` |
+| v5 | content index `(sender, received_at)` |
+| v6 | `cards`, `card_bills`, `card_payments` (see §6) |
+| v7 | **data repair**: fold legacy phantom card rows (no schema change) |
+| v8 | **data repair**: re-file repayments under the bill they paid (no schema change) |
+
+v7 and v8 are data migrations, not column changes. They run once per database because they are
+gated on `from < N`, and both are written to be idempotent (a second run is a no-op), which is
+what `test/card_merge_test.dart` and the idempotence test assert.
+
+### `cards` / `card_bills` / `card_payments` (v6)
+
+```
+cards(id, issuer, last4, label, cycle_day, created_at, UNIQUE(issuer, last4))
+card_bills(id, card_id, cycle_key, due_amount, minimum_due, due_at, statement_at,
+           message_id, updated_at, UNIQUE(card_id, cycle_key))
+card_payments(id, card_id, cycle_key, amount, paid_at, source, dedupe_key,
+              message_id, UNIQUE(card_id, dedupe_key))
+```
+
+`cycle_key` is `YYYY-MM` and always means **the month a bill's due date falls in** — never the
+month a payment was made. `message_id` is the evidence trail: the migration and the card detail
+page both read the SMS behind a row through it.
+
+## 4. Money model (`lib/src/core/money.dart`)
+
+A single "amount plus verb" is not enough. The original parser produced three specific lies, each
+now a test:
+
+1. `Rs.100 spent on ICICI Bank Credit Card XX1234. Avl Lmt: Rs.99,900` read as a **₹99,900 debit**
+   — the available limit was taken as the amount.
+2. `ICICI Bank Credit Card XX1234: Rs 1,499 spent at AMAZON` read as **income**, because "Credit
+   Card" contains the word "credit" and appeared before the verb.
+3. `Payment of Rs 5,000 received on your Credit Card` read as a **spend**, so paying a bill
+   inflated the month's total.
+
+So a money event separates four things:
+
+- **instrument** — `credit_card`, `debit_card`, `bank_account`, `wallet`, `upi` (`Instrument`).
+- **kind** — `spend`, `income`, `card_payment`, `wallet_topup`, `refund`, `transfer`, `withdrawal`,
+  `loan_payment` (`TxKind`). Spending totals only sum `kind == 'spend'`; card and loan payments
+  are money out but not spending, and are shown separately.
+- **the amount that moved**, found by proximity to the verb on either side.
+- **the numbers that are not the amount** — `availableLimitOf`, `balanceOf`, `dueAmountOf`, each
+  its own column and its own UI tile.
+
+Two techniques are load-bearing and must not be removed:
+
+- **Masking.** Instrument phrases and non-transaction clauses are replaced with **spaces of the
+  same length**, so every index still lines up with the original body. That is how "Credit Card"
+  stops being the verb "credit".
+- **The rupee sign.** The real amount requires `Rs`/`₹`/`INR`. Bare numbers are only accepted
+  behind an explicit label ("Avl Bal 45,000", "minimum due 921"). Without this, card tails,
+  reference ids and `call 18001080` become transactions.
+
+**Payable ≠ spent.** A bill *reminder* is recognised by a payable phrase ("last day to pay",
+"kindly ignore if already paid") **and** the absence of a completed-movement verb. "pay now to
+avoid late fee" is deliberately not a payable phrase, because real purchase alerts say it too.
+
+`transactions()` joins the source message and exposes `message_id_ref` plus `message_category`
+(the message's own category — **not** `category`, which is the spend category; aliasing the two
+made every row read "transaction").
+
+## 5. Classification and ranking
+
+`RulesEngine` (`core/rules.dart`) loads `assets/rules.json`: ordered rules of sender pattern and
+body pattern with weights and a category. User rules (`user_rules`) are applied through the same
+evidence model, so a user correction can override a default without a rebuild.
+`test/golden_test.dart` compares the Dart engine against the Python reference corpus in
+`test/fixtures/golden.json` (regenerated by `tool/make_golden.py`); any category or confidence
+drift is a hard failure.
+
+Ranking (`core/sort.dart`) is a **column**, recomputed by `Store.rerank()`:
+
+| Tier | Value | Meaning |
+| --- | --- | --- |
+| pinned | 0 | starred by the user |
+| critical | 1 | live OTP, bill due within `kCriticalHorizonMs` (24h), parcel arriving today |
+| overdue | 2 | past due, still pending, within `kOverdueGraceMs` (10 days) |
+| unread | 3 | unread and ordinary |
+| normal | 4 | read and ordinary |
+| noise | 5 | read marketing/spam older than `kNoiseAfterMs` (7 days) |
+
+`rankTier()` (Dart) and `rankSql` (SQL) are the same rule expressed twice and must stay in
+agreement — `test/sort_test.dart` holds the two encodings together. `rankSql` binds the clock
+**six times**; if you add a time-based condition, add its parameter in the same order.
+
+After the 10-day grace, an overdue reminder stops shouting and joins ordinary mail. That number
+is shared: the Due screen imports `kOverdueGraceMs` and the card cycle uses the same grace for
+`billAwaitsNextCycle`, so "past due" means one thing everywhere.
+
+## 6. Cards (`lib/src/core/cards.dart` + store)
+
+The problem is **identity**, twice over: which card, and which event.
+
+### Card identity
+
+`CardId(issuer, last4, label)`, key `issuer|last4` (or `issuer|label` when there is no tail).
+The tail is only taken when it sits next to the word "card" (`card\s*(no|number)?\s*(xx)?(\d{4})`),
+because `Rs 500 debited from your ICICI Bank A/c XX3202 towards credit card XX5005` contains two
+tails and only one is the card.
+
+`ensureCard` looks up `(issuer, COALESCE(last4,''))`, and for a **numberless** message attaches to
+the issuer's existing card only when the issuer has exactly one. Minting a card per numberless
+alert is how four real cards became fourteen.
+
+### Bill identity
+
+One bill per `(card, cycle)`. Three merchants announcing the same bill update one row instead of
+adding three debts. The newer announcement wins (`updated_at`, then the larger amount).
+
+### Payment identity
+
+One repayment per `(card, amount, day)` — the bank's debit and the card's credit are two views of
+one payment, so they fold into a single row. `dedupe_key = '<cardKey>|<amount>|<day>'`.
+
+The cycle a payment belongs to is **the bill it pays**, found by looking for a bill whose due date
+is within 45 days before or 15 days after the payment. Keying it by the payment's own month is a
+bug that shipped: a December bill paid on 2 January landed in January and the December bill never
+cleared. v8 re-files the payments already stored.
+
+### Cycle state
+
+`billAwaitsNextCycle` decides the headline: a bill that is **fully paid** and more than ten days
+past its due date is history, and the card shows "New cycle — statement awaited" instead of the
+settled amount. An unpaid bill is never hidden, however old.
+
+### Legacy cleanup (v7)
+
+Older builds minted a card from any 4-digit number. The repair never merges by issuer. It
+re-reads the `messages.body` behind each row's bills and payments and moves a row only when **all**
+of its same-issuer evidence names one other existing tail. A numberless row with no evidence is
+left alone when the issuer has two or more cards with data, because nothing can attribute it —
+that is the owner's two genuine ICICI cards (XX5005 Amazon Pay, XX2000 Coral). Rows holding no
+bill and no payment are deleted last.
+
+## 7. Entities (`lib/src/core/extract.dart`)
+
+- **Codes**: OTP-ish codes with purpose and expiry, scam messages skipped. A code in the last ten
+  minutes notifies (capped at three per sweep); live codes render at the top of the inbox with
+  copy-to-clipboard.
+- **Reminders**: `bill` / `travel` / `appointment`. Every branch is gated on evidence. A *bill*
+  needs a bill noun plus a payable phrase; a *travel* reminder needs a carrier word **or a known
+  booking brand** (IRCTC, RedBus, AbhiBus, MakeMyTrip, Goibibo, ixigo, Cleartrip, Yatra,
+  EaseMyTrip, ConfirmTkt) plus a PNR or a parseable date; an *appointment* needs an appointment
+  word and a future date. The travel branch is evaluated **before** appointment, because
+  "booking confirmed" appears in both and used to turn bus tickets into appointments.
+- **Deliveries**: courier, tracking id, status and ETA. Courier tables are compiled once, not per
+  message.
+
+Reminders are deduped by `fingerprint` so the same bill announced repeatedly moves one row
+forward. `_resolvePaidReminders` closes a bill when a payment for it arrives.
+
+## 8. UI
+
+- **Shell** (`ui/shell.dart`): four destinations — Inbox, Money, Due, Settings — as a bottom bar
+  on a phone and a rail on a wide screen. `AppShell(initialIndex:)` exists so the screenshot
+  harness can open Settings at 1440 (the "settings" golden used to be an inbox screenshot).
+- **Design system** (`ui/design.dart`): `Skin` (dark/light colour set) provided by `SkinScope`,
+  `Aurora` (the two light sources), `Glass` (the panel), `Typo` (title/body/label/num/code/hero),
+  `SectionHeader`, `FilterPill`, `RoundButton`, `StatTile`, `SpendChart` (gridlines + average rule
+  + peak), `Hairline`, `RingProgress`, `EmptyState`. Screens compose these; they do not invent
+  styles.
+- **Formats** (`ui/format.dart`): `money()` (Indian grouping), `moneyCompact()` (lakh/crore above
+  a lakh, used where a tile is narrow), `dayLabel()` ("25 Nov", "Today"), `titleCase()`,
+  `kHiddenMoney` ("••••••").
+- **Numbers can be hidden.** `AppState.numbersHidden` is true when the owner flipped the eye
+  **or** the fingerprint lock is armed and this session is not unlocked. Every figure that matters
+  goes through it, including card dues and account balances.
+- **Every money row opens something**: Movements, "Where it went", "Top merchants", day rows and
+  card repayments all lead to the source SMS; a row whose message is gone shows a sheet of the
+  parsed fields instead of doing nothing.
+- **Inbox**: rows keep their detail; tapping the avatar or sender name opens
+  `SenderThreadScreen` (all messages from that address, oldest first, chat-style, marked read as
+  you open them). Consecutive rows from one sender fold into a run (`groupRunsBySender`, a pure
+  function). Back during selection cancels the selection (`PopScope`).
+
+## 9. Native layer and the SMS role
+
+Channels: `app.smsgrid/sms` (inbox read, drain, send, contacts, role, compose intent) and
+`app.smsgrid/notifications` (alarm sync, cancel, notify now).
+
+Android only offers an app in **Settings → Default apps → SMS app** when it declares all four
+components, and the manifest has all four (verified in the built APK with `aapt2`):
+
+| Component | Requirement |
+| --- | --- |
+| `MainActivity` | `ACTION_SENDTO` for `sms`, `smsto`, `mms`, `mmsto`, exported |
+| `SmsDeliverReceiver` | `SMS_DELIVER`, `android:permission="android.permission.BROADCAST_SMS"` |
+| `WapPushDeliverReceiver` | `WAP_PUSH_DELIVER` + `application/vnd.wap.mms-message`, `BROADCAST_WAP_PUSH` |
+| `HeadlessSmsSendService` | `RESPOND_VIA_MESSAGE` with `SEND_RESPOND_VIA_MESSAGE` (not `SEND_SMS`) |
+
+Requesting the role (`SmsRoles.requestRole`) tries, in order: `RoleManager.createRequestRoleIntent`
+(Android 10+), the legacy `ACTION_CHANGE_DEFAULT` dialog (pre-10, and when the role is unavailable),
+then `Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS`. Each path returns a **code**
+(`role_prompt`, `change_dialog`, `change_dialog_no_role`, `role_unavailable`,
+`role_error:<Class>+settings`, …) that `core/role_outcome.dart` turns into a sentence, and
+`SmsRoles.report()` returns the device's own verdict requirement by requirement plus the package
+that answers the prompt.
+
+The chooser returns before the user picks, so `MainActivity.onResume` tells Dart
+`roleRequestReturned` once — that is the only way the app can distinguish "the sheet never
+appeared" from "it appeared and was dismissed", and `returned:not_default` is what the settings
+card shows.
+
+MMS is **not** supported. The WAP push receiver exists only for eligibility and posts one
+notification saying the picture message was not saved.
+
+## 10. Privacy and permissions
+
+Runtime permissions are asked for where they are used, never at launch:
+
+- **SMS** (`READ_SMS`, `RECEIVE_SMS`, `SEND_SMS`, `WRITE_SMS`) — the inbox, and sending from the
+  compose screen. `WRITE_SMS` is signature-level: writing to `content://sms` only works by being
+  the default SMS app, and every write is best-effort.
+- **Contacts** (`READ_CONTACTS`) — only when the recipient picker opens; used to show a name
+  instead of a number. Never stored.
+- **Notifications** — for reminders and alerts.
+- **`USE_BIOMETRIC`** — only when the owner arms the fingerprint lock.
+- **`SCHEDULE_EXACT_ALARM`** — can be revoked; the scheduler falls back to inexact.
+- **`RECEIVE_BOOT_COMPLETED`** — re-arms alarms after a reboot.
+
+No analytics, no network calls, backups disabled (`allowBackup=false`, extraction rules), and the
+database is excluded from cloud backup. `READ_CONTACTS` was once removed for being unused and came
+back with the contact picker — do not declare a permission without a code path that reads it.
+
+## 11. Invariants worth protecting
+
+1. One message row per physical SMS (`external_id`), however many times the inbox is swept.
+2. One bill per `(card, cycle)`; one repayment per `(card, amount, day)`.
+3. A card cycle key is the **due month**, not the payment month.
+4. `rankTier` and `rankSql` must agree, and the clock is bound six times.
+5. Spending ≠ money out: card payments, loan instalments and transfers are not spending.
+6. A limit is not a balance, and a balance is not a spend.
+7. Every figure honours `numbersHidden`.
+8. A message the app cannot explain is stored and shown as a message — never dropped.

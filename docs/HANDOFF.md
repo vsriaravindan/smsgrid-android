@@ -1,0 +1,95 @@
+# Handoff — current state
+
+Read `AGENTS.md` first (rules, commands, traps) and `docs/DESIGN.md` (architecture, schema, the
+money and card models). This file is the state of play: what shipped, what is broken, and what to
+do when the owner reports something.
+
+## Where the repo stands
+
+- **Version**: `1.6.0+15` — released as `v1.6.0`, assets signed v1+v2+v3.
+- **Latest release**:
+  https://github.com/vsriaravindan/smsgrid-android/releases/tag/v1.6.0
+- **Direct APK**:
+  https://github.com/vsriaravindan/smsgrid-android/releases/download/v1.6.0/smsgrid-1.6.0-universal.apk
+- **Schema**: version 8 (v7 and v8 are data repairs, not column changes).
+- **Tests**: 459 passing, `flutter analyze` clean, CI green on `master`.
+- **Verified how**: unit/widget tests against real SQLite, golden screenshots, a release APK whose
+  merged manifest was audited with `aapt2`, and `apksigner verify`. **Not** verified by running it,
+  because this machine has no device and no emulator.
+
+## What 1.6.0 added (and why it exists)
+
+| Owner's report | Fix |
+| --- | --- |
+| "It has to send, and ask for contacts" | Compose with contact picker, names instead of numbers, multipart send, writes to the phone's Sent folder |
+| "Cards under money, but I can't get to them" | Cards section built from the card tables; every tile opens a detail page |
+| "Show older SMS from the same sender, like a chat" | `SenderThreadScreen`, opened from the avatar or sender name |
+| "Touching a transaction does nothing" | Every money row opens its source SMS; a row with no message shows the parsed fields |
+| "Chart should show history, and a proper graph above it" | `DailySpendScreen`: 90-day chart + average/peak/active days, then the day list |
+| "Only one account balance is shown" | `latestBalances()` — one row per account, cards excluded |
+| "IRCTC/RedBus booking should banner" | Carrier brands added; AbhiBus was being read as an *appointment* |
+| "Still shows last month's card bill" | Payments now file against the bill they pay; v8 re-files old ones; settled + 10 days → "awaiting next statement" |
+| "Overdue should be separate; only current by default" | Due buckets with a ten-day grace, overdue first, older demoted to neutral history |
+| "Set as default still does nothing" | The app now learns the outcome (`roleRequestReturned`) instead of guessing |
+
+Two bugs the work uncovered, both now fixed and tested:
+
+- `transactions()` aliased the joined message's category over the transaction's own, so **every
+  spend row displayed "transaction"** as its category.
+- `recordCardPayment` keyed the cycle by the payment month, so a bill paid in the following month
+  never cleared.
+
+## Known limitations and the next things to do
+
+Ordered roughly by value, with enough detail to start without re-deriving it.
+
+1. **Account labels are only a tail.** Money shows `XX4321`, `XX7742`, … because
+   `money.dart` extracts the masked number and drops the bank. The owner asked for "all savings
+   accounts"; the balances are right but the labels are weak. Fix by carrying the bank name from
+   the message (`instrumentOf`/`_accountOf` in `core/money.dart`) or by joining the source
+   message's sender in `latestBalances()`. Add cases to `test/money_data_test.dart`.
+2. **The default-SMS role is still device-dependent.** The manifest is correct and audited; the
+   request chain and diagnostics are in place. What is unknown is what the owner's phone does.
+   **Ask for the `Last attempt:` line from Settings → Messages** before touching this again —
+   it names the code, the current handler and the resolver. If `returned:not_default` comes back
+   with a resolver present, the phone dismissed the sheet; if there is no resolver, the role UI is
+   missing and only Settings works.
+3. **`CodesScreen` is dead.** It is reachable only from `test/render_screens.dart`
+   (`codes-390.png`); the app renders live codes at the top of the inbox. Either delete the screen
+   and the golden, or wire it somewhere. Do not leave it as a screenshot of nothing.
+4. **`Store.latestBalance()` and `Store.cardLimits()` are legacy.** Money uses
+   `latestBalances()` and `cardCycles()`; these two survive only because `test/store_test.dart`
+   calls them. Remove both plus those assertions, or fold them into the new queries.
+5. **MMS is not supported by design.** Do not claim otherwise. While SMSGrid is the default app,
+   a picture message is not fetched; the receiver notifies that it was not saved.
+6. **Goldens drift with the wall clock** (`render_screens.dart` seeds relative dates). Regenerate
+   in one pass; expect unrelated PNG churn and say so.
+7. **Play distribution is still gated** on SMS permissions. The default-handler surface now exists
+   (which strengthens the exception case), but an inbox organiser is not on Play's listed
+   exceptions. Sideload / F-Droid / Galaxy Store work.
+8. **A card bill that is never paid stays outstanding forever**, which is correct but noisy after
+   months. If the owner reports it, the fix is a carrier/carry-forward notion, not hiding an
+   unpaid debt — think before touching it.
+
+## How to handle the next owner report
+
+1. **Reproduce in a test, not by guessing.** Put the exact SMS text in the closest file:
+   money/amount/instrument → `test/bank_test.dart`; card identity, bills, payments →
+   `test/cards_test.dart`; bill/travel/appointment/delivery → `test/reminder_test.dart`;
+   queries → `test/store_test.dart`. Run it, watch it fail, then fix.
+2. **Ask which screen they were on.** The same parse can look wrong in three places: a row, a
+   drill-down, a detail page. The row level is `inbox_screen.dart`, the money level is
+   `money_screen.dart`, the totals are `money_detail_screen.dart`.
+3. **Check the golden for the screen you touched** after fixing; the screenshots are the only way
+   to see a layout regression here.
+4. **Do not "fix" a number by hiding it.** The history is: a limit read as a spend, "Credit Card"
+   read as the verb "credit", a lender's "we received your payment" counted as income, a payable
+   reminder counted as spending, four cards becoming fourteen. Each was a real bug in the model,
+   not a display problem.
+
+## Release state to keep in sync
+
+When you cut the next release, update: `pubspec.yaml` version, this file's "Where the repo stands",
+and the table above if the release fixes owner-reported items. The release notes should always
+separate **what changed** from **what was not verified** — that distinction is the one thing that
+keeps this project honest, because nothing here has ever run on a phone.

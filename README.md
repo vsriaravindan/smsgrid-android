@@ -7,6 +7,11 @@ tickets and parcels into reminders that actually notify you.
 Everything runs on the phone. There is no account, no server, no analytics, and no `INTERNET`
 permission in the shipped APK.
 
+**Working on the code?** Start with [`AGENTS.md`](AGENTS.md) (rules, commands, traps),
+[`docs/DESIGN.md`](docs/DESIGN.md) (architecture, schema, the money and card models) and
+[`docs/HANDOFF.md`](docs/HANDOFF.md) (current state, known limits, how to handle the next bug
+report). Those three are written to be enough for someone — or something — picking this up cold.
+
 ## Why there is no on-device model
 
 Considered and rejected, on arithmetic rather than taste.
