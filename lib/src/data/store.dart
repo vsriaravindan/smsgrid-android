@@ -2209,7 +2209,7 @@ class Store {
       SELECT c.id, c.issuer, c.last4, c.label, c.cycle_day,
              b.cycle_key, b.due_amount, b.minimum_due, b.due_at,
              COALESCE(p.paid, 0) AS paid,
-             COALESCE(b.due_amount - p.paid, 0) AS outstanding
+             COALESCE(b.due_amount, 0) - COALESCE(p.paid, 0) AS outstanding
         FROM cards c
         LEFT JOIN card_bills b
                ON b.card_id = c.id
