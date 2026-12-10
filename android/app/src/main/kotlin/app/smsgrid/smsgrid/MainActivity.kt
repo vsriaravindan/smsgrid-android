@@ -31,6 +31,11 @@ class MainActivity : FlutterFragmentActivity() {
     private val smsChannel = "app.smsgrid/sms"
     private val notificationChannel = "app.smsgrid/notifications"
 
+    private companion object {
+        const val INBOX_URI = "content://sms/inbox"
+        const val OUTBOX_URI = "content://sms/sent"
+    }
+
     /// Recipient and body from a `sms:` / `smsto:` intent, consumed once by Dart.
     private var pendingCompose: Map<String, Any?>? = null
 
@@ -93,7 +98,23 @@ class MainActivity : FlutterFragmentActivity() {
                         val limit = call.argument<Int>("limit") ?: 2000
                         val since = call.argument<Long>("since")
                         try {
-                            result.success(readInbox(limit, since))
+                            result.success(readMessages(INBOX_URI, limit, since))
+                        } catch (error: SecurityException) {
+                            result.error("no_permission", "SMS permission was not granted", null)
+                        } catch (error: Exception) {
+                            result.error("read_failed", error.message, null)
+                        }
+                    }
+
+                    // The sent folder, as its own channel method rather than a
+                    // parameter on readInbox: a Dart build that predates this
+                    // asks for readInbox only, and an absent method degrades it
+                    // to "no outbound" instead of an argument mismatch.
+                    "readOutbox" -> {
+                        val limit = call.argument<Int>("limit") ?: 2000
+                        val since = call.argument<Long>("since")
+                        try {
+                            result.success(readMessages(OUTBOX_URI, limit, since))
                         } catch (error: SecurityException) {
                             result.error("no_permission", "SMS permission was not granted", null)
                         } catch (error: Exception) {
@@ -421,7 +442,20 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     /** Every inbox message, newest first, as plain maps for Dart. */
-    private fun readInbox(limit: Int, since: Long?): List<Map<String, Any?>> {
+    private fun readInbox(limit: Int, since: Long?): List<Map<String, Any?>> =
+        readMessages(INBOX_URI, limit, since)
+
+    /**
+     * Every message in [uri]'s provider folder, newest first, as plain maps.
+     *
+     * One loop for both folders: the inbox and the sent folder differ only in the
+     * URI, and a second copy of this cursor walk is how the two would drift apart
+     * on the next `since` or null-body fix. `content://sms/inbox` and
+     * `content://sms/sent` share the same columns, so the projection is valid for
+     * both — but the `_id`s in them are separate sequences, which is why Dart
+     * prefixes them apart.
+     */
+    private fun readMessages(uri: String, limit: Int, since: Long?): List<Map<String, Any?>> {
         val projection = arrayOf("_id", "address", "body", "date", "read")
         val selection = if (since != null) "date > ?" else null
         val selectionArgs = if (since != null) arrayOf(since.toString()) else null
@@ -434,7 +468,7 @@ class MainActivity : FlutterFragmentActivity() {
         var cursor: Cursor? = null
         try {
             cursor = contentResolver.query(
-                Uri.parse("content://sms/inbox"),
+                Uri.parse(uri),
                 projection, selection, selectionArgs, order
             )
             if (cursor == null) return out

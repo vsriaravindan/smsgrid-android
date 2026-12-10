@@ -17,16 +17,26 @@ import 'package:smsgrid/src/data/store.dart';
 
 /// A stand-in for `MainActivity`'s ContentResolver read.
 class FakeSmsBridge extends SmsBridge {
-  FakeSmsBridge(this.inbox);
+  FakeSmsBridge(this.inbox, {List<DeviceSms>? outbox})
+      : outbox = outbox ?? <DeviceSms>[];
 
   List<DeviceSms> inbox;
+
+  /// The sent folder. Separate ids from [inbox] on purpose: a device `_id` is
+  /// only unique within its own provider, so both folders can hold row 42.
+  List<DeviceSms> outbox;
+
   int? lastSince;
   int? lastLimit;
   int reads = 0;
+  int outboxReads = 0;
 
   /// Set to make the platform read throw, standing in for a provider that
   /// refuses the cursor mid-sweep.
   bool failReads = false;
+
+  /// Set to make only the sent-folder read throw.
+  bool failOutbox = false;
 
   @override
   Future<List<DeviceSms>> readInbox({int limit = 2000, int? since}) async {
@@ -37,6 +47,17 @@ class FakeSmsBridge extends SmsBridge {
     final List<DeviceSms> filtered = since == null
         ? <DeviceSms>[...inbox]
         : inbox.where((DeviceSms m) => m.date > since).toList();
+    filtered.sort((DeviceSms a, DeviceSms b) => b.date.compareTo(a.date));
+    return filtered.take(limit).toList();
+  }
+
+  @override
+  Future<List<DeviceSms>> readOutbox({int limit = 500, int? since}) async {
+    if (failOutbox) throw StateError('provider refused the sent folder');
+    outboxReads++;
+    final List<DeviceSms> filtered = since == null
+        ? <DeviceSms>[...outbox]
+        : outbox.where((DeviceSms m) => m.date > since).toList();
     filtered.sort((DeviceSms a, DeviceSms b) => b.date.compareTo(a.date));
     return filtered.take(limit).toList();
   }
@@ -53,6 +74,12 @@ const int kDay = 86400000;
 DeviceSms sms(String id, String body, int at, {bool read = false}) =>
     DeviceSms(id: id, address: 'VM-HDFCBK', body: body, date: at, read: read);
 
+/// A message from the phone's sent folder. The id is deliberately in the same
+/// numeric space as [sms]: inbox row 42 and sent row 42 are different messages,
+/// and the sweep must be able to store both.
+DeviceSms sent(String id, String body, int at, {String to = '+91 98111 22233'}) =>
+    DeviceSms(id: id, address: to, body: body, date: at, read: true);
+
 void main() {
   late RulesEngine engine;
   final int now = DateTime.now().millisecondsSinceEpoch;
@@ -65,13 +92,14 @@ void main() {
 
   int dbCounter = 0;
 
-  Future<(AppState, Store, FakeSmsBridge)> boot(List<DeviceSms> inbox) async {
+  Future<(AppState, Store, FakeSmsBridge)> boot(List<DeviceSms> inbox,
+      {List<DeviceSms> outbox = const <DeviceSms>[]}) async {
     // A unique path per boot: sqflite caches open databases by path, so two live
     // ':memory:' handles would resolve to the same database.
     final Directory dir = await Directory.systemTemp.createTemp('smsgrid_sync_${dbCounter++}');
     addTearDown(() => dir.delete(recursive: true));
     final Store store = await Store.open(path: '${dir.path}/smsgrid.db');
-    final FakeSmsBridge bridge = FakeSmsBridge(inbox);
+    final FakeSmsBridge bridge = FakeSmsBridge(inbox, outbox: <DeviceSms>[...outbox]);
     final AppState state = AppState(store: store, bridge: bridge, engine: engine);
     state.phase = AppPhase.ready;
     addTearDown(() async {
@@ -198,6 +226,150 @@ void main() {
     });
   });
 
+  group('outbound messages', () {
+    test('an outbound row ingests as direction out and is visible', () async {
+      final (AppState state, Store store, FakeSmsBridge bridge) = await boot(
+        <DeviceSms>[sms('42', 'Hello from the bank', now - 2 * kDay)],
+        outbox: <DeviceSms>[sent('42', 'Thanks, paid it yesterday', now - kDay)],
+      );
+
+      await state.syncInbox();
+
+      expect(bridge.outboxReads, 1, reason: 'the sweep asks the sent folder too');
+      final List<Map<String, Object?>> rows = await store.messages(mode: 'newest');
+      expect(rows, hasLength(2));
+
+      final Map<String, Object?> outbound = rows.firstWhere(
+        (Map<String, Object?> r) => r['body'] == 'Thanks, paid it yesterday',
+      );
+      expect(outbound['direction'], 'out');
+      expect(outbound['external_id'], 'sent_42');
+      expect(outbound['read'], 1, reason: 'the owner wrote it, so it is never unread');
+
+      final Map<String, Object?> inbound = rows.firstWhere(
+        (Map<String, Object?> r) => r['body'] == 'Hello from the bank',
+      );
+      // The schema default is 'in', which is exactly how this silently goes
+      // wrong: an unset direction would look correct here. The sweep states it.
+      expect(inbound['direction'], 'in');
+      expect(inbound['external_id'], 'sms_42');
+      expect(await store.unreadCount(), 1, reason: 'only the inbound row is unread');
+    });
+
+    test('the same device id in both folders stores two messages, not one', () async {
+      // A device `_id` is unique only within its own provider folder. Row 42 of
+      // the inbox and row 42 of the sent folder are different messages, so a
+      // shared prefix would have one overwrite the other on the unique index.
+      final (AppState state, Store store, _) = await boot(
+        <DeviceSms>[sms('42', 'Inbound row forty-two', now - kDay)],
+        outbox: <DeviceSms>[sent('42', 'Outbound row forty-two', now - 2000)],
+      );
+
+      await state.syncInbox();
+
+      expect(await store.messageCount(), 2);
+      final List<Map<String, Object?>> rows = await store.messages();
+      expect(
+        rows.map((Map<String, Object?> r) => r['external_id']).toSet(),
+        <String>{'sms_42', 'sent_42'},
+      );
+    });
+
+    test('a full sweep that sees no outbound row deletes no outbound row', () async {
+      final (AppState state, Store store, FakeSmsBridge bridge) = await boot(
+        <DeviceSms>[sms('1', 'Still on the phone', now - kDay)],
+        outbox: <DeviceSms>[sent('7', 'Sent from the phone', now - 2 * kDay)],
+      );
+      await state.syncInbox();
+
+      // The reconcile is built from an inbox-only set: no `sent_` id in it at all.
+      // That is the whole point — an inbox read can never speak for the sent
+      // folder, so it must not be able to retire an outbound row.
+      await state.syncInbox(full: true);
+      expect(state.lastRemoved, 0);
+
+      final int deleted = await _deletedFlag(store, 'sent_7');
+      expect(deleted, 0, reason: 'the outbound row is untouched by an inbox reconcile');
+
+      // Again with the sent folder empty, which is the shape of a real failure:
+      // the outbound row is now genuinely absent from the device read.
+      bridge.outbox.clear();
+      await state.syncInbox(full: true);
+      expect(await _deletedFlag(store, 'sent_7'), 0);
+      expect(await store.messageCount(), 2);
+    });
+
+    test('an inbound row genuinely gone from the device is still retired', () async {
+      // The guard must not have switched reconcile off. If it had, a message the
+      // owner deleted on their phone would sit in the app forever.
+      final (AppState state, Store store, FakeSmsBridge bridge) = await boot(
+        <DeviceSms>[
+          sms('1', 'Keep me', now - kDay),
+          sms('2', 'Delete me on the phone', now - 2 * kDay),
+        ],
+        outbox: <DeviceSms>[sent('9', 'A sent message', now - 3 * kDay)],
+      );
+      await state.syncInbox();
+
+      bridge.inbox.removeWhere((DeviceSms m) => m.id == '2');
+      await state.syncInbox(full: true);
+
+      expect(state.lastRemoved, 1);
+      expect(await _deletedFlag(store, 'sms_2'), 1, reason: 'gone from the inbox');
+      expect(await _deletedFlag(store, 'sms_1'), 0);
+      expect(await _deletedFlag(store, 'sent_9'), 0);
+    });
+
+    test('the same platform id ingested twice does not duplicate, both prefixes', () async {
+      final (AppState state, Store store, _) = await boot(
+        <DeviceSms>[sms('5', 'Inbound once', now - kDay)],
+        outbox: <DeviceSms>[sent('5', 'Outbound once', now - 2000)],
+      );
+
+      await state.syncInbox();
+      expect(await store.messageCount(), 2);
+
+      // A second full sweep re-reads both rows, the way the one-minute overlap
+      // and the periodic full sweep both do.
+      await state.syncInbox(full: true);
+      await state.syncInbox(full: true);
+
+      expect(await store.messageCount(), 2, reason: 'keyed on the prefixed id');
+      final List<Map<String, Object?>> rows = await store.messages();
+      expect(
+        rows.where((Map<String, Object?> r) => r['external_id'] == 'sms_5'),
+        hasLength(1),
+      );
+      expect(
+        rows.where((Map<String, Object?> r) => r['external_id'] == 'sent_5'),
+        hasLength(1),
+      );
+    });
+
+    test('a refused sent folder does not cost the inbox rows', () async {
+      final (AppState state, Store store, FakeSmsBridge bridge) = await boot(
+        <DeviceSms>[sms('3', 'Inbound survives', now - kDay)],
+      );
+      bridge.failOutbox = true;
+
+      await state.syncInbox();
+
+      expect(state.phase, AppPhase.ready);
+      expect(await store.messageCount(), 1);
+    });
+
+    test('an inbox read failure still fails the sync loudly', () async {
+      // The outbox guard must not have turned every provider failure into a
+      // silent empty sweep.
+      final (AppState state, Store _, FakeSmsBridge bridge) = await boot(<DeviceSms>[]);
+      bridge.failReads = true;
+
+      await state.syncInbox();
+
+      expect(state.lastError, contains('provider refused the cursor'));
+    });
+  });
+
   group('batching', () {
     test('ingestMany writes a batch and reports only new rows', () async {
       final Directory dir = await Directory.systemTemp.createTemp('smsgrid_batch');
@@ -233,4 +405,20 @@ void main() {
       expect(state.lastError, contains('provider refused'));
     });
   });
+}
+
+/// The raw `deleted` flag for one row.
+///
+/// [Store.messageCount] only counts live rows, so it cannot tell "the row is gone
+/// from the device and retired" from "the row was never there". Reading the flag
+/// itself is the only way to prove reconcile did or did not touch a row.
+Future<int> _deletedFlag(Store store, String externalId) async {
+  final List<Map<String, Object?>> rows = await store.db.query(
+    'messages',
+    columns: <String>['deleted'],
+    where: 'external_id = ?',
+    whereArgs: <Object?>[externalId],
+  );
+  expect(rows, hasLength(1), reason: 'row $externalId must still exist');
+  return ((rows.single['deleted'] as num?) ?? 0).toInt();
 }

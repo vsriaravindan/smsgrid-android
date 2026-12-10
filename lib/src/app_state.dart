@@ -509,6 +509,26 @@ class AppState extends ChangeNotifier {
       final int? since = mark == null ? null : mark - 60000;
       final List<DeviceSms> fromInbox = await _bridge.readInbox(limit: limit, since: since);
 
+      // The sent folder, read with the same window. A one-sided conversation —
+      // the owner replying and getting no answer — used to look like the other
+      // person talking to themselves, because only the inbox was ever read.
+      //
+      // `sent_` is a different prefix on purpose, not decoration: a device `_id`
+      // is unique only within its own provider folder, so inbox row 42 and sent
+      // row 42 are different messages. Sharing a prefix would let one overwrite
+      // the other on the unique index and lose a message silently.
+      //
+      // A refusal here must not cost the inbox rows already read, and an older
+      // native build has no such method at all, so a failure is simply "no
+      // outbound this sweep".
+      List<DeviceSms> fromOutbox = const <DeviceSms>[];
+      try {
+        fromOutbox = await _bridge.readOutbox(limit: limit, since: since);
+      } catch (_) {
+        // Permission is reported by the inbox read above; anything else here is
+        // transient and the next sweep picks it up.
+      }
+
       lastImported = await store.ingestMany(
         <SmsRecord>[
           for (final DeviceSms sms in fromInbox)
@@ -517,7 +537,19 @@ class AppState extends ChangeNotifier {
               sender: sms.address,
               body: sms.body,
               receivedAt: sms.date,
+              direction: 'in',
               read: sms.read,
+            ),
+          for (final DeviceSms sms in fromOutbox)
+            SmsRecord(
+              externalId: 'sent_${sms.id}',
+              sender: sms.address,
+              body: sms.body,
+              receivedAt: sms.date,
+              direction: 'out',
+              // The owner wrote it, so it was never unread. Taking the provider's
+              // flag would count the owner's own words in the unread badge.
+              read: true,
             ),
         ],
         engine: engine,

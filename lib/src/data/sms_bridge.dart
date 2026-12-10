@@ -1,10 +1,10 @@
-/// Bridge to the native Android SMS inbox.
+/// Bridge to the native Android SMS inbox and sent folder.
 ///
-/// The native side (`MainActivity.kt`) queries `content://sms/inbox` and drains
-/// the buffer that `SmsReceiver.kt` fills when a message arrives while the app is
-/// running. Everything else — classification, extraction, storage — happens in
-/// Dart, so behaviour is testable without a device and identical to the
-/// reference implementation.
+/// The native side (`MainActivity.kt`) queries `content://sms/inbox` and
+/// `content://sms/sent`, and drains the buffer that `SmsReceiver.kt` fills when a
+/// message arrives while the app is running. Everything else — classification,
+/// extraction, storage — happens in Dart, so behaviour is testable without a
+/// device and identical to the reference implementation.
 library;
 
 import 'package:flutter/services.dart';
@@ -150,6 +150,36 @@ class SmsBridge {
         throw SmsPermissionException(error.message ?? 'SMS permission was not granted');
       }
       rethrow;
+    }
+  }
+
+  /// Read sent messages, newest first.
+  ///
+  /// The mirror of [readInbox] over `content://sms/sent`. It is a separate
+  /// channel method rather than a flag on `readInbox` so a Dart build newer than
+  /// the native side degrades to "no outbound messages" (an absent method) rather
+  /// than to a crash on an unknown argument.
+  ///
+  /// `MissingPluginException` returns empty for the same reason [drainPending]
+  /// does: on a platform without this channel, "nothing sent" is the truth, and a
+  /// conversation that cannot be shown as two-sided must still render.
+  Future<List<DeviceSms>> readOutbox({int limit = 500, int? since}) async {
+    try {
+      final List<dynamic>? rows = await _channel.invokeMethod<List<dynamic>>(
+        'readOutbox',
+        <String, dynamic>{'limit': limit, 'since': ?since},
+      );
+      if (rows == null) return const <DeviceSms>[];
+      return _decode(rows);
+    } on MissingPluginException {
+      return const <DeviceSms>[];
+    } on PlatformException catch (error) {
+      if (error.code == 'no_permission') {
+        throw SmsPermissionException(error.message ?? 'SMS permission was not granted');
+      }
+      // A provider that refuses the sent folder must not cost the inbox read that
+      // already succeeded, so a failure here is "no outbound" and not a dead sync.
+      return const <DeviceSms>[];
     }
   }
 

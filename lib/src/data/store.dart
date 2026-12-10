@@ -1598,10 +1598,20 @@ class Store {
   /// a partial page would delete everything outside the page. Rows are marked
   /// deleted rather than removed, so a later sync cannot resurrect them and the
   /// user's "hide" decisions survive.
+  ///
+  /// This is an **inbox** reconcile: the caller reads `content://sms/inbox` and
+  /// passes the ids it saw, so a row the owner sent is never evidence about what
+  /// is still on the phone. Both conditions below are deliberate —
+  /// `external_id LIKE 'sms\_%'` because outbound rows carry `sent_` (a device id
+  /// is unique only within its own provider, so the two prefixes must differ), and
+  /// `direction = 'in'` so the guard is stated in the query instead of being
+  /// implied by an id prefix a future widening could quietly drop. Without it,
+  /// adding a second read (the sent folder) would have to keep remembering that a
+  /// reconcile built from one folder must not speak for the other.
   Future<int> reconcileDeviceMessages(Set<String> presentExternalIds) async {
     final List<Map<String, Object?>> rows = await _db.rawQuery(
       "SELECT id, external_id FROM messages "
-      "WHERE external_id LIKE 'sms\\_%' ESCAPE '\\' AND deleted = 0",
+      "WHERE external_id LIKE 'sms\\_%' ESCAPE '\\' AND direction = 'in' AND deleted = 0",
     );
     final List<Object?> gone = <Object?>[
       for (final Map<String, Object?> row in rows)
