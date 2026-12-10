@@ -1684,16 +1684,22 @@ class Store {
   ///
   /// A boarding time is the one reminder where being late is unrecoverable, so it
   /// gets a banner of its own at the top of the inbox rather than waiting in Due.
+  ///
+  /// A hidden travel SMS drops its journey here for the same reason it drops out of
+  /// [reminders]: the banner is a card pointing at that message, and the owner hid
+  /// it. This was the one read the hide cascade missed — a flight the user had
+  /// hidden kept a boarding banner at the top of the inbox.
   Future<List<Map<String, Object?>>> upcomingTravel({required int nowMs}) async {
     return _db.rawQuery('''
       SELECT r.*, m.id AS message_id_ref, m.sender AS sender, m.body AS body,
              m.received_at AS received_at
         FROM reminders r
-        LEFT JOIN messages m ON m.id = r.message_id
+        JOIN messages m ON m.id = r.message_id
        WHERE r.kind = 'travel'
          AND r.status = 'pending'
          AND r.due_at IS NOT NULL
          AND r.due_at > ?
+         AND ${_Live.whereOn('m')}
        ORDER BY r.due_at ASC
        LIMIT 2
     ''', <Object?>[nowMs - 6 * 3600000]);

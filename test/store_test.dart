@@ -954,6 +954,33 @@ void main() {
           reason: 'a task the user typed still has to fire');
     });
 
+    test('a hidden travel message takes its boarding banner with it', () async {
+      final Store store = await freshStore();
+      // The same AbhiBus wording `reminder_test.dart` proves extracts a journey.
+      await store.ingest(
+        externalId: 'travel',
+        sender: 'AD-ABHIBS',
+        body: 'AbhiBus: Booking confirmed. Your ticket for 25 Dec 2026 21:00 '
+            'from Hyderabad to Vijayawada. PNR AB1234567.',
+        receivedAt: DateTime.utc(2026, 12, 9).millisecondsSinceEpoch,
+        engine: engine,
+      );
+      // The banner window starts six hours before the departure, so ask from a
+      // clock that is inside it.
+      final int during = DateTime.utc(2026, 12, 25, 18).millisecondsSinceEpoch;
+      expect(await store.upcomingTravel(nowMs: during), hasLength(1),
+          reason: 'the fixture must actually produce a journey first');
+      expect(await store.reminders(), hasLength(1));
+
+      final List<Map<String, Object?>> rows = await store.db.query('messages');
+      await store.deleteMessage((rows.single['id']! as num).toInt());
+
+      expect(await store.reminders(), isEmpty, reason: 'the reminder is gone');
+      expect(await store.upcomingTravel(nowMs: during), isEmpty,
+          reason: 'and so is the banner at the top of the inbox: it points at a '
+              'message the user hid');
+    });
+
     test('hiding one message leaves the others untouched', () async {
       final Store store = await freshStore();
       final int now = DateTime.now().millisecondsSinceEpoch;

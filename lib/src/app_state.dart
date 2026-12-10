@@ -128,6 +128,69 @@ class AppState extends ChangeNotifier {
 
   bool get isReady => _store != null && _engine != null;
 
+  /// Codes already rung, so a resume cannot ring the same one again.
+  ///
+  /// The app has had exactly this bug before: something that runs on every
+  /// resume re-posted a notification, and the owner got the same one-time code
+  /// on the lock screen every time they opened the app. A code is announced once.
+  final Set<int> _notifiedCodeIds = <int>{};
+
+  /// The id of the last code this session rang, kept beside the set so a single
+  /// value answers "what did we last tell them about?" in a debugger or a log.
+  int? lastNotifiedCodeId;
+
+  /// False until the first sweep of this process has run.
+  ///
+  /// The install-time sweep reads the whole inbox at once, so it would ring for
+  /// every unexpired code already on the phone — codes that arrived while the
+  /// app was not watching and that the native receiver has already announced.
+  /// The first sweep therefore only *records* what is live.
+  bool _codeNotifyArmed = false;
+
+  /// Post one notification for the code that matters most right now.
+  ///
+  /// `recentlyLiveCodes` returns codes expiring inside the next ten minutes,
+  /// soonest first, so the one about to die is the one that gets the shade.
+  ///
+  /// **Every** live code is marked as announced, but only one is posted — the
+  /// soonest among those this process has not seen before. Marking the whole set
+  /// is what keeps a resume quiet: a second sweep finds nothing new and posts
+  /// nothing. Posting each unseen code in turn would look identical on the first
+  /// call and then trickle three notifications into the shade on three resumes,
+  /// which is the same annoyance with a longer fuse.
+  ///
+  /// [silent] marks the live codes as already announced without posting
+  /// anything — the fresh-install and first-sweep case.
+  Future<void> notifyLiveCodes({bool silent = false}) async {
+    if (!notificationsEnabled) return;
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    final List<Map<String, Object?>> codes = await store.recentlyLiveCodes(nowMs: now);
+    if (codes.isEmpty) return;
+
+    final List<Map<String, Object?>> fresh = <Map<String, Object?>>[];
+    for (final Map<String, Object?> c in codes) {
+      final int id = ((c['id'] as num?) ?? 0).toInt();
+      if (id == 0) continue;
+      if (_notifiedCodeIds.add(id)) fresh.add(c);
+    }
+    if (silent || fresh.isEmpty) return;
+
+    final Map<String, Object?> next = fresh.first;
+    final int id = ((next['id'] as num?) ?? 0).toInt();
+    final String code = '${next['code'] ?? ''}';
+    final String sender = '${next['sender'] ?? ''}';
+    if (code.isEmpty) return;
+    final int expires = ((next['expires_at'] as num?) ?? now).toInt();
+    final int minutes = ((expires - now) / 60000).ceil().clamp(1, 99);
+
+    lastNotifiedCodeId = id;
+    await _notifications.showNow(
+      id: id,
+      title: sender.isEmpty ? 'One-time code' : 'Code from $sender',
+      body: '$code · valid for $minutes min',
+    );
+  }
+
   /// Load preferences, the ruleset and the database. Safe to call repeatedly.
   Future<void> boot() async {
     if (isReady) return;
@@ -488,6 +551,17 @@ class AppState extends ChangeNotifier {
       error = null;
       lastError = null;
       await scheduleReminders();
+      // One-time codes get the shade too, so the owner does not have to open the
+      // app to read one. Guarded three ways, because a notification that repeats
+      // on every resume is worse than none: nothing is posted when alerts are off,
+      // the first sweep of a process only records what is already live (on a fresh
+      // install that would otherwise ring for every unexpired code on the phone),
+      // and `notifyLiveCodes` skips any code it has already rung.
+      if (notificationsEnabled) {
+        final bool firstSweep = !_codeNotifyArmed;
+        _codeNotifyArmed = true;
+        await notifyLiveCodes(silent: firstSweep);
+      }
     } on SmsPermissionException catch (e) {
       phase = AppPhase.needsPermission;
       error = e.message;
@@ -664,6 +738,13 @@ class AppState extends ChangeNotifier {
     await store.rerank();
     await refreshCounts();
     await scheduleReminders();
+    // A code that arrived while the app was open is the case a notification
+    // helps most. Only once the process has had a real sweep (`_codeNotifyArmed`),
+    // so a watcher running before the first sync cannot ring for codes that were
+    // already on the phone. `notifyLiveCodes` skips anything already rung.
+    if (notificationsEnabled && _codeNotifyArmed) {
+      await notifyLiveCodes();
+    }
     notifyListeners();
   }
 

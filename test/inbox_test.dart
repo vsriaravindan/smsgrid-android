@@ -18,6 +18,7 @@ library;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -28,6 +29,7 @@ import 'package:smsgrid/src/data/store.dart';
 import 'package:smsgrid/src/ui/design.dart';
 import 'package:smsgrid/src/ui/inbox_screen.dart';
 import 'package:smsgrid/src/ui/sender_thread_screen.dart';
+import 'package:smsgrid/src/ui/shell.dart';
 
 const int kHour = 3600000;
 const int kDay = 86400000;
@@ -165,6 +167,156 @@ void main() {
       expect(messageCountLabel(0), '0 messages');
       expect(messageCountLabel(1), '1 message');
       expect(messageCountLabel(12), '12 messages');
+    });
+  });
+
+  // ---------------------------------------------------------------------
+  // Accessibility: the parts a screen reader has to be able to reach
+  // ---------------------------------------------------------------------
+  //
+  // These are widget tests rather than source greps because the failure they
+  // guard is silent: a `RoundButton` without a `tooltip` builds and analyzes
+  // cleanly and is simply invisible to TalkBack. Asserting on the built tree is
+  // the only way to catch that.
+  group('accessibility', () {
+    Widget host(Widget child) => MaterialApp(
+          theme: themeFor(Skin.darkSkin),
+          home: SkinScope(
+            skin: Skin.darkSkin,
+            child: Scaffold(body: child),
+          ),
+        );
+
+    testWidgets('the spend chart exposes a spoken label with its numbers',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(host(
+        const SpendChart(
+          values: <double>[100, 400, 50, 250],
+          labels: <String>['Mon', 'Tue', 'Wed', 'Thu'],
+          skin: Skin.darkSkin,
+        ),
+      ));
+
+      // The chart is a CustomPaint: without a label a screen reader finds an
+      // empty box, which is what made it unreadable before.
+      final Finder chart = find.byType(SpendChart);
+      expect(chart, findsOneWidget);
+      final SemanticsNode node =
+          tester.binding.pipelineOwner.semanticsOwner!.rootSemanticsNode!;
+      final List<String> labels = <String>[];
+      void walk(SemanticsNode n) {
+        final SemanticsData data = n.getSemanticsData();
+        if (data.label.isNotEmpty) labels.add(data.label);
+        n.visitChildren((SemanticsNode child) {
+          walk(child);
+          return true;
+        });
+      }
+
+      walk(node);
+      final String joined = labels.join(' | ');
+      expect(joined, contains('Spending chart'));
+      expect(joined, contains('4 days'));
+      expect(joined, contains('peak'));
+      expect(joined, contains('400'));
+    });
+
+    testWidgets('a chart with no data still says what it is',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(host(
+        const SpendChart(
+          values: <double>[],
+          labels: <String>[],
+          skin: Skin.darkSkin,
+        ),
+      ));
+      expect(find.text('No spending in this window.'), findsOneWidget);
+      expect(tester.getSemantics(find.byType(SpendChart)).label,
+          contains('no spending in this window'));
+    });
+
+    testWidgets('a category pill tells the screen reader it is a button and '
+        'whether it is the selected one', (WidgetTester tester) async {
+      await tester.pumpWidget(host(
+        Column(
+          children: <Widget>[
+            FilterPill(label: 'Personal', selected: true, onTap: () {}),
+            FilterPill(label: 'Spam', selected: false, count: 3, onTap: () {}),
+          ],
+        ),
+      ));
+
+      // Selected state is what makes the filter row usable without sight: the
+      // pill's own colour is the only other cue.
+      final SemanticsNode selected =
+          tester.getSemantics(find.widgetWithText(FilterPill, 'Personal'));
+      expect(selected.hasFlag(SemanticsFlag.isButton), isTrue);
+      expect(selected.hasFlag(SemanticsFlag.isSelected), isTrue);
+
+      final SemanticsNode unselected =
+          tester.getSemantics(find.widgetWithText(FilterPill, 'Spam'));
+      expect(unselected.hasFlag(SemanticsFlag.isSelected), isFalse);
+      // The count is spoken too, so "3" is not a mystery number on the row.
+      expect(unselected.label, contains('Spam'));
+      expect(unselected.label, contains('3'));
+    });
+
+    testWidgets('the inbox icon buttons announce themselves',
+        (WidgetTester tester) async {
+      // Every RoundButton on the inbox header is icon-only. One without a
+      // tooltip reads as "button" and nothing else.
+      await tester.pumpWidget(MaterialApp(
+        theme: themeFor(Skin.darkSkin),
+        home: SkinScope(
+          skin: Skin.darkSkin,
+          child: Scaffold(
+            body: Row(
+              children: <Widget>[
+                RoundButton(
+                  icon: Icons.search_rounded,
+                  tooltip: 'Search',
+                  onPressed: () {},
+                ),
+                RoundButton(
+                  icon: Icons.edit_rounded,
+                  tooltip: 'New message',
+                  onPressed: () {},
+                ),
+                RoundButton(
+                  icon: Icons.arrow_back_rounded,
+                  tooltip: 'Back',
+                  onPressed: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      ));
+
+      expect(find.byTooltip('Search'), findsOneWidget);
+      expect(find.byTooltip('New message'), findsOneWidget);
+      expect(find.byTooltip('Back'), findsOneWidget);
+
+      // A `Tooltip` feeds the screen reader through the semantics node's
+      // *tooltip* field, not its label — so check both rather than assuming
+      // which one carries the name.
+      final List<String> spoken = <String>[];
+      void walk(SemanticsNode n) {
+        final SemanticsData data = n.getSemanticsData();
+        if (data.label.isNotEmpty) spoken.add(data.label);
+        if (data.tooltip.isNotEmpty) spoken.add(data.tooltip);
+        n.visitChildren((SemanticsNode child) {
+          walk(child);
+          return true;
+        });
+      }
+
+      walk(tester.binding.pipelineOwner.semanticsOwner!.rootSemanticsNode!);
+      final String joined = spoken.join(' | ');
+      expect(joined, contains('Search'),
+          reason: 'the search button has no name a screen reader can read');
+      expect(joined, contains('New message'));
+      expect(joined, contains('Back'));
     });
   });
 

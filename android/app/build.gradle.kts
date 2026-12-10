@@ -17,6 +17,13 @@ if (keystoreFile.exists()) {
 val hasReleaseKey = keystoreFile.exists()
 
 android {
+    // Robolectric runs the Kotlin side of the notification/alarm code on the JVM.
+    // Without this the only guard on ReminderScheduler.sync() not clearing the
+    // notification shade is a code reading, and that bug was invisible to CI once.
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.isReturnDefaultValues = true
+    }
     namespace = "app.smsgrid.smsgrid"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
@@ -80,4 +87,9 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }

@@ -404,6 +404,37 @@ void main() {
         isFalse,
       );
     });
+
+    test('an invitation to pay from your account is not a bank debit', () {
+      // The overreach this pins: `your account` matched anywhere at all, so a card
+      // purchase read as money leaving the bank merely because the alert suggested
+      // paying it off. The verb separates them — "spent" moved money, "pay" did not.
+      const String purchase = 'Rs 1,899 spent on your ICICI Bank Credit Card '
+          'XX5005 at FLIPKART. Pay now from your account.';
+      expect(isCashFlow(purchase), isFalse,
+          reason: 'nothing was debited from an account; the message only invites it');
+      expect(
+        isCashFlow('Rs 2,499 spent on your HDFC Bank Credit Card XX1234 at AMAZON. '
+            'Avl Limit INR 50,000. Pay from your account to avoid interest.'),
+        isFalse,
+      );
+    });
+
+    test('a card named only by its masked tail is still a card', () {
+      // No word "card", no "credit card", no limit, no account — just a masked
+      // number. This one was failing for a reason of its own: the tail rule
+      // required the literal word "card" before the digits.
+      expect(isCashFlow('Rs 1,899 spent on XX8820 at FLIPKART. Pay now.'), isFalse);
+    });
+
+    test('a debit that names the account it left still wins over a card word', () {
+      expect(
+        isCashFlow('Rs 6,000.00 debited from your account towards your credit card '
+            'payment. Avl Bal INR 44,000.'),
+        isTrue,
+        reason: 'the verb is debited and the account is named in the same sentence',
+      );
+    });
   });
 
   // The hard acceptance for `isCashFlow`: over every money row the three corpus
@@ -460,6 +491,12 @@ void main() {
     // own account rather than the holder's bank account.
     ('Rs 6,000.00 debited from your account towards your credit card payment. Avl Bal INR 44,000.', true),
     ('Rs 1,200.00 credited to your card account XX5005 as refund. Avl Limit: INR 99,000.', false),
+    // The three QA caught the other way round: a card purchase whose alert merely
+    // invites payment from an account. Matching the word "account" on its own read
+    // every one of these as money leaving the bank.
+    ('Rs 1,899 spent on your ICICI Bank Credit Card XX5005 at FLIPKART. Pay now from your account.', false),
+    ('Rs 1,899 spent on XX8820 at FLIPKART. Pay now.', false),
+    ('Rs 2,499 spent on your HDFC Bank Credit Card XX1234 at AMAZON. Avl Limit INR 50,000. Pay from your account to avoid interest.', false),
     ];
 
     test('names the right side of every money row', () {
@@ -477,7 +514,7 @@ void main() {
       }
       expect(flipped, isEmpty, reason: 'rows that changed side: ${flipped.join(" | ")}');
       expect(bank + card, rows.length);
-      expect(card, 21, reason: 'the card-side rows in the corpus');
+      expect(card, 24, reason: 'the card-side rows in the corpus');
       expect(bank, 20, reason: 'everything else that moved money');
     });
 

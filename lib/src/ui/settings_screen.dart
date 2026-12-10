@@ -13,6 +13,7 @@ import '../app_state.dart';
 import '../core/role_outcome.dart';
 import '../core/rules.dart' as core;
 import 'design.dart';
+import 'senders_screen.dart';
 import 'shell.dart';
 
 /// The one-line footer that tells the owner which build they are running.
@@ -57,11 +58,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// 1.6.0 build, so the one screen the owner checks to find their version lied.
   String? _appVersion;
 
+  /// How many senders are blocked, shown on the Privacy row.
+  ///
+  /// Null until the first read lands, so the row can show a dash instead of a
+  /// confident "0" on a screen that is still loading. Re-read after returning
+  /// from the blocked-senders screen, because unblocking there changes it.
+  int? _blockedCount;
+
   @override
   void initState() {
     super.initState();
     _loadRules();
     _loadVersion();
+    _loadBlockedCount();
+  }
+
+  Future<void> _loadBlockedCount() async {
+    final List<Map<String, Object?>> rows = await widget.state.store.blockedThreads();
+    if (!mounted) return;
+    setState(() => _blockedCount = rows.length);
+  }
+
+  Future<void> _openBlockedSenders() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => SendersScreen(state: widget.state),
+      ),
+    );
+    await _loadBlockedCount();
   }
 
   Future<void> _loadVersion() async {
@@ -374,6 +398,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                 ),
+                const SizedBox(height: 10),
+                // Blocking is a one-way door unless something lists what you
+                // blocked. The count is on the row so "did I block anyone?" is
+                // answerable without opening the screen.
+                Glass(
+                  padding: const EdgeInsets.all(4),
+                  child: ListTile(
+                    onTap: () => _openBlockedSenders(),
+                    leading: Icon(Icons.block_rounded, size: 18, color: skin.textDim),
+                    title: Text('Blocked senders',
+                        style: Typo.body(skin.text, size: 13.5,
+                            weight: FontWeight.w500)),
+                    subtitle: Text(
+                      _blockedCount == 0
+                          ? 'Nobody blocked. A sender you block stops appearing and stops notifying.'
+                          : 'Unblocking puts their messages back and stops treating them as spam.',
+                      style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(
+                          _blockedCount == null ? '—' : '$_blockedCount',
+                          style: Typo.num(skin.textDim, size: 13,
+                              weight: FontWeight.w600),
+                        ),
+                        const SizedBox(width: 2),
+                        Icon(Icons.chevron_right_rounded,
+                            size: 18, color: skin.textFaint),
+                      ],
+                    ),
+                  ),
+                ),
                 const SizedBox(height: 18),
                 const SectionHeader(title: 'Reminders'),
                 Glass(
@@ -604,6 +661,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   ),
                                   IconButton(
                                     visualDensity: VisualDensity.compact,
+                                    // A bare × at the end of a rule row says nothing
+                                    // to a screen reader, and this one deletes a rule.
+                                    tooltip: 'Delete this rule',
                                     icon: Icon(Icons.close_rounded, size: 15, color: skin.textFaint),
                                     onPressed: () async {
                                       await widget.state.store

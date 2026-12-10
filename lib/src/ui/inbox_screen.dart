@@ -992,20 +992,27 @@ class _CopyButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return TextButton.icon(
-      onPressed: () async {
-        await Clipboard.setData(ClipboardData(text: value));
-        if (!context.mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Copied $value')),
-        );
-      },
-      icon: const Icon(Icons.copy_rounded, size: 13),
-      label: Text('Copy', style: Typo.body(skin.accent, size: 10.5)),
-      style: TextButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        minimumSize: const Size(0, 28),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    return Semantics(
+      // "Copy" on its own, four times down a banner, says nothing about which
+      // code you are about to put on the clipboard.
+      button: true,
+      label: 'Copy code $value',
+      excludeSemantics: true,
+      child: TextButton.icon(
+        onPressed: () async {
+          await Clipboard.setData(ClipboardData(text: value));
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Copied $value')),
+          );
+        },
+        icon: const Icon(Icons.copy_rounded, size: 13),
+        label: Text('Copy', style: Typo.body(skin.accent, size: 10.5)),
+        style: TextButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          minimumSize: const Size(0, 28),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
       ),
     );
   }

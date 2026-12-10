@@ -243,27 +243,30 @@ const List<String> _walletBrands = <String>[
 /// spending makes a card payment look like a spree while counting neither leaves
 /// the money out of "net" entirely.
 ///
-/// The rule, in the order the evidence has to be weighed:
+/// The rule, in the order the evidence has to be weighed. The question is always
+/// **what did the money move from** — not "does the word 'account' appear".
 ///
 ///  * The **card's own** account (`card account`, `credit card account`,
 ///    `card a/c`) is the card side, and this is checked before anything that looks
 ///    for an account at all. A refund "credited to your card account XX5005" is
 ///    money coming back to the card; reading it as bank income turned a refund into
 ///    a salary-sized credit in `cash_net`.
-///  * A bank account named by its own digits (`A/c XX3202`, `account XX5678`,
-///    `Loan A/C no. 13143062`) settles it: money moved in or out of that
-///    account. This is checked *before* any card word, because the standard
-///    card-bill payment names both.
-///  * A bare account phrase with no card word — `debited from your account
-///    towards your credit card payment` — is the same bank movement written
-///    without the tail digits. That wording is common and used to fall through to
-///    the card branch, silently dropping a real debit out of `cash_net`.
+///  * A **movement verb bound to an account** — `debited from your account`,
+///    `debited from A/c XX4321`, `credited to your salary account` — is the holder's
+///    bank account, whatever card word appears later in the sentence. The verb
+///    matters: `Rs 6,000 debited from your account towards your credit card
+///    payment` is a bank debit that names a card, while `Rs 1,899 spent on your
+///    Credit Card. Pay now from your account` is a card purchase with an
+///    invitation, and only the first one moved money out of the bank.
 ///  * An ATM, or a cash withdrawal, is money out of an account.
 ///  * An available/credit limit is quoted only on card-side messages, and it is
 ///    the only marker on a brand-only card that never says "credit card"
 ///    (`YES BANK Card XX8820`), so it decides the card side.
-///  * "credit card", a co-branded card name, or a card tail then settle the card
-///    side.
+///  * A card named in words — "credit card", a co-branded card name, `card XX1234`
+///    — is card-side.
+///  * A **masked tail** (`XX5005`, `****1234`, `ending 5005`) with no account
+///    moved from is a card too: `Rs 1,899 spent on XX8820 at FLIPKART` names no
+///    account at all, and the digits are the only evidence there is.
 ///  * Otherwise the message is treated as bank-side: an unattributable debit is
 ///    money that may have left the bank, and leaving it out would hide it.
 bool isCashFlow(String body) {
@@ -274,19 +277,24 @@ bool isCashFlow(String body) {
   // has both an account word and a tail, and the tail is a card number.
   if (_cardAccountRe.hasMatch(low)) return false;
 
-  // Own-account reference. `card account` and `A/c` inside `card A/c` are
-  // already gone above; this only matches the holder's bank account.
-  if (_bankAccountRe.hasMatch(low)) return true;
-  // The same movement without the tail: "debited from your account towards...".
-  if (_bareAccountRe.hasMatch(low)) return true;
-  if (RegExp(r'\bbank\b[^.]{0,20}\baccount\b').hasMatch(low)) return true;
+  // Money moved out of (or into) an account, named or not. This has to beat the
+  // card branches: the standard Indian card-bill debit says "debited from A/c
+  // XX4321 towards credit card payment", and no card word may outvote the account
+  // the money actually left.
+  if (_accountMovementRe.hasMatch(low)) return true;
 
   // Cash out of an ATM is a bank movement even when the message names the
   // debit card that opened it.
-  if (RegExp(r'\batm\b|\bcash\s+withdrawal\b|\bwithdrawn\b').hasMatch(low)) return true;
+  if (RegExp(r'\batm\b|\bcash\s+withdrawal\b').hasMatch(low)) return true;
 
   // A card limit is the one thing only a card message carries.
   if (availableLimitOf(body) != null) return false;
+
+  // An account named by its own digits, with no card limit to contradict it. No
+  // verb needed here: `A/c XX4321 to A/c XX9988` is a transfer between the
+  // holder's own accounts and the money still left one. Placed after the limit
+  // check so a card alert that happens to quote an account cannot claim this.
+  if (_bankAccountRe.hasMatch(low)) return true;
 
   if (RegExp(r'credit[\s-]*card').hasMatch(low)) return false;
   // Debt branded cards whose name carries no "credit card" words.
@@ -295,10 +303,8 @@ bool isCashFlow(String body) {
     return false;
   }
   if (RegExp(r'\bcard\s+(?:account|statement)\b').hasMatch(low)) return false;
-  // "Card XX8820": a named card with a tail, and no account of ours in the text.
-  if (RegExp(r'\bcard\b[^.]{0,16}(?:xx+|\*{2,}|ending\s*(?:with\s*)?)\s*\d{4}\b').hasMatch(low)) {
-    return false;
-  }
+  // "Card XX8820", and the bare "spent on XX8820" that never says the word card.
+  if (_maskedTailRe.hasMatch(low)) return false;
   return true;
 }
 
@@ -314,15 +320,32 @@ final RegExp _cardAccountRe = RegExp(
   caseSensitive: false,
 );
 
-/// A bank account referred to without its digits: `your account`, `the account`,
-/// `from your bank account`, `A/c`.
+/// A movement verb bound to an account, in one sentence.
 ///
-/// Every card-side message that says "account" says "card account", which
-/// [_cardAccountRe] takes first, so what is left here is the holder's own bank
-/// account — the wording that used to make a real ₹6,000 debit vanish.
-final RegExp _bareAccountRe = RegExp(
-  r'\b(?:your|the|my)\s+(?:bank\s+|savings\s+|salary\s+|current\s+)?account\b'
-  r'|\ba/c\b|\bacct\b',
+/// The verb is the whole point. Matching `your account` on its own made a card
+/// purchase read as a bank debit whenever the alert added "pay now from your
+/// account" — an invitation, not a movement. Requiring a verb, and requiring it
+/// inside the same sentence (`[^.]`), keeps the two apart:
+///
+///   `Rs 6,000 debited from your account towards your credit card payment`  → bank
+///   `Rs 1,899 spent on your Credit Card. Pay now from your account.`      → card
+///
+/// `pay` is deliberately absent from the verb list for exactly that reason.
+final RegExp _accountMovementRe = RegExp(
+  r'\b(?:debited|credited|withdrawn|withdrawal|deducted|deposited|transferred'
+  r'|refunded|received|paid)\b[^.]{0,40}'
+  r'\b(?:a/c|acct|account)\b'
+  r'|\ba/c\b[^.]{0,40}\b(?:debited|credited)\b',
+  caseSensitive: false,
+);
+
+/// A masked card number: `XX5005`, `****1234`, `ending with 5005`.
+///
+/// This is the last resort, and it exists because a card alert does not have to
+/// say the word "card": `Rs 1,899 spent on XX8820 at FLIPKART` is unmistakably a
+/// card, and the four digits behind a mask are the only evidence in it.
+final RegExp _maskedTailRe = RegExp(
+  r'(?:xx+|\*{2,}|ending\s*(?:with\s*)?|card\s+no\.?\s*)\s*\d{4}\b',
   caseSensitive: false,
 );
 

@@ -401,11 +401,15 @@ class SpendChart extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (values.isEmpty) {
-      return SizedBox(
-        height: height,
-        child: Center(
-          child: Text('No spending in this window.',
-              style: Typo.body(skin.textFaint, size: 11.5)),
+      return Semantics(
+        label: 'Spending chart, no spending in this window',
+        container: true,
+        child: SizedBox(
+          height: height,
+          child: Center(
+            child: Text('No spending in this window.',
+                style: Typo.body(skin.textFaint, size: 11.5)),
+          ),
         ),
       );
     }
@@ -415,40 +419,55 @@ class SpendChart extends StatelessWidget {
     final double average = total / values.length;
     final int peakIndex = values.indexOf(peak);
 
-    return SizedBox(
-      height: height,
-      child: LayoutBuilder(
-        builder: (BuildContext context, BoxConstraints c) {
-          return CustomPaint(
-            size: Size(c.maxWidth, height),
-            painter: _SpendPainter(
-              values: values,
-              peakIndex: peakIndex,
-              average: average,
-              peak: peak,
-              accent: skin.accent,
-              accent2: skin.accent2,
-              grid: skin.lineSoft,
-            ),
-            child: Padding(
-              padding: const EdgeInsets.only(bottom: 26),
-              child: Align(
-                alignment: Alignment.topLeft,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text('peak ${money(peak)}',
-                        style: Typo.num(skin.textDim, size: 10.5,
-                            weight: FontWeight.w600)),
-                    Text('avg ${money(average)}',
-                        style: Typo.body(skin.textFaint, size: 10)),
-                  ],
+    // The chart is a CustomPaint: nothing in it is text, so a screen reader finds
+    // an empty box. Say what it plots, the span it covers and the two numbers the
+    // painted labels show, so the shape is not the only way to read it.
+    final String spoken = <String>[
+      'Spending chart',
+      '${values.length} ${values.length == 1 ? 'day' : 'days'}',
+      'peak ${money(peak)}',
+      'average ${money(average)}',
+      'total ${money(total)}',
+    ].join(', ');
+
+    return Semantics(
+      label: spoken,
+      container: true,
+      child: SizedBox(
+        height: height,
+        child: LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints c) {
+            return CustomPaint(
+              size: Size(c.maxWidth, height),
+              painter: _SpendPainter(
+                values: values,
+                peakIndex: peakIndex,
+                average: average,
+                peak: peak,
+                accent: skin.accent,
+                accent2: skin.accent2,
+                grid: skin.lineSoft,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 26),
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text('peak ${money(peak)}',
+                          style: Typo.num(skin.textDim, size: 10.5,
+                              weight: FontWeight.w600)),
+                      Text('avg ${money(average)}',
+                          style: Typo.body(skin.textFaint, size: 10)),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
