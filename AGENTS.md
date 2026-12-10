@@ -129,6 +129,7 @@ assets/                      rules.json (classifier), seed.json (demo corpus), f
 | `cards_test.dart` | card identity, bill dedupe by cycle, payment identity |
 | `card_merge_test.dart` | schema v7 fold (legacy phantom cards) against real SQLite |
 | `card_detail_test.dart` | headline/labels for a card cycle (pure helpers) |
+| `card_outstanding_test.dart` | a card's outstanding against real SQLite: unpaid / paid in full / part paid |
 | `store_test.dart` | ingest, queries, ranking SQL, migrations v1→current |
 | `money_data_test.dart` | multi-account balances, sender threads, category filters, v8 payment cycle |
 | `sync_test.dart` | incremental sweep, watermark, dedupe, recoverable failures |
@@ -139,6 +140,7 @@ assets/                      rules.json (classifier), seed.json (demo corpus), f
 | `compose_test.dart` | send enable/disable, contact pick, errors |
 | `role_test.dart` | role checklist + every outcome message |
 | `golden_test.dart` | Dart classifier vs the Python reference corpus (`fixtures/golden.json`) |
+| `qa_findings_test.dart` | the defects an independent review found (D2–D8), each string verbatim |
 | `render_screens.dart` | writes `test/goldens/*.png` (run manually with `--update-goldens`) |
 
 Several files generate tests from loops or corpora (`golden_test.dart` iterates the reference
