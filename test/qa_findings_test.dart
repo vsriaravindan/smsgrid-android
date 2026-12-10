@@ -191,6 +191,34 @@ void main() {
           reason: 'the money row went with the message');
       expect(await s.signalsFor(id), isNull,
           reason: 'a hidden message has no rank signals to explain');
+      expect(await s.liveMessage(id), isNull,
+          reason: 'the card detail page must not open a hidden SMS');
+    });
+
+    test('a blocked sender has no message to open, hidden or not', () async {
+      final Store s = await Store.open(path: inMemoryDatabasePath);
+      addTearDown(s.close);
+      await s.ingest(
+        externalId: 'sms_1',
+        sender: 'AD-SPAMMER',
+        body: 'Rs 500.00 debited from A/c XX4321 at CAFE. Avl Bal INR 9,500.',
+        receivedAt: DateTime.now().millisecondsSinceEpoch,
+        engine: engine,
+      );
+      final Map<String, Object?> row = (await s.db.query('messages')).single;
+      final int id = (row['id']! as num).toInt();
+      final int threadId = (row['thread_id']! as num).toInt();
+
+      expect(await s.liveMessage(id), isNotNull);
+
+      // Blocking is not hiding: the row is still `deleted = 0`, so a read that only
+      // checks `deleted` still opened the message — while every total had already
+      // dropped its money. That is the blocked half of the same leak.
+      await s.blockThread(threadId);
+      expect(await s.liveMessage(id), isNull,
+          reason: 'a blocked sender\'s SMS must not open from a card row either');
+      expect(await s.transactionFor(id), isNull,
+          reason: 'and its money must not resolve');
     });
   });
 }

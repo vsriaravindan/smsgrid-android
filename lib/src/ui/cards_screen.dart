@@ -182,22 +182,15 @@ double paymentsTotal(List<Map<String, Object?>> rows) => rows.fold<double>(
 
 /// The source SMS behind a bill or repayment row, or null if it is gone.
 ///
-/// The list screens batch-load their messages, so `Store` has no by-id read; the
-/// detail page opens exactly one row at a time and `Store.db` is public for
-/// queries of this shape. A hidden message stays hidden: opening it twice would
-/// undo the owner's delete.
+/// The list screens batch-load their messages, so this asks `Store` for the one
+/// row. A hidden or blocked message stays gone: opening it twice would undo the
+/// owner's delete, and a blocked sender's money is already out of every total, so
+/// its message must not open from a row either.
 Future<Map<String, Object?>?> sourceMessageFor(
   AppState state,
   int messageId,
-) async {
-  final List<Map<String, Object?>> rows = await state.store.db.query(
-    'messages',
-    where: 'id = ? AND deleted = 0',
-    whereArgs: <Object?>[messageId],
-    limit: 1,
-  );
-  return rows.isEmpty ? null : rows.first;
-}
+) =>
+    state.store.liveMessage(messageId);
 
 // ---------------------------------------------------------------------------
 // The list

@@ -1,10 +1,12 @@
 /// The four money scenarios, with the arithmetic written out so nobody has to
 /// trust a number in a brief again.
 ///
-/// One of these was wrong in the plan that started this work: it claimed −20,050 for
-/// a month whose movements add to −20,450. An independent reviewer caught it by
-/// re-deriving instead of accepting. The expectation is spelled out as a sum here,
-/// not as a bare literal, so a future edit has to face the arithmetic.
+/// Two numbers in the brief that started this work were wrong in opposite
+/// directions, and both cost a round trip. It stated −20,050 for the mixed month
+/// below, whose movements give 32,750 — a reviewer was right to refuse it. Then the
+/// "correction" claimed −20,450 for QA's month, whose movements give −20,050; that
+/// correction double-counted the 1,200 in. Every expectation here is a sum, not a
+/// bare literal, so an edit has to face the arithmetic.
 library;
 
 import 'dart:io';
@@ -73,8 +75,9 @@ void main() {
     // 9,250 out at a merchant, 6,000 paid to the card, 50,000 in, and a 3,200 card
     // purchase. The card purchase moves no bank money, so it is not in the sum:
     //   50,000 - (2,000 + 9,250 + 6,000) = 32,750
-    // The plan originally said -20,050, which is 50,000 - 70,050 and matches no
-    // set of these movements. Written as a sum so the next reader can check it.
+    // The brief said -20,050 for this set, which matches no reading of it; -20,050
+    // belongs to the *other* QA month (cashback 1,200 in, 10,000 card bill out). Both
+    // numbers were wrong once, in opposite directions, so both are written as sums.
     const double income = 50000;
     const double atm = 2000;
     const double merchant = 9250;

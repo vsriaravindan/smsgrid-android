@@ -2243,6 +2243,21 @@ class Store {
     return rows.isEmpty ? null : rows.first;
   }
 
+  /// One message by id, or null if it is hidden or from a blocked sender.
+  ///
+  /// The list screens batch-load their messages, so there was no by-id read and the
+  /// card detail page was querying `messages` through [db] with only `deleted = 0`.
+  /// A blocked sender's money is out of every total, so its message must not open
+  /// from a row either — two screens disagreeing about one row is the bug this
+  /// class of read keeps producing.
+  Future<Map<String, Object?>?> liveMessage(int messageId) async {
+    final List<Map<String, Object?>> rows = await _db.rawQuery(
+      'SELECT m.* FROM messages m WHERE m.id = ? AND ${_Live.whereOn('m')} LIMIT 1',
+      <Object?>[messageId],
+    );
+    return rows.isEmpty ? null : rows.first;
+  }
+
   /// The newest available limit for each card.
   ///
   /// A limit is not a balance, so it gets its own query and its own tile: a card
