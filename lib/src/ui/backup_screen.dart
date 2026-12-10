@@ -339,7 +339,7 @@ class _BackupScreenState extends State<BackupScreen> {
                                 weight: FontWeight.w500)),
                         subtitle: Text(
                           'Adds what is missing. Nothing already here is changed or '
-                          'deleted.',
+                          'deleted. Needs the passphrase above.',
                           style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
                         ),
                         trailing: Icon(Icons.chevron_right_rounded,

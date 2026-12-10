@@ -2730,6 +2730,11 @@ class Store {
     return _db.rawQuery('''
       SELECT t.id, t.address, t.name, t.muted, t.archived, t.blocked,
              t.category, t.last_at,
+             -- blockedSenderCaption reads `blocked_at`, and the only stamp this
+             -- app keeps is the thread's last activity. Aliased here rather than
+             -- adding a column: a blocked sender's last message *is* when they
+             -- were blocked, since blocking stops new ones being seen.
+             t.last_at AS blocked_at,
              (SELECT COUNT(*) FROM messages m
                WHERE m.thread_id = t.id AND m.deleted = 0) AS message_count,
              (SELECT m.body FROM messages m

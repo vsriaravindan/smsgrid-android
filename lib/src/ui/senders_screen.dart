@@ -324,10 +324,21 @@ class _SenderFlagRow extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
+                  // The count, then what the app is doing about them. A blocked
+                  // row said only "4 messages", so the strongest state on this
+                  // screen was the one the caption omitted — the red avatar was
+                  // carrying the meaning on colour alone.
+                  // blockedSenderCaption already leads with the count, so only
+                  // the unblocked rows need it prefixed. The first version joined
+                  // both and printed "4 messages · 4 messages · blocked on…".
                   blocked
                       ? blockedSenderCaption(row)
-                      : '$count ${count == 1 ? 'message' : 'messages'} · '
-                          '${flags.map((String f) => flagLabel(f, 1).replaceFirst('1 ', '')).join(' · ')}',
+                      : <String>[
+                          '$count ${count == 1 ? 'message' : 'messages'}',
+                          flags
+                              .map((String f) => flagLabel(f, 1).replaceFirst('1 ', ''))
+                              .join(' · '),
+                        ].join(' · '),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Typo.body(skin.textFaint, size: 11),
