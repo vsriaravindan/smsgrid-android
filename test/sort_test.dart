@@ -280,6 +280,83 @@ void main() {
     });
   });
 
+  group('the inbox and the tier agree about what is live', () {
+    setUpAll(() {
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+    });
+
+    test('a hidden or blocked message is in no list and in no critical count', () async {
+      final Store store = await Store.open(path: inMemoryDatabasePath);
+      addTearDown(store.close);
+      final RulesEngine engine =
+          RulesEngine.fromJsonString(File('assets/rules.json').readAsStringSync());
+      final int now = DateTime.now().millisecondsSinceEpoch;
+
+      // Three messages that all want attention: a live code, a bill and a parcel
+      // arriving. Two get hidden/blocked, one stays live.
+      //
+      // The code has to be *recent*: its expiry is derived from the message time
+      // ("valid for 10 minutes"), so seeding it an hour ago would simply be an
+      // expired code and the tier test would prove nothing.
+      Future<void> seed(String id, String sender, String body, {int? agoMs}) =>
+          store.ingest(
+            externalId: id,
+            sender: sender,
+            body: body,
+            receivedAt: now - (agoMs ?? kHour),
+            engine: engine,
+          );
+      await seed('live', 'VM-HDFCBANK',
+          'Your OTP is 482913 for login. Valid for 10 minutes.', agoMs: 60000);
+      await seed('hidden', 'VM-HDFCBANK',
+          'Your credit card bill of Rs 4,200 is due on 20 Jan 2027.');
+      await seed('blocked', 'AD-SPAMMER',
+          'Your OTP is 999111 for login. Valid for 10 minutes.', agoMs: 60000);
+      await seed('parcel', 'AD-EKART',
+          'Your Ekart shipment FMPC2041883210 is out for delivery today.');
+
+      final List<Map<String, Object?>> all =
+          await store.db.query('messages', orderBy: 'id');
+      final int hiddenId = (all[1]['id']! as num).toInt();
+      final int blockedId = (all[2]['id']! as num).toInt();
+      await store.deleteMessage(hiddenId);
+      await store.blockThread((all[2]['thread_id']! as num).toInt());
+
+      await store.rerank(nowMs: now);
+
+      final List<Map<String, Object?>> listed = await store.messages(limit: 50);
+      final Set<Object?> listedIds =
+          listed.map((Map<String, Object?> r) => r['id']).toSet();
+      expect(listedIds, isNot(contains(hiddenId)));
+      expect(listedIds, isNot(contains(blockedId)));
+
+      // One live critical message (the parcel and the code are both live, the
+      // parcel via the delivery branch), and two suppressed ones.
+      final List<Map<String, Object?>> supressed = <Map<String, Object?>>[
+        for (final Map<String, Object?> row in all)
+          if ((row['id']! as num).toInt() == hiddenId ||
+              (row['id']! as num).toInt() == blockedId)
+            row,
+      ];
+      expect(supressed, hasLength(2));
+
+      final List<Map<String, Object?>> stored =
+          await store.db.query('messages', where: 'id IN (?, ?)',
+              whereArgs: <Object?>[hiddenId, blockedId]);
+      for (final Map<String, Object?> row in stored) {
+        expect(row['rank_tier'], isNot(RankTier.critical),
+            reason: 'a suppressed message must not hold the urgent tier');
+      }
+
+      // The header count and the list must describe the same two live rows: the code
+      // and the parcel, both critical.
+      expect(listed, hasLength(2), reason: 'the code and the parcel');
+      expect(await store.criticalCount(), 2,
+          reason: 'both live rows are critical, and neither suppressed row is counted');
+    });
+  });
+
   group('explanations', () {
     test('every tier explains itself in a sentence', () {
       for (final int tier in RankTier.all) {

@@ -245,24 +245,40 @@ const List<String> _walletBrands = <String>[
 ///
 /// The rule, in the order the evidence has to be weighed:
 ///
+///  * The **card's own** account (`card account`, `credit card account`,
+///    `card a/c`) is the card side, and this is checked before anything that looks
+///    for an account at all. A refund "credited to your card account XX5005" is
+///    money coming back to the card; reading it as bank income turned a refund into
+///    a salary-sized credit in `cash_net`.
 ///  * A bank account named by its own digits (`A/c XX3202`, `account XX5678`,
 ///    `Loan A/C no. 13143062`) settles it: money moved in or out of that
 ///    account. This is checked *before* any card word, because the standard
 ///    card-bill payment names both.
+///  * A bare account phrase with no card word — `debited from your account
+///    towards your credit card payment` — is the same bank movement written
+///    without the tail digits. That wording is common and used to fall through to
+///    the card branch, silently dropping a real debit out of `cash_net`.
 ///  * An ATM, or a cash withdrawal, is money out of an account.
 ///  * An available/credit limit is quoted only on card-side messages, and it is
 ///    the only marker on a brand-only card that never says "credit card"
 ///    (`YES BANK Card XX8820`), so it decides the card side.
-///  * "credit card", a card account/statement, a co-branded card name, or a card
-///    tail then settle the card side.
+///  * "credit card", a co-branded card name, or a card tail then settle the card
+///    side.
 ///  * Otherwise the message is treated as bank-side: an unattributable debit is
 ///    money that may have left the bank, and leaving it out would hide it.
 bool isCashFlow(String body) {
   final String low = body.toLowerCase();
 
+  // The CARD's account, not the holder's. First, because every branch below
+  // that looks for an account would otherwise claim it — `card account XX5005`
+  // has both an account word and a tail, and the tail is a card number.
+  if (_cardAccountRe.hasMatch(low)) return false;
+
   // Own-account reference. `card account` and `A/c` inside `card A/c` are
-  // excluded by the digit requirement: this only matches a tail or a number.
+  // already gone above; this only matches the holder's bank account.
   if (_bankAccountRe.hasMatch(low)) return true;
+  // The same movement without the tail: "debited from your account towards...".
+  if (_bareAccountRe.hasMatch(low)) return true;
   if (RegExp(r'\bbank\b[^.]{0,20}\baccount\b').hasMatch(low)) return true;
 
   // Cash out of an ATM is a bank movement even when the message names the
@@ -285,6 +301,30 @@ bool isCashFlow(String body) {
   }
   return true;
 }
+
+/// The card's own account: `card account`, `credit card account`, `card's
+/// account`, `card a/c`, `card statement`.
+///
+/// Deliberately matches the *adjective* `card` immediately before the account
+/// word, so "debited from your account towards your credit card payment" is not
+/// caught by it — there the card is the destination of the money, not the
+/// account it came from.
+final RegExp _cardAccountRe = RegExp(
+  r"\bcard(?:'s)?\s*(?:a/c|ac|acct|account|statement)\b",
+  caseSensitive: false,
+);
+
+/// A bank account referred to without its digits: `your account`, `the account`,
+/// `from your bank account`, `A/c`.
+///
+/// Every card-side message that says "account" says "card account", which
+/// [_cardAccountRe] takes first, so what is left here is the holder's own bank
+/// account — the wording that used to make a real ₹6,000 debit vanish.
+final RegExp _bareAccountRe = RegExp(
+  r'\b(?:your|the|my)\s+(?:bank\s+|savings\s+|salary\s+|current\s+)?account\b'
+  r'|\ba/c\b|\bacct\b',
+  caseSensitive: false,
+);
 
 /// A bank account named by its own number: `A/c XX3202`, `Acct XX123`,
 /// `account XX5678`, `Loan A/C no. 13143062`.

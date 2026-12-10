@@ -129,5 +129,30 @@ void main() {
       expect(payload['id'], 7);
       expect(payload['channel'], 'smsgrid_otp');
     });
+
+    // `showNow` had no caller at all until the data layer could answer "which code
+    // is about to expire?". The query is tested against real SQLite in
+    // store_test.dart; what these two pin is that the bridge is safe to call on a
+    // sweep — it must not throw, and it must not fall back to `cancelAll` (which
+    // would wipe the shade every time a code arrived).
+    test('a code notification is one notify, never a cancelAll', () async {
+      final _Recorder recorder = _Recorder()..install();
+      final NotificationBridge bridge = NotificationBridge(channel: _kChannel);
+      await bridge.showNow(id: 21, title: 'HDFC Bank', body: 'Your code is 482913');
+
+      expect(recorder.methods, <String>['notify']);
+      expect(recorder.methods, isNot(contains('cancelAll')));
+      expect(recorder.methods, isNot(contains('sync')),
+          reason: 'posting a code must not reschedule the reminder alarms');
+    });
+
+    test('a refusing platform does not throw at the caller', () async {
+      _FailingPlatform().install();
+      await expectLater(
+        NotificationBridge(channel: _kChannel)
+            .showNow(id: 22, title: 'Code', body: '111111'),
+        completes,
+      );
+    });
   });
 }

@@ -288,6 +288,41 @@ void main() {
   });
 
   group('migration', () {
+    test('a version 9 database gains user_rules.source without losing rows', () async {
+      final Directory dir = await Directory.systemTemp.createTemp('smsgrid_v10');
+      addTearDown(() => dir.delete(recursive: true));
+      final String path = '${dir.path}/v9.db';
+
+      // A genuine v9 database: the v6 shape (which no longer carries `source`)
+      // plus a rule the user wrote by hand, exactly as v9 would have stored it.
+      final Database legacy = await databaseFactory.openDatabase(
+        path,
+        options: OpenDatabaseOptions(
+          version: 9,
+          onCreate: (Database db, int version) => Store.createV6Schema(db),
+        ),
+      );
+      await legacy.insert('user_rules', <String, Object?>{
+        'kind': 'sender',
+        'pattern': '^VM-HDFCBANK',
+        'category': 'spam',
+        'weight': 9.0,
+        'created_at': 1000,
+      });
+      await legacy.close();
+
+      final Store store = await Store.open(path: path);
+      addTearDown(store.close);
+
+      final List<Map<String, Object?>> rules = await store.userRuleRows();
+      expect(rules, hasLength(1), reason: 'the migration must not drop rules');
+      expect(rules.single['pattern'], '^VM-HDFCBANK');
+      expect(rules.single['source'], isNull,
+          reason: 'a rule that predates the column cannot be attributed, so it stays NULL');
+      // And the rule still parses for the classifier.
+      expect(await store.userRules(), hasLength(1));
+    });
+
     test('a version 1 database upgrades without losing rows', () async {
       final Directory dir = await Directory.systemTemp.createTemp('smsgrid_migration');
       addTearDown(() => dir.delete(recursive: true));
@@ -839,6 +874,321 @@ void main() {
         nowMs: DateTime.now().millisecondsSinceEpoch,
       );
       expect(entities.reminder?.kind, 'bill');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // hide must hide
+  // -------------------------------------------------------------------------
+  //
+  // Hiding writes `deleted = 1` and keeps the row, so a re-sync cannot resurrect
+  // the message and the decision stays reversible. That only works if every read
+  // agrees to skip it, and before this the list was the only thing that did: a
+  // hidden bill still alarmed, a hidden OTP still showed a live countdown, and a
+  // hidden spend still moved the month's total — which made "hide this, the amount
+  // is wrong" the one correction the app could not make.
+
+  group('a hidden message is gone from every read', () {
+    const String bill = 'HDFC Bank Credit Card bill of Rs 750 is due on 20 Jan 2027.';
+    const String otp = 'Your OTP for login is 482913. Valid for 10 minutes.';
+    const String spend = 'Rs 750.00 debited from A/c XX4321 at CROMA on 09 Dec 2026.';
+    const String parcel =
+        'Your Ekart shipment FMPC2041883210 is out for delivery today.';
+
+    Future<Store> hidden(WidgetTester? _) async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, bill, at: now, id: 'hide_bill', sender: 'VM-HDFCBANK');
+      await add(store, otp, at: now, id: 'hide_otp', sender: 'VM-HDFCBANK');
+      await add(store, spend, at: now, id: 'hide_spend', sender: 'VM-ICICI');
+      await add(store, parcel, at: now, id: 'hide_parcel', sender: 'AD-EKART');
+      await store.deleteMany(<int>[
+        for (final Map<String, Object?> row in await store.db.query('messages'))
+          (row['id']! as num).toInt(),
+      ]);
+      return store;
+    }
+
+    test('nothing it produced survives', () async {
+      final Store store = await hidden(null);
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      final DateTime local = DateTime.fromMillisecondsSinceEpoch(now);
+      final int dayStart = DateTime(local.year, local.month, local.day)
+          .millisecondsSinceEpoch;
+      final int dayEnd = DateTime(local.year, local.month, local.day + 1)
+          .millisecondsSinceEpoch;
+
+      expect(await store.messageCount(), 0, reason: 'the inbox itself');
+      expect(await store.activeCodes(nowMs: now), isEmpty, reason: 'a hidden OTP is not live');
+      expect(await store.recentlyLiveCodes(nowMs: now), isEmpty);
+      expect(await store.reminders(), isEmpty, reason: 'a hidden bill is not owed');
+      expect(await store.schedulableReminders(), isEmpty,
+          reason: 'a hidden bill must not still alarm');
+      expect(await store.deliveries(), isEmpty, reason: 'a hidden parcel is not arriving');
+      expect((await store.ledgerSummary())['debit'], 0.0,
+          reason: 'a hidden spend is not money out');
+      expect((await store.ledgerSummary())['count'], 0);
+      expect(await store.spendByDay(sinceMs: now - kDay), isEmpty);
+      expect(await store.transactions(), isEmpty, reason: 'nor a row in Movements');
+      expect(await store.transactionsOfKind('spend'), isEmpty);
+      expect(await store.spendByCategory(), isEmpty);
+      expect(await store.merchantSpend(), isEmpty);
+      expect(
+        await store.spendOnDay(dayStartMs: dayStart, dayEndMs: dayEnd),
+        isEmpty,
+        reason: 'nor the day behind the chart bar',
+      );
+      // A card whose only statement was hidden is not a card to show.
+      expect(await store.cardCycles(), isEmpty, reason: 'a hidden statement is not a debt');
+    });
+
+    test('a manually added reminder still shows, because it has no message', () async {
+      final Store store = await hidden(null);
+      final int due = DateTime.now().millisecondsSinceEpoch + 3 * kDay;
+      await store.addManualReminder(title: 'Renew insurance', dueAt: due);
+
+      final List<Map<String, Object?>> rows = await store.reminders();
+      expect(rows, hasLength(1), reason: 'message_id 0 is not a hidden message');
+      expect(rows.single['title'], 'Renew insurance');
+      expect(await store.schedulableReminders(), hasLength(1),
+          reason: 'a task the user typed still has to fire');
+    });
+
+    test('hiding one message leaves the others untouched', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, spend, at: now, id: 'keep_me', sender: 'VM-ICICI');
+      await add(store, 'Rs 250.00 debited from A/c XX4321 at SWIGGY on 09 Dec 2026.',
+          at: now + 1000, id: 'hide_me', sender: 'VM-ICICI');
+      final List<Map<String, Object?>> rows = await store.db.query(
+        'messages',
+        columns: <String>['id'],
+        where: "external_id = 'hide_me'",
+      );
+      await store.deleteMessage((rows.single['id']! as num).toInt());
+
+      expect((await store.ledgerSummary())['debit'], 750.0,
+          reason: 'only the hidden ₹250 left the total');
+      expect(await store.transactions(), hasLength(1));
+      expect(await store.spendByDay(sinceMs: now - kDay), hasLength(1));
+    });
+
+    test('a hidden message cannot hold the "needs you today" tier', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, otp, at: now, id: 'rank_otp');
+      await store.rerank(nowMs: now);
+      expect(await store.criticalCount(), 1);
+
+      final List<Map<String, Object?>> rows = await store.db.query('messages');
+      await store.deleteMessage((rows.single['id']! as num).toInt());
+      await store.rerank(nowMs: now);
+      expect(await store.criticalCount(), 0,
+          reason: 'the tier is counted without the list filter, so the SQL must exclude it');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // blocking sticks, and can be undone
+  // -------------------------------------------------------------------------
+  //
+  // Blocking set the thread's flag and every message already in it, then wrote the
+  // arriving row with the schema default `blocked = 0` — so the very next SMS from
+  // a blocked sender reappeared as ordinary mail. And nothing anywhere wrote
+  // `blocked = 0`, so once blocked a sender could never be un-blocked, while the
+  // rule the block learned sat in Settings with no way to tell it from one the user
+  // had written by hand.
+
+  group('blocking', () {
+    const String spam1 = 'Win a lakh today! Click here.';
+    const String spam2 = 'Second chance! Win a lakh today.';
+
+    Future<Store> blockedStore() async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, spam1, at: now, id: 'spam_1', sender: 'AD-SPAMMER');
+      final List<Map<String, Object?>> threads = await store.db.query('threads');
+      await store.blockThread((threads.single['id']! as num).toInt());
+      return store;
+    }
+
+    test('a new message from a blocked sender is hidden too', () async {
+      final Store store = await blockedStore();
+      expect(await store.messageCount(), 0, reason: 'the block emptied the inbox');
+
+      await add(store, spam2, at: DateTime.now().millisecondsSinceEpoch + 60000,
+          id: 'spam_2', sender: 'AD-SPAMMER');
+
+      expect(await store.messageCount(), 0,
+          reason: 'the arriving message must stay hidden, or blocking is one message deep');
+      final List<Map<String, Object?>> rows =
+          await store.db.query('messages', orderBy: 'id');
+      expect(rows.map((Map<String, Object?> r) => r['blocked']), <int>[1, 1]);
+      expect(rows.map((Map<String, Object?> r) => r['category']), <String>['spam', 'spam']);
+      final List<Map<String, Object?>> threads = await store.db.query('threads');
+      expect(threads.single['category'], 'spam',
+          reason: 'ingest must not relabel a blocked thread from the classifier');
+    });
+
+    test('a message from a blocked sender produces no reminders or codes', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, spam1, at: now, id: 's1', sender: 'AD-SPAMMER');
+      final List<Map<String, Object?>> threads = await store.db.query('threads');
+      await store.blockThread((threads.single['id']! as num).toInt());
+
+      await add(store,
+          'Your credit card bill of Rs 4,200 is due on 20 Jan 2027.',
+          at: now + 1000, id: 's2', sender: 'AD-SPAMMER');
+
+      expect(await store.reminders(), isEmpty,
+          reason: 'a blocked sender cannot create an obligation');
+      expect(await store.schedulableReminders(), isEmpty);
+    });
+
+    test('unblocking restores every row and removes the learned rule', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, spam1, at: now, id: 'u1', sender: 'AD-SPAMMER');
+      final List<Map<String, Object?>> threads = await store.db.query('threads');
+      final int threadId = (threads.single['id']! as num).toInt();
+      await store.blockThread(threadId);
+      expect(await store.messageCount(), 0);
+      await add(store, spam2, at: now + 1000, id: 'u2', sender: 'AD-SPAMMER');
+      expect(await store.messageCount(), 0,
+          reason: 'the message sent while blocked is hidden too');
+      expect(await store.userRules(), hasLength(1), reason: 'the block learned a rule');
+
+      await store.unblockThread(threadId);
+
+      expect(await store.messageCount(), 2,
+          reason: 'both messages are visible again, including the one sent while blocked');
+      final List<Map<String, Object?>> rows =
+          await store.db.query('messages', orderBy: 'id');
+      expect(rows.map((Map<String, Object?> r) => r['blocked']), <int>[0, 0]);
+      expect(await store.userRules(), isEmpty, reason: 'the block took its rule with it');
+      final List<Map<String, Object?>> after = await store.db.query('threads');
+      expect(after.single['blocked'], 0);
+    });
+
+    test('unblocking leaves a rule the user wrote by hand', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, 'Cheap loans! Call now.', at: now, id: 'h1', sender: 'AD-OTHER');
+      final List<Map<String, Object?>> threads = await store.db.query('threads');
+      final int threadId = (threads.single['id']! as num).toInt();
+
+      // A rule the user typed themselves, for the same sender, before the block.
+      await store.addUserRule(UserRule(
+        kind: 'sender',
+        pattern: Store.senderRulePattern('AD-OTHER'),
+        category: 'spam',
+        weight: 5,
+      ));
+      await store.blockThread(threadId);
+      expect(await store.userRules(), hasLength(1), reason: 'block reuses the existing rule');
+
+      await store.unblockThread(threadId);
+
+      expect(await store.userRules(), hasLength(1),
+          reason: 'a hand-written rule is not a block to undo');
+      final List<Map<String, Object?>> rules = await store.userRuleRows();
+      expect(rules.single['source'], isNot('block'));
+    });
+
+    test('blockedThreads lists it before the unblock and not after', () async {
+      final Store store = await blockedStore();
+      final List<Map<String, Object?>> listed = await store.blockedThreads();
+      expect(listed, hasLength(1));
+      expect(listed.single['address'], 'AD-SPAMMER');
+      expect((listed.single['message_count']! as num).toInt(), 1);
+      expect(listed.single['blocked_at'], isNotNull);
+
+      await store.unblockThread((listed.single['id']! as num).toInt());
+      expect(await store.blockedThreads(), isEmpty);
+    });
+
+    test('blocking twice does not stack rules or break the unblock', () async {
+      final Store store = await blockedStore();
+      final int threadId =
+          ((await store.blockedThreads()).single['id']! as num).toInt();
+      await store.blockThread(threadId);
+      expect(await store.userRules(), hasLength(1));
+
+      await store.unblockThread(threadId);
+      expect(await store.userRules(), isEmpty);
+      expect(await store.messageCount(), 1);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // the OTP notification's data half
+  // -------------------------------------------------------------------------
+
+  group('recentlyLiveCodes', () {
+    test('only codes expiring within ten minutes, soonest first', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      // Three short-lived codes with known, distinct expiries, and one long one.
+      // "Valid for N minutes" is what the extractor reads, so the minute counts
+      // below are what creates the expiry — not a value poked into the row.
+      await add(store, 'Your OTP is 111111 for login. Valid for 5 minutes.',
+          at: now, id: 'short_1', sender: 'VM-HDFCBANK');
+      await add(store, 'Your OTP is 333333 for login. Valid for 5 minutes.',
+          at: now, id: 'short_3', sender: 'VM-HDFCBANK');
+      await add(store, 'Your OTP is 222222 for login. Valid for 5 minutes.',
+          at: now, id: 'short_2', sender: 'VM-HDFCBANK');
+      await add(store, 'Your OTP is 999999 for login. Valid for 30 minutes.',
+          at: now, id: 'long', sender: 'VM-HDFCBANK');
+
+      final List<Map<String, Object?>> rows = await store.recentlyLiveCodes(nowMs: now);
+      expect(rows, hasLength(3), reason: 'the 30-minute code is not urgent yet');
+      expect(rows.map((Map<String, Object?> r) => r['code']),
+          isNot(contains('999999')));
+
+      final List<int> expiries =
+          rows.map((Map<String, Object?> r) => (r['expires_at']! as num).toInt()).toList();
+      final List<int> sorted = <int>[...expiries]..sort();
+      expect(expiries, sorted, reason: 'soonest first: that is the one being typed');
+      for (final int at in expiries) {
+        expect(at, greaterThan(now));
+        expect(at, lessThanOrEqualTo(now + kOtpNotifyWindowMs));
+      }
+    });
+
+    test('caps at three even when more are expiring', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      for (int i = 0; i < 5; i++) {
+        await add(store, 'Your OTP is 10000$i for login. Valid for 5 minutes.',
+            at: now + i * 1000, id: 'cap_$i', sender: 'VM-HDFCBANK');
+      }
+      expect(await store.recentlyLiveCodes(nowMs: now), hasLength(3));
+    });
+
+    test('a used code is not raised, and neither is a hidden one', () async {
+      final Store store = await freshStore();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, 'Your OTP is 444444 for login. Valid for 5 minutes.',
+          at: now, id: 'used', sender: 'VM-HDFCBANK');
+      await add(store, 'Your OTP is 555555 for login. Valid for 5 minutes.',
+          at: now + 1000, id: 'hidden', sender: 'VM-HDFCBANK');
+      await add(store, 'Your OTP is 666666 for login. Valid for 5 minutes.',
+          at: now + 2000, id: 'visible', sender: 'VM-HDFCBANK');
+
+      final List<Map<String, Object?>> rows = await store.activeCodes(nowMs: now);
+      await store.markCodeUsed(
+          ((rows.firstWhere((Map<String, Object?> r) => r['code'] == '444444'))['id']! as num)
+              .toInt());
+      final List<Map<String, Object?>> hiddenRows = await store.db.query(
+        'messages',
+        columns: <String>['id'],
+        where: "external_id = 'hidden'",
+      );
+      await store.deleteMessage((hiddenRows.single['id']! as num).toInt());
+
+      final List<Map<String, Object?>> live = await store.recentlyLiveCodes(nowMs: now);
+      expect(live.map((Map<String, Object?> r) => r['code']), <String>['666666']);
     });
   });
 }

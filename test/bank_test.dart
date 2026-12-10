@@ -357,6 +357,55 @@ void main() {
     });
   });
 
+  // Two shapes of the same two events, which `isCashFlow` had exactly backwards.
+  // Each one is a real Indian bank wording, and each is pinned here by name so a
+  // later tidy-up of the predicate cannot quietly bring it back.
+  group('which side of the ledger a message belongs to', () {
+    test('a card-bill debit written as "your account" is money out of the bank', () {
+      const String body = 'Rs 6,000.00 debited from your account towards your '
+          'credit card payment. Avl Bal INR 44,000.';
+      final Transaction t = parse(body)!;
+      // The parser is not wrong here — it is a card payment, and it should stay
+      // one, or the card screen loses the repayment. Only the cash-flow flag was.
+      expect(t.kind, 'card_payment');
+      expect(isCashFlow(body), isTrue,
+          reason: 'the money left a bank account; saying otherwise hides ₹6,000');
+    });
+
+    test('a refund credited to the card account is not bank income', () {
+      const String body = 'Rs 1,200.00 credited to your card account XX5005 as '
+          'refund. Avl Limit: INR 99,000.';
+      final Transaction t = parse(body)!;
+      expect(t.kind, 'refund');
+      expect(t.direction, 'credit');
+      expect(isCashFlow(body), isFalse,
+          reason: '"card account XX5005" is the card\'s account, not the bank one');
+    });
+
+    test('the two controls still read the way they always did', () {
+      expect(
+        isCashFlow('Rs 6,000 debited from A/c XX4321 towards credit card payment'),
+        isTrue,
+        reason: 'an A/c tail is the holder\'s bank account',
+      );
+      expect(
+        isCashFlow('Rs.100.00 spent on your ICICI Bank Credit Card XX5005 at FLIPKART.'),
+        isFalse,
+        reason: 'a card purchase is card-side, whatever the bank\'s name',
+      );
+    });
+
+    test('a card account and a bank account in one message is still card-side', () {
+      // The card's account wins because it is the account the money landed in;
+      // the bank account named beside it is where the statement lives.
+      expect(
+        isCashFlow('Refund of Rs 500 credited to your card account XX5005. '
+            'Your account statement is available.'),
+        isFalse,
+      );
+    });
+  });
+
   // The hard acceptance for `isCashFlow`: over every money row the three corpus
   // files really contain, the answer must be false on exactly the card-side rows
   // and true on every other one. The table below was produced by running the
@@ -405,6 +454,12 @@ void main() {
     ('Payment of Rs 700 received on your ICICI Credit Card XX5005', false),
     ('We have received a payment of INR 5223.00 against your Loan A/C no. 13143062', true),
     ('Your SBI account XX4409 has been debited by Rs 4,200.00 on 22Nov26 towards SIP AUTOPAY (MUTUAL FUND).', true),
+    // Two wordings QA found that the predicate got backwards. Both are shapes
+    // Indian banks really send: the same card-bill debit written as "your
+    // account" instead of "A/c XX####", and a refund that lands on the card's
+    // own account rather than the holder's bank account.
+    ('Rs 6,000.00 debited from your account towards your credit card payment. Avl Bal INR 44,000.', true),
+    ('Rs 1,200.00 credited to your card account XX5005 as refund. Avl Limit: INR 99,000.', false),
     ];
 
     test('names the right side of every money row', () {
@@ -422,8 +477,8 @@ void main() {
       }
       expect(flipped, isEmpty, reason: 'rows that changed side: ${flipped.join(" | ")}');
       expect(bank + card, rows.length);
-      expect(card, 20, reason: 'the card-side rows in the corpus');
-      expect(bank, 19, reason: 'everything else that moved money');
+      expect(card, 21, reason: 'the card-side rows in the corpus');
+      expect(bank, 20, reason: 'everything else that moved money');
     });
 
     test('every row in the table still parses as money', () {

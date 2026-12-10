@@ -26,7 +26,21 @@ import '../core/rules.dart';
 import '../core/sort.dart';
 
 /// Schema version. Bump this *and* add a branch to [_migrate] for every change.
-const int kSchemaVersion = 9;
+const int kSchemaVersion = 10;
+
+/// How soon an unused code has to expire before it is worth a notification.
+///
+/// Ten minutes is the shortest lifetime an Indian bank OTP is issued with, so a
+/// code inside this window is one the person can still be typing; anything longer
+/// is better left in the inbox banner than on the lock screen.
+const int kOtpNotifyWindowMs = 10 * 60 * 1000;
+
+/// `user_rules.source` for a rule a block learned, as opposed to one the user
+/// wrote. Kept as a constant because two writers set it and one deletes by it.
+///
+/// Deliberately not `'auto'` or `'manual'`: those are reminder sources, and an
+/// un-block that deleted by `'manual'` would take the user's own rules with it.
+const String kRuleSourceBlock = 'block';
 
 /// Default page size for the inbox. Big enough to fill a tall screen, small
 /// enough that the first frame is not blocked behind a ten-thousand-row query.
@@ -92,6 +106,7 @@ class Store {
     // by the same code. Its backfill finds no rows here and does nothing.
     await createV6Schema(db);
     await _applyV9(db);
+    await _applyV10(db);
   }
 
   /// The version 1 shape, byte for byte.
@@ -816,6 +831,35 @@ class Store {
     });
   }
 
+  /// Version 10: remember which rule a block learned, so unblocking can undo it.
+  ///
+  /// `blockThread` writes a `user_rules` row so the classifier keeps calling that
+  /// sender spam forever — but nothing recorded *why* the rule existed, so there
+  /// was no safe way to remove it. A rule the user wrote by hand in Settings and a
+  /// rule a block minted look identical, and deleting the wrong one silently
+  /// un-does a decision the user made deliberately.
+  ///
+  /// `source` is the marker, and its values are deliberately disjoint from the
+  /// ones reminders use (`'auto'`, `'manual'`): `'block'` means a block created
+  /// this rule, both by [blockThread] and by the correction path that sets a
+  /// sender's category to spam. `unblockThread` deletes only `'block'` rows.
+  ///
+  /// Existing rows stay NULL: a rule that predates this column cannot be
+  /// attributed, and guessing would delete a hand-written rule. NULL is therefore
+  /// read as "not learned by a block", which keeps those rows.
+  static Future<void> _applyV10(sql.Database db) async {
+    final List<Map<String, Object?>> columns =
+        await db.rawQuery('PRAGMA table_info(user_rules)');
+    final bool hasColumn =
+        columns.any((Map<String, Object?> c) => c['name'] == 'source');
+    if (!hasColumn) {
+      await db.execute('ALTER TABLE user_rules ADD COLUMN source TEXT');
+    }
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_user_rules_source ON user_rules(source)',
+    );
+  }
+
   static Future<void> _migrate(sql.Database db, int from, int to) async {
     if (from < 2) await _applyV2(db);
     if (from < 3) await _applyV3(db);
@@ -825,6 +869,7 @@ class Store {
     if (from < 7) await _applyV7(db);
     if (from < 8) await _applyV8(db);
     if (from < 9) await _applyV9(db);
+    if (from < 10) await _applyV10(db);
   }
 
   // -------------------------------------------------------------------------
@@ -956,6 +1001,22 @@ class Store {
       now: now,
     );
 
+    // A thread the user blocked must not come back to life one message at a time.
+    // The schema default wrote `blocked = 0`, and nothing consulted the thread, so
+    // blocking a spammer emptied the inbox and the very next message from them
+    // reappeared as ordinary mail while the thread stayed blocked. The category
+    // follows the block for the same reason [blockThread] sets it: a blocked
+    // sender's mail is spam, not whatever the classifier guessed.
+    final List<Map<String, Object?>> threadRow = await txn.query(
+      'threads',
+      columns: <String>['blocked'],
+      where: 'id = ?',
+      whereArgs: <Object?>[threadId],
+      limit: 1,
+    );
+    final bool threadBlocked =
+        threadRow.isNotEmpty && ((threadRow.first['blocked'] as num?)?.toInt() ?? 0) == 1;
+
     final int messageId = await txn.insert('messages', <String, Object?>{
       'external_id': record.externalId,
       'thread_id': threadId,
@@ -964,8 +1025,9 @@ class Store {
       'received_at': record.receivedAt,
       'direction': record.direction,
       'sim': record.sim,
-      'category': classification.category,
+      'category': threadBlocked ? 'spam' : classification.category,
       'confidence': classification.confidence,
+      'blocked': threadBlocked ? 1 : 0,
       'read': record.read ? 1 : 0,
       'created_at': now,
     });
@@ -1059,6 +1121,12 @@ class Store {
     return true;
   }
 
+  /// Find or create the conversation for [address], and move its clock forward.
+  ///
+  /// A blocked thread keeps `category = 'spam'` no matter what the classifier says
+  /// about the arriving message. This used to overwrite it on every ingest, so a
+  /// blocked sender's thread silently stopped looking blocked even while its
+  /// `blocked` flag was still set — the two halves of the same decision disagreed.
   Future<int> _ensureThread(
     sql.Transaction txn, {
     required String address,
@@ -1069,7 +1137,7 @@ class Store {
   }) async {
     final List<Map<String, Object?>> rows = await txn.query(
       'threads',
-      columns: <String>['id', 'last_at'],
+      columns: <String>['id', 'last_at', 'blocked'],
       where: 'address = ?',
       whereArgs: <Object?>[address],
       limit: 1,
@@ -1085,10 +1153,14 @@ class Store {
     }
     final int id = rows.first['id']! as int;
     final int previous = (rows.first['last_at'] as int?) ?? 0;
+    final bool blocked = ((rows.first['blocked'] as num?)?.toInt() ?? 0) == 1;
     if (lastAt >= previous) {
       await txn.update(
         'threads',
-        <String, Object?>{'last_at': lastAt, 'category': category},
+        <String, Object?>{
+          'last_at': lastAt,
+          'category': blocked ? 'spam' : category,
+        },
         where: 'id = ?',
         whereArgs: <Object?>[id],
       );
@@ -1343,7 +1415,12 @@ class Store {
     bool pendingOnly = true,
     String? kind,
   }) async {
-    final List<String> where = <String>[];
+    final List<String> where = <String>[
+      // A reminder whose message is hidden is not outstanding business: the user
+      // hid the SMS, so the obligation it described is not theirs to see. Manual
+      // reminders have no message and are always live.
+      _Live.orNoMessage('message_id'),
+    ];
     final List<Object?> args = <Object?>[];
     if (pendingOnly) {
       where.add("status = 'pending'");
@@ -1354,8 +1431,8 @@ class Store {
     }
     return _db.query(
       'reminders',
-      where: where.isEmpty ? null : where.join(' AND '),
-      whereArgs: where.isEmpty ? null : args,
+      where: where.join(' AND '),
+      whereArgs: args.isEmpty ? null : args,
       orderBy: 'CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at ASC, id DESC',
     );
   }
@@ -1364,7 +1441,9 @@ class Store {
   ///
   /// Muted and blocked senders are filtered out here rather than at the UI, so a
   /// user who muted a bank for two weeks stops getting woken by it — and the
-  /// database is the only place that decision has to be honoured.
+  /// database is the only place that decision has to be honoured. A hidden message
+  /// stops alarming for the same reason: the owner hid the SMS, so the alarm it
+  /// created is a notification about something they asked not to see.
   Future<List<Map<String, Object?>>> schedulableReminders() async {
     return _db.rawQuery('''
       SELECT r.* FROM reminders r
@@ -1373,6 +1452,7 @@ class Store {
        WHERE r.status = 'pending' AND r.notify_at IS NOT NULL AND r.notify_at > ?
          AND COALESCE(t.muted, 0) = 0
          AND COALESCE(t.blocked, 0) = 0
+         AND (r.message_id = 0 OR (m.deleted = 0 AND m.blocked = 0))
        ORDER BY r.notify_at ASC
     ''', <Object?>[DateTime.now().millisecondsSinceEpoch]);
   }
@@ -1387,9 +1467,16 @@ class Store {
     return (rows.first['id'] as int?) ?? 0;
   }
 
+  /// How many messages the inbox holds.
+  ///
+  /// Counts what the list would show, so hidden and blocked rows are both out. This
+  /// used to count `deleted = 0` only, which meant blocking a sender emptied the
+  /// list and left the counter saying one — the empty state and the header
+  /// disagreed about the same database.
   Future<int> messageCount() async {
-    final List<Map<String, Object?>> rows =
-        await _db.rawQuery('SELECT COUNT(*) AS n FROM messages WHERE deleted = 0');
+    final List<Map<String, Object?>> rows = await _db.rawQuery(
+      'SELECT COUNT(*) AS n FROM messages WHERE deleted = 0 AND blocked = 0',
+    );
     return (rows.first['n'] as int?) ?? 0;
   }
 
@@ -1538,7 +1625,7 @@ class Store {
 
   Future<int> unreadCount() async {
     final List<Map<String, Object?>> rows = await _db.rawQuery(
-      'SELECT COUNT(*) AS n FROM messages WHERE deleted = 0 AND read = 0',
+      'SELECT COUNT(*) AS n FROM messages WHERE deleted = 0 AND blocked = 0 AND read = 0',
     );
     return (rows.first['n'] as int?) ?? 0;
   }
@@ -1615,10 +1702,42 @@ class Store {
   Future<List<Map<String, Object?>>> activeCodes({required int nowMs}) async {
     return _db.rawQuery('''
       SELECT c.*, m.sender AS sender, m.body AS body, m.received_at AS received_at
-        FROM codes c LEFT JOIN messages m ON m.id = c.message_id
+        FROM codes c
+        JOIN messages m ON m.id = c.message_id
        WHERE c.used = 0 AND c.expires_at IS NOT NULL AND c.expires_at > ?
+         AND m.deleted = 0 AND m.blocked = 0
        ORDER BY c.expires_at ASC
     ''', <Object?>[nowMs]);
+  }
+
+  /// Codes worth raising a notification for: about to expire, newest sweep first.
+  ///
+  /// `NotificationBridge.showNow()` had no caller at all, because nothing in the
+  /// data layer could answer "which code should be on the lock screen right now?".
+  /// The window is deliberately narrow — a code that expires within ten minutes is
+  /// the only one a person can still act on — and capped at three, so a burst of
+  /// OTPs from one bank does not bury the shade. Soonest first, because the one
+  /// about to die is the one that matters.
+  ///
+  /// Reports only what a caller may notify about; posting is the UI layer's job, so
+  /// this stays testable without a platform channel.
+  Future<List<Map<String, Object?>>> recentlyLiveCodes({
+    required int nowMs,
+    int windowMs = kOtpNotifyWindowMs,
+    int limit = 3,
+  }) async {
+    return _db.rawQuery('''
+      SELECT c.*, m.sender AS sender, m.body AS body, m.received_at AS received_at
+        FROM codes c
+        JOIN messages m ON m.id = c.message_id
+       WHERE c.used = 0
+         AND c.expires_at IS NOT NULL
+         AND c.expires_at > ?
+         AND c.expires_at <= ? + ?
+         AND m.deleted = 0 AND m.blocked = 0
+       ORDER BY c.expires_at ASC, c.id ASC
+       LIMIT ?
+    ''', <Object?>[nowMs, nowMs, windowMs, limit]);
   }
 
   /// Totals for the Money tab.
@@ -1631,19 +1750,27 @@ class Store {
   /// accounts themselves, ignoring card-side echoes of a movement the bank
   /// already reported. See [isCashFlow].
   Future<Map<String, Object?>> ledgerSummary({int? sinceMs}) async {
-    final String where = sinceMs != null ? 'WHERE occurred_at >= ?' : '';
+    // Hidden and blocked messages are not spending: the owner hid the SMS because
+    // the parse was wrong, which is exactly the case where leaving the number in
+    // makes the passbook unfixable.
+    final String live = _Live.whereOn('m');
+    final String where = sinceMs != null
+        ? 'WHERE t.occurred_at >= ? AND $live'
+        : 'WHERE $live';
     final List<Object?> args = sinceMs != null ? <Object?>[sinceMs] : <Object?>[];
     final List<Map<String, Object?>> rows = await _db.rawQuery('''
-      SELECT COALESCE(SUM(CASE WHEN direction = 'debit' AND kind = 'spend' THEN amount END), 0) AS debit,
-             COALESCE(SUM(CASE WHEN direction = 'credit' THEN amount END), 0) AS credit,
-             COALESCE(SUM(CASE WHEN kind = 'card_payment' THEN amount END), 0) AS card_payments,
-             COALESCE(SUM(CASE WHEN kind = 'loan_payment' THEN amount END), 0) AS loan_payments,
-             COALESCE(SUM(CASE WHEN kind = 'withdrawal' THEN amount END), 0) AS withdrawals,
-             COALESCE(SUM(CASE WHEN cash_flow = 1 AND direction = 'credit' THEN amount
-                               WHEN cash_flow = 1 THEN -amount
+      SELECT COALESCE(SUM(CASE WHEN t.direction = 'debit' AND t.kind = 'spend' THEN t.amount END), 0) AS debit,
+             COALESCE(SUM(CASE WHEN t.direction = 'credit' THEN t.amount END), 0) AS credit,
+             COALESCE(SUM(CASE WHEN t.kind = 'card_payment' THEN t.amount END), 0) AS card_payments,
+             COALESCE(SUM(CASE WHEN t.kind = 'loan_payment' THEN t.amount END), 0) AS loan_payments,
+             COALESCE(SUM(CASE WHEN t.kind = 'withdrawal' THEN t.amount END), 0) AS withdrawals,
+             COALESCE(SUM(CASE WHEN t.cash_flow = 1 AND t.direction = 'credit' THEN t.amount
+                               WHEN t.cash_flow = 1 THEN -t.amount
                                ELSE 0 END), 0) AS cash_net,
              COUNT(*) AS count
-        FROM transactions $where
+        FROM transactions t
+        JOIN messages m ON m.id = t.message_id
+       $where
     ''', args);
     final Map<String, Object?> row = rows.first;
     final double debit = (row['debit'] as num?)?.toDouble() ?? 0;
@@ -1670,10 +1797,12 @@ class Store {
   /// the window, because SQLite does not know the phone's zone.
   Future<List<Map<String, Object?>>> spendByDay({required int sinceMs}) async {
     final List<Map<String, Object?>> rows = await _db.rawQuery('''
-      SELECT occurred_at, amount
-        FROM transactions
-       WHERE kind = 'spend' AND occurred_at >= ?
-       ORDER BY occurred_at ASC
+      SELECT t.occurred_at AS occurred_at, t.amount AS amount
+        FROM transactions t
+        JOIN messages m ON m.id = t.message_id
+       WHERE t.kind = 'spend' AND t.occurred_at >= ?
+         AND ${_Live.whereOn('m')}
+       ORDER BY t.occurred_at ASC
     ''', <Object?>[sinceMs]);
     final Map<int, double> amountByDay = <int, double>{};
     final Map<int, int> countByDay = <int, int>{};
@@ -1701,10 +1830,12 @@ class Store {
   /// schema has carried it since version 1 without any screen reading it.
   Future<Map<String, Object?>> latestBalance() async {
     final List<Map<String, Object?>> rows = await _db.rawQuery('''
-      SELECT balance, account, occurred_at, merchant, instrument
-        FROM transactions
-       WHERE balance IS NOT NULL
-       ORDER BY occurred_at DESC, id DESC
+      SELECT t.balance, t.account, t.occurred_at, t.merchant, t.instrument
+        FROM transactions t
+        JOIN messages m ON m.id = t.message_id
+       WHERE t.balance IS NOT NULL
+         AND ${_Live.whereOn('m')}
+       ORDER BY t.occurred_at DESC, t.id DESC
        LIMIT 1
     ''');
     return rows.isEmpty ? <String, Object?>{} : rows.first;
@@ -1723,13 +1854,17 @@ class Store {
     return _db.rawQuery('''
       SELECT t.account, t.balance, t.occurred_at, t.instrument, t.merchant
         FROM transactions t
+        JOIN messages m ON m.id = t.message_id
        WHERE t.balance IS NOT NULL
          AND COALESCE(t.instrument, '') <> 'credit_card'
+         AND ${_Live.whereOn('m')}
          AND t.id = (
            SELECT t2.id FROM transactions t2
+            JOIN messages m2 ON m2.id = t2.message_id
             WHERE COALESCE(t2.account, '') = COALESCE(t.account, '')
               AND t2.balance IS NOT NULL
               AND COALESCE(t2.instrument, '') <> 'credit_card'
+              AND ${_Live.whereOn('m2')}
             ORDER BY t2.occurred_at DESC, t2.id DESC LIMIT 1
          )
        ORDER BY t.occurred_at DESC
@@ -1910,6 +2045,16 @@ class Store {
   }
 
   /// Every card with its current cycle: what is owed, what has been paid, when.
+  ///
+  /// A bill or a repayment whose SMS the user hid is left out of the arithmetic.
+  /// The rows stay (a re-sync must not resurrect the message and then double-count
+  /// the bill), but a hidden statement is not a debt the owner is being shown —
+  /// the whole point of hiding it is that it was wrong.
+  ///
+  /// A card with nothing left to show is dropped from the list rather than drawn as
+  /// an empty tile: once its only bill is hidden there is no card to talk about,
+  /// and the tile would invite a tap into a detail page with nothing behind it.
+  /// The `cards` row itself stays, so re-ingesting the message finds it again.
   Future<List<Map<String, Object?>>> cardCycles() async {
     return _db.rawQuery('''
       SELECT c.id, c.issuer, c.last4, c.label, c.cycle_day,
@@ -1920,12 +2065,21 @@ class Store {
         LEFT JOIN card_bills b
                ON b.card_id = c.id
               AND b.cycle_key = (
-                    SELECT MAX(b2.cycle_key) FROM card_bills b2 WHERE b2.card_id = c.id
+                    SELECT MAX(b2.cycle_key) FROM card_bills b2
+                    WHERE b2.card_id = c.id AND ${_Live.childIsLive('b2')}
                   )
+              AND ${_Live.childIsLive('b')}
         LEFT JOIN (
-              SELECT card_id, cycle_key, SUM(amount) AS paid
-                FROM card_payments GROUP BY card_id, cycle_key
+              SELECT p.card_id, p.cycle_key, SUM(p.amount) AS paid
+                FROM card_payments p
+               WHERE ${_Live.childIsLive('p')}
+               GROUP BY p.card_id, p.cycle_key
         ) p ON p.card_id = c.id AND p.cycle_key = b.cycle_key
+       WHERE b.id IS NOT NULL OR COALESCE(p.paid, 0) > 0
+          OR EXISTS (
+              SELECT 1 FROM card_payments p3
+               WHERE p3.card_id = c.id AND ${_Live.childIsLive('p3')}
+            )
        ORDER BY (b.due_amount - COALESCE(p.paid, 0)) DESC, c.issuer
     ''');
   }
@@ -1936,21 +2090,21 @@ class Store {
   /// the current cycle, but "did last month's statement come in higher?" needs
   /// the rows behind it.
   Future<List<Map<String, Object?>>> cardBillHistory(int cardId) async {
-    return _db.query(
-      'card_bills',
-      where: 'card_id = ?',
-      whereArgs: <Object?>[cardId],
-      orderBy: 'cycle_key DESC',
+    return _db.rawQuery(
+      'SELECT b.* FROM card_bills b '
+      'WHERE b.card_id = ? AND ${_Live.childIsLive('b')} '
+      'ORDER BY b.cycle_key DESC',
+      <Object?>[cardId],
     );
   }
 
   /// Repayments for one cycle, for the card detail screen.
   Future<List<Map<String, Object?>>> cardPaymentsFor(int cardId, String cycle) async {
-    return _db.query(
-      'card_payments',
-      where: 'card_id = ? AND cycle_key = ?',
-      whereArgs: <Object?>[cardId, cycle],
-      orderBy: 'paid_at DESC',
+    return _db.rawQuery(
+      'SELECT p.* FROM card_payments p '
+      'WHERE p.card_id = ? AND p.cycle_key = ? AND ${_Live.childIsLive('p')} '
+      'ORDER BY p.paid_at DESC',
+      <Object?>[cardId, cycle],
     );
   }
 
@@ -1972,11 +2126,15 @@ class Store {
     return _db.rawQuery('''
       SELECT t.account, t.available_limit, t.occurred_at, t.due_amount
         FROM transactions t
+        JOIN messages m ON m.id = t.message_id
        WHERE t.available_limit IS NOT NULL
+         AND ${_Live.whereOn('m')}
          AND t.id = (
            SELECT t2.id FROM transactions t2
+            JOIN messages m2 ON m2.id = t2.message_id
             WHERE COALESCE(t2.account, '') = COALESCE(t.account, '')
               AND t2.available_limit IS NOT NULL
+              AND ${_Live.whereOn('m2')}
             ORDER BY t2.occurred_at DESC, t2.id DESC LIMIT 1
          )
        ORDER BY t.occurred_at DESC
@@ -1986,31 +2144,35 @@ class Store {
 
   /// Debits grouped by spend category, for the breakdown strip.
   Future<List<Map<String, Object?>>> spendByCategory({int? sinceMs}) async {
-    final String where = sinceMs != null ? 'AND occurred_at >= ?' : '';
+    final String where = sinceMs != null ? 'AND t.occurred_at >= ?' : '';
     final List<Object?> args = sinceMs != null ? <Object?>[sinceMs] : <Object?>[];
     return _db.rawQuery('''
-      SELECT COALESCE(category, 'other') AS name,
-             COALESCE(SUM(amount), 0) AS amount,
+      SELECT COALESCE(t.category, 'other') AS name,
+             COALESCE(SUM(t.amount), 0) AS amount,
              COUNT(*) AS count
-        FROM transactions
-       WHERE kind = 'spend' $where
+        FROM transactions t
+        JOIN messages m ON m.id = t.message_id
+       WHERE t.kind = 'spend' $where
+         AND ${_Live.whereOn('m')}
        GROUP BY name
-       HAVING SUM(amount) > 0
+       HAVING SUM(t.amount) > 0
        ORDER BY amount DESC
     ''', args);
   }
 
   Future<List<Map<String, Object?>>> merchantSpend({int? sinceMs, int limit = 8}) async {
-    final String where = sinceMs != null ? 'AND occurred_at >= ?' : '';
+    final String where = sinceMs != null ? 'AND t.occurred_at >= ?' : '';
     final List<Object?> args = <Object?>[?sinceMs, limit];
     return _db.rawQuery('''
-      SELECT COALESCE(merchant, 'Unknown') AS name,
-             COALESCE(SUM(amount), 0) AS amount,
+      SELECT COALESCE(t.merchant, 'Unknown') AS name,
+             COALESCE(SUM(t.amount), 0) AS amount,
              COUNT(*) AS count
-        FROM transactions
-       WHERE kind = 'spend' $where
+        FROM transactions t
+        JOIN messages m ON m.id = t.message_id
+       WHERE t.kind = 'spend' $where
+         AND ${_Live.whereOn('m')}
        GROUP BY name
-       HAVING SUM(amount) > 0
+       HAVING SUM(t.amount) > 0
        ORDER BY amount DESC
        LIMIT ?
     ''', args);
@@ -2040,14 +2202,17 @@ class Store {
       args.add(merchant);
     }
     final String where =
-        conditions.isEmpty ? '' : 'WHERE ${conditions.join(' AND ')}';
+        conditions.isEmpty ? 'WHERE m.deleted = 0 AND m.blocked = 0'
+            : 'WHERE ${conditions.join(' AND ')} AND m.deleted = 0 AND m.blocked = 0';
     args.add(limit);
-    // The joined columns let any transaction row open the message it came from.
+    // The joined columns let any transaction row open the message it came from —
+    // and the join is what makes a hidden message's money disappear from the
+    // movements list, the same way it disappears from the totals.
     return _db.rawQuery(
       'SELECT t.*, m.id AS message_id_ref, m.sender AS sender, m.body AS body,'
       '       m.received_at AS received_at, m.category AS message_category,'
       '       m.starred AS starred, m.thread_id AS thread_id'
-      '  FROM transactions t LEFT JOIN messages m ON m.id = t.message_id'
+      '  FROM transactions t JOIN messages m ON m.id = t.message_id'
       ' $where ORDER BY t.occurred_at DESC, t.id DESC LIMIT ?',
       args,
     );
@@ -2063,14 +2228,14 @@ class Store {
     int limit = 400,
   }) async {
     final String where = sinceMs != null
-        ? 'WHERE t.kind = ? AND t.occurred_at >= ?'
-        : 'WHERE t.kind = ?';
+        ? 'WHERE t.kind = ? AND t.occurred_at >= ? AND ${_Live.whereOn('m')}'
+        : 'WHERE t.kind = ? AND ${_Live.whereOn('m')}';
     return _db.rawQuery(
       'SELECT t.*, m.id AS message_id_ref, m.sender AS sender, m.body AS body,'
       '       m.received_at AS received_at, m.category AS category,'
       '       m.starred AS starred, m.thread_id AS thread_id'
       '  FROM transactions t'
-      '  LEFT JOIN messages m ON m.id = t.message_id'
+      '  JOIN messages m ON m.id = t.message_id'
       ' $where'
       ' ORDER BY t.occurred_at DESC, t.id DESC LIMIT ?',
       <Object?>[kind, ?sinceMs, limit],
@@ -2085,8 +2250,9 @@ class Store {
     return _db.rawQuery(
       'SELECT t.*, m.sender AS sender, m.body AS body'
       '  FROM transactions t'
-      '  LEFT JOIN messages m ON m.id = t.message_id'
+      '  JOIN messages m ON m.id = t.message_id'
       ' WHERE t.kind = \'spend\' AND t.occurred_at >= ? AND t.occurred_at < ?'
+      '   AND ${_Live.whereOn('m')}'
       ' ORDER BY t.occurred_at DESC, t.id DESC',
       <Object?>[dayStartMs, dayEndMs],
     );
@@ -2094,12 +2260,20 @@ class Store {
 
   /// Latest delivery row per tracking id, so a parcel that sends five SMS shows
   /// one card with its newest status instead of five cards.
+  ///
+  /// A hidden tracking SMS drops its parcel: the card exists only to point back at
+  /// the message, and leaving it would show a parcel whose source the user hid.
   Future<List<Map<String, Object?>>> deliveries() async {
     return _db.rawQuery('''
       SELECT d.* FROM deliveries d
-       WHERE d.id = (
-         SELECT MAX(d2.id) FROM deliveries d2 WHERE d2.tracking_id IS d.tracking_id
-       )
+        JOIN messages m ON m.id = d.message_id
+       WHERE ${_Live.whereOn('m')}
+         AND d.id = (
+           SELECT MAX(d2.id) FROM deliveries d2
+            JOIN messages m2 ON m2.id = d2.message_id
+            WHERE d2.tracking_id IS d.tracking_id
+              AND ${_Live.whereOn('m2')}
+         )
        ORDER BY d.id DESC
     ''');
   }
@@ -2302,11 +2476,17 @@ class Store {
             'category': category,
             'weight': 9.0,
             'created_at': DateTime.now().millisecondsSinceEpoch,
+            // A correction to 'spam' is a block in every sense the user cares
+            // about, so it is marked the same way and undone by un-blocking.
+            'source': category == 'spam' ? kRuleSourceBlock : null,
           });
         } else {
           await txn.update(
             'user_rules',
-            <String, Object?>{'category': category},
+            <String, Object?>{
+              'category': category,
+              'source': category == 'spam' ? kRuleSourceBlock : null,
+            },
             where: 'id = ?',
             whereArgs: <Object?>[dup.first['id']],
           );
@@ -2388,6 +2568,10 @@ class Store {
   }
 
   /// Block: treat the sender as spam from now on and learn the rule that does it.
+  ///
+  /// The learned rule is marked `source = 'block'` so [unblockThread] can find and
+  /// remove exactly the rule a block created. A rule the user typed in Settings has
+  /// no such mark, and un-blocking must never delete it.
   Future<void> blockThread(int threadId) async {
     await _db.transaction((sql.Transaction txn) async {
       final List<Map<String, Object?>> rows = await txn.query(
@@ -2405,7 +2589,7 @@ class Store {
         final String pattern = senderRulePattern(rows.first['address']! as String);
         final List<Map<String, Object?>> dup = await txn.query(
           'user_rules',
-          columns: <String>['id'],
+          columns: <String>['id', 'source'],
           where: 'kind = ? AND pattern = ?',
           whereArgs: <Object?>['sender', pattern],
           limit: 1,
@@ -2417,11 +2601,84 @@ class Store {
             'category': 'spam',
             'weight': 9.0,
             'created_at': DateTime.now().millisecondsSinceEpoch,
+            'source': kRuleSourceBlock,
           });
         }
+        // An existing rule is deliberately left alone, including its provenance.
+        // Marking it `'block'` because a block happened to run would make
+        // un-blocking delete a rule the user wrote by hand for that sender, which
+        // is the one thing this column exists to prevent. The cost is that a rule
+        // learned by a pre-v10 block cannot be attributed and therefore survives an
+        // un-block: the user can still delete it in Settings.
       }
     });
     await rerank();
+  }
+
+  /// Un-block: the inbox comes back, and the rule the block learned goes with it.
+  ///
+  /// Nothing wrote `blocked = 0` before this, so a block was permanent and the
+  /// Settings screen had nothing to show the user what they had blocked. Both
+  /// halves are undone here together: every message in the thread is un-blocked,
+  /// and only rules a block created are deleted — a rule the user wrote by hand in
+  /// Settings survives, even for the same sender.
+  ///
+  /// The thread keeps the `spam` label its messages carry by default. Guessing a
+  /// new label would be a second, silent decision on top of the one the user just
+  /// made; the next message from that sender reclassifies the thread on its own.
+  Future<void> unblockThread(int threadId) async {
+    await _db.transaction((sql.Transaction txn) async {
+      final List<Map<String, Object?>> rows = await txn.query(
+        'threads',
+        columns: <String>['address'],
+        where: 'id = ?',
+        whereArgs: <Object?>[threadId],
+        limit: 1,
+      );
+      await txn.update('threads', <String, Object?>{'blocked': 0},
+          where: 'id = ?', whereArgs: <Object?>[threadId]);
+      await txn.update('messages', <String, Object?>{'blocked': 0},
+          where: 'thread_id = ?', whereArgs: <Object?>[threadId]);
+      if (rows.isEmpty) return;
+
+      final String pattern = senderRulePattern(rows.first['address']! as String);
+      await txn.delete(
+        'user_rules',
+        where: 'kind = ? AND pattern = ? AND source = ?',
+        whereArgs: <Object?>['sender', pattern, kRuleSourceBlock],
+      );
+
+      // The messages keep their `spam` label, but the thread's own copy was stamped
+      // by the block, so it is re-read from what its messages now say. Leaving it
+      // as `spam` would put an un-blocked conversation under a label the user has
+      // just rejected.
+      final List<Map<String, Object?>> counts = await txn.rawQuery(
+        'SELECT category, COUNT(*) AS n FROM messages '
+        'WHERE thread_id = ? AND deleted = 0 GROUP BY category ORDER BY n DESC LIMIT 1',
+        <Object?>[threadId],
+      );
+      final String category =
+          counts.isEmpty ? 'personal' : (counts.first['category'] as String? ?? 'personal');
+      await txn.update('threads', <String, Object?>{'category': category},
+          where: 'id = ?', whereArgs: <Object?>[threadId]);
+    });
+    await rerank();
+  }
+
+  /// Every sender the user has blocked, for the Settings list that undoes it.
+  ///
+  /// `messageCount` counts only live rows: the number is there to say "this is the
+  /// spammer who sent you 41 messages", and hidden ones were never theirs to see.
+  Future<List<Map<String, Object?>>> blockedThreads() async {
+    return _db.rawQuery('''
+      SELECT t.id, t.address, t.name, t.blocked,
+             t.last_at AS blocked_at,
+             (SELECT COUNT(*) FROM messages m
+               WHERE m.thread_id = t.id AND m.deleted = 0) AS message_count
+        FROM threads t
+       WHERE t.blocked = 1
+       ORDER BY t.last_at DESC, t.id DESC
+    ''');
   }
 
   /// Remove only the seeded demo messages, leaving the user's own inbox alone.
@@ -2493,6 +2750,54 @@ class SmsRecord {
   final bool read;
   final String? sim;
   final String? threadName;
+}
+
+/// The one definition of "this row is still part of the user's inbox".
+///
+/// Hiding and blocking are both soft: the row stays in the database so a re-sync
+/// cannot resurrect it and so the decision is reversible. That means every read
+/// has to agree to ignore it, and before this helper they did not — the inbox
+/// list filtered on `deleted`, but the OTP banner, the reminder scheduler, the
+/// passbook totals and the card ledger all still counted a message the user had
+/// explicitly hidden. A hidden bill kept alarming, a hidden OTP kept showing a
+/// live countdown, and a hidden spend still moved the month's total, which made
+/// the one workflow this app exists for — correcting a mis-parsed amount —
+/// impossible.
+///
+/// [alias] is the table alias of `messages` in the query. Use [exists] or
+/// [orNoMessage] for a child table (`transactions`, `codes`, `card_bills`) read
+/// without a join, and [join] + [where] when the message is joined.
+/// `message_id = 0` rows (a manually added reminder) have no message at all and
+/// are always live.
+class _Live {
+  const _Live._();
+
+  /// `EXISTS (SELECT 1 FROM messages __live WHERE __live.id = <ref>)`.
+  ///
+  /// The subquery carries the live conditions itself, so `message_id = 0` finds no
+  /// row and is excluded — which is why callers that must keep manual rows use
+  /// [orNoMessage] instead.
+  static String exists(String messageRef) => '''
+    EXISTS (SELECT 1 FROM messages __live
+             WHERE __live.id = $messageRef
+               AND __live.deleted = 0 AND __live.blocked = 0)''';
+
+  /// [exists], or true when there is no message behind the row.
+  ///
+  /// Only child tables with a nullable-or-zero `message_id` need this: a reminder
+  /// added by hand has `message_id = 0` because there is no SMS it came from, and a
+  /// card bill recorded without a source message has NULL. Neither can be hidden,
+  /// and hiding every message must not delete a task the user typed themselves.
+  static String orNoMessage(String messageIdColumn) =>
+      '($messageIdColumn = 0 OR $messageIdColumn IS NULL OR ${exists(messageIdColumn)})';
+
+  /// The same, for a child table referred to by [alias].
+  static String childIsLive(String alias, {String column = 'message_id'}) =>
+      orNoMessage('$alias.$column');
+
+  /// The live condition written for a caller that joins `messages` itself under
+  /// its own [alias], so every query can say "live" without a second join.
+  static String whereOn(String alias) => '$alias.deleted = 0 AND $alias.blocked = 0';
 }
 
 /// The WHERE/args pair shared by the page query and the count query, so the two

@@ -212,6 +212,13 @@ int compareRank(RankSignals a, RankSignals b, int nowMs) {
 /// age are interpolated as integers because they are compile-time constants, not
 /// user input.
 ///
+/// Every correlated subquery also asserts the message is live. A hidden or blocked
+/// row is filtered out of every list, so its tier is never displayed — but tying the
+/// two together here means a hidden message can never hold the "needs you today"
+/// tier that `criticalCount()` counts, which is the one place the tier is read
+/// without the list's own filter. [rankTier] has no notion of hidden, so this tier
+/// is only comparable to it for live rows; the parity test seeds only live ones.
+///
 /// `test/sort_test.dart` evaluates this SQL and [rankTier] over the same rows and
 /// fails if the two disagree. That test is the only thing keeping the two
 /// encodings honest, so it runs against every seeded message rather than a
@@ -223,11 +230,13 @@ String get rankSql {
     WHEN EXISTS (
       SELECT 1 FROM codes c
        WHERE c.message_id = messages.id AND c.used = 0 AND c.expires_at > ?
+         AND messages.deleted = 0 AND messages.blocked = 0
     ) THEN ${RankTier.critical}
     WHEN EXISTS (
       SELECT 1 FROM reminders r
        WHERE r.message_id = messages.id AND r.status = 'pending'
          AND r.due_at IS NOT NULL
+         AND messages.deleted = 0 AND messages.blocked = 0
          -- In the future and within the horizon. A past date belongs to the
          -- overdue tier below, which expires; otherwise an ancient reminder
          -- outranks today's bill forever.
@@ -236,11 +245,13 @@ String get rankSql {
     WHEN EXISTS (
       SELECT 1 FROM deliveries d
        WHERE d.message_id = messages.id AND d.status = 'out_for_delivery'
+         AND messages.deleted = 0 AND messages.blocked = 0
     ) THEN ${RankTier.critical}
     WHEN EXISTS (
       SELECT 1 FROM reminders r
        WHERE r.message_id = messages.id AND r.status = 'pending'
          AND r.due_at IS NOT NULL
+         AND messages.deleted = 0 AND messages.blocked = 0
          AND r.due_at < ? AND r.due_at >= ? - $kOverdueGraceMs
     ) THEN ${RankTier.overdue}
     WHEN messages.read = 0 THEN ${RankTier.unread}

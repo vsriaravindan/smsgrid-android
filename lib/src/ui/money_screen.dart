@@ -37,13 +37,56 @@ String _short(num value) =>
 
 String _masked(bool hidden, String text) => hidden ? kHiddenMoney : text;
 
-String _hero(num value) => _short(value);
-
 String _tile(num value) => _short(value);
 
 String _tileSigned(num value) {
   final String prefix = value >= 0 ? '+' : '−';
   return '$prefix${_short(value.abs())}';
+}
+
+/// The label over the hero figure.
+///
+/// It used to read `SPENT`, over a number that was not spend: the tile now
+/// answers "what happened to the money in my bank account", and a label that
+/// still said SPENT sent the owner looking for a bug when a card bill payment
+/// showed up in it.
+const String kNetCashFlowLabel = 'NET CASH FLOW';
+
+/// What the hero number means, word for word. The owner's own phrasing: card
+/// purchases are money out of the card, and only leave the bank when the bill is
+/// paid, so a total that adds both would count every purchase twice.
+const String kNetCashFlowCaption =
+    'money in minus money that left your bank; card spending counts when you pay the bill';
+
+/// The hero figure as it is drawn: signed, compact above a lakh.
+String netCashFlowHero(num value) => _tileSigned(value);
+
+/// One bar per day for the spend chart, oldest first, quiet days as zeroes.
+///
+/// Pure and `nowMs`-injectable so a test can pin the day it is asking about: the
+/// bug this replaced (`(today - i * dayMs) ~/ dayMs * dayMs`) only misbehaved
+/// east of UTC, and a helper is the only way to prove that without a phone.
+///
+/// The lookup key is the **local** midnight itself. `spendByDay()` buckets by
+/// local day start, and `today` here is built from local Y/M/D, so flooring the
+/// key to a UTC multiple shifted it by the zone offset — on +05:30 every bar
+/// missed its row and the chart drew zeroes.
+List<double> dailySpendSeries(
+  List<Map<String, Object?>> rows, {
+  required int span,
+  int? nowMs,
+}) {
+  const int dayMs = 86400000;
+  final DateTime now =
+      DateTime.fromMillisecondsSinceEpoch(nowMs ?? DateTime.now().millisecondsSinceEpoch);
+  final int today = DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
+  final Map<int, double> byDay = <int, double>{
+    for (final Map<String, Object?> row in rows)
+      ((row['day'] as num?) ?? 0).toInt(): ((row['amount'] as num?) ?? 0).toDouble(),
+  };
+  return <double>[
+    for (int i = span - 1; i >= 0; i--) byDay[today - i * dayMs] ?? 0,
+  ];
 }
 
 class _MoneyScreenState extends State<MoneyScreen> {
@@ -207,20 +250,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
 
   /// Fill the days between the oldest transaction and today, so the chart shows
   /// quiet days as gaps rather than compressing them away.
-  List<double> _dailySeries() {
-    final int span = _days == 0 ? 90 : _days;
-    final int dayMs = 86400000;
-    final DateTime now = DateTime.now();
-    final int today = DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
-    final Map<int, double> byDay = <int, double>{
-      for (final Map<String, Object?> row in _byDay)
-        (row['day'] as num).toInt(): (row['amount'] as num).toDouble(),
-    };
-    return <double>[
-      for (int i = span - 1; i >= 0; i--)
-        byDay[(today - i * dayMs) ~/ dayMs * dayMs] ?? 0,
-    ];
-  }
+  List<double> _dailySeries() => dailySpendSeries(_byDay, span: _days == 0 ? 90 : _days);
 
   @override
   Widget build(BuildContext context) {
@@ -228,7 +258,13 @@ class _MoneyScreenState extends State<MoneyScreen> {
     final AppState state = widget.state;
     final double debit = ((_summary['debit'] as num?) ?? 0).toDouble();
     final double credit = ((_summary['credit'] as num?) ?? 0).toDouble();
-    final double net = ((_summary['net'] as num?) ?? 0).toDouble();
+    // The hero is money that actually moved in or out of a bank account.
+    // `net` (credit − card spend) is still returned by the store for old callers
+    // but it is the wrong figure: it never sees a card bill payment, a loan
+    // instalment or an ATM withdrawal, the three largest things that hit a
+    // balance. Reading it here is what printed a wrong number under a label that
+    // said SPENT.
+    final double cashNet = ((_summary['cash_net'] as num?) ?? 0).toDouble();
     final double cardPayments = ((_summary['card_payments'] as num?) ?? 0).toDouble();
     final double loanPayments = ((_summary['loan_payments'] as num?) ?? 0).toDouble();
     final int count = ((_summary['count'] as num?) ?? 0).toInt();
@@ -297,9 +333,19 @@ class _MoneyScreenState extends State<MoneyScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
-                            Text('SPENT', style: Typo.label(skin.textFaint)),
+                            Text(kNetCashFlowLabel, style: Typo.label(skin.textFaint)),
                             const SizedBox(height: 4),
-                            Text(_masked(state.numbersHidden, _hero(debit)), style: Typo.hero(skin.text, size: 38)),
+                            Text(_masked(state.numbersHidden, netCashFlowHero(cashNet)),
+                                style: Typo.hero(
+                                    cashNet >= 0 ? skin.text : skin.danger, size: 38)),
+                            const SizedBox(height: 6),
+                            // The number the owner asked for is "what happened to
+                            // my money", not "what did I spend on a card". Saying
+                            // so under it stops the hero being read as spend —
+                            // and stops someone concluding the app lost a
+                            // payment.
+                            Text(kNetCashFlowCaption,
+                                style: Typo.body(skin.textFaint, size: 11)),
                             const SizedBox(height: 12),
                             Row(
                               children: <Widget>[
@@ -313,14 +359,45 @@ class _MoneyScreenState extends State<MoneyScreen> {
                                 ),
                                 Expanded(
                                   child: StatTile(
-                                    value: _masked(state.numbersHidden, _tileSigned(net)),
-                                    label: 'net',
-                                    color: net >= 0 ? skin.positive : skin.danger,
+                                    value: _masked(state.numbersHidden, _tileSigned(cashNet)),
+                                    label: 'net cash flow',
+                                    color: cashNet >= 0 ? skin.positive : skin.danger,
                                     icon: Icons.balance_rounded,
                                   ),
                                 ),
                               ],
                             ),
+                            // Spending did not disappear when the hero changed:
+                            // the card purchases are still here, and still
+                            // tappable to their own SMS, because a figure you
+                            // cannot drill into is a figure you have to trust.
+                            if (debit > 0) ...<Widget>[
+                              const SizedBox(height: 12),
+                              InkWell(
+                                onTap: () => _openKind('spend', 'Spent',
+                                    'Card and UPI purchases. They reach the cash '
+                                    'total above only when the card bill is paid.'),
+                                borderRadius: BorderRadius.circular(8),
+                                child: Row(
+                                  children: <Widget>[
+                                    Icon(Icons.shopping_bag_rounded,
+                                        size: 14, color: skin.accent2),
+                                    const SizedBox(width: 7),
+                                    Text('Spent on cards & UPI',
+                                        style: Typo.body(skin.textFaint, size: 11.5)),
+                                    const Spacer(),
+                                    Text(
+                                      _masked(state.numbersHidden, money(debit)),
+                                      style: Typo.num(skin.textDim, size: 13,
+                                          weight: FontWeight.w600),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Icon(Icons.chevron_right_rounded,
+                                        size: 15, color: skin.textFaint),
+                                  ],
+                                ),
+                              ),
+                            ],
                             if (cardPayments > 0) ...<Widget>[
                               const SizedBox(height: 12),
                               InkWell(
