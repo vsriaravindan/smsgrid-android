@@ -302,12 +302,17 @@ class SenderBubble extends StatelessWidget {
     // not turn one SMS into a 1,000-character line.
     final double maxWidth = (MediaQuery.sizeOf(context).width * 0.84).clamp(220.0, 620.0);
 
-    // The owner's own bubble is tinted with the accent already in the palette,
-    // quieter than an unread incoming border so the two never read alike. An
-    // outbound row is never "unread" — the owner wrote it — so the category
-    // colour must not leak into its border even if the stored flag were 0.
+    // The owner's own bubble takes the palette's accent, incoming keeps the
+    // neutral hairline (or its category colour when unread). Different hue, not
+    // just different strength: the first version tinted this so quietly that the
+    // bubble read as one more incoming alert, which is the bug this whole change
+    // exists to fix. A soft accent glow carries the distinction at a glance
+    // without inventing a colour.
+    //
+    // An outbound row is never "unread" — the owner wrote it — so the unread
+    // emphasis is skipped outright rather than trusting the stored flag.
     final Color? border = outbound
-        ? skin.accent.withValues(alpha: 0.20)
+        ? skin.accent.withValues(alpha: 0.38)
         : (unread ? accent.withValues(alpha: 0.32) : null);
 
     return Align(
@@ -320,6 +325,7 @@ class SenderBubble extends StatelessWidget {
             radius: 16,
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
             borderColor: border,
+            glow: outbound ? skin.accent : null,
             onTap: onTap,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,

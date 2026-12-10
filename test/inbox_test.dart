@@ -456,8 +456,13 @@ void main() {
       ));
 
       final Glass glass = tester.widget<Glass>(find.byType(Glass));
-      expect(glass.borderColor, isNot(Skin.darkSkin.categoryColor('transaction').withValues(alpha: 0.32)));
-      expect(glass.borderColor!.a, lessThan(0.25));
+      // The unread emphasis is the category colour; an outgoing bubble must not
+      // wear it whatever the stored flag says. It wears the accent instead, so
+      // the two are told apart by hue and not only by how strong the tint is.
+      expect(glass.borderColor, Skin.darkSkin.accent.withValues(alpha: 0.38));
+      expect(glass.borderColor,
+          isNot(Skin.darkSkin.categoryColor('transaction').withValues(alpha: 0.32)));
+      expect(glass.glow, Skin.darkSkin.accent);
     });
 
     testWidgets('the screen shows both sides of a conversation',
