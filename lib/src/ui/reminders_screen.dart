@@ -15,6 +15,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
+import '../core/snooze.dart';
 import '../core/sort.dart' show kOverdueGraceMs;
 import 'design.dart';
 import 'format.dart';
@@ -564,14 +565,30 @@ class _ReminderCard extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                       minimumSize: const Size(0, 30),
                     ),
-                    onPressed: () async {
-                      await state.store.snoozeReminder(
-                        id,
-                        DateTime.now().add(const Duration(days: 1)).millisecondsSinceEpoch,
-                      );
-                      await onChanged();
-                    },
-                    child: Text('+1 day', style: Typo.body(skin.textDim, size: 12)),
+                    // Three choices, not one "+1 day": a reminder is snoozed for a
+                    // reason, and "this evening" is what somebody tapping at lunch
+                    // actually means. The sheet names the time it will ring again
+                    // rather than making the owner work it out.
+                    onPressed: () => showSnoozeSheet(
+                      context,
+                      skin: skin,
+                      title: '${row['title'] ?? 'Reminder'}',
+                      nowMs: DateTime.now().millisecondsSinceEpoch,
+                      onPick: (SnoozeChoice c) async {
+                        final int until = snoozeUntil(
+                            c, DateTime.now().millisecondsSinceEpoch);
+                        await state.store.snoozeReminder(id, until);
+                        await onChanged();
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(snoozedMessage(
+                                '${row['title'] ?? 'This reminder'}', until)),
+                          ),
+                        );
+                      },
+                    ),
+                    child: Text('Snooze', style: Typo.body(skin.textDim, size: 12)),
                   ),
                   const Spacer(),
                   if (overdue)
@@ -761,6 +778,107 @@ class _ParcelList extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// The snooze sheet: three choices, each naming the time it will ring.
+///
+/// The times are computed once, when the sheet opens, and shown on the buttons. A
+/// choice called "This evening" that quietly means 20:00 because it is already
+/// 19:00 is a small lie, and the snoozeUntil rules have that fallback — so the
+/// button says the actual time rather than the option's name alone.
+Future<void> showSnoozeSheet(
+  BuildContext context, {
+  required Skin skin,
+  required String title,
+  required int nowMs,
+  required Future<void> Function(SnoozeChoice choice) onPick,
+}) async {
+  final SnoozeChoice? choice = await showModalBottomSheet<SnoozeChoice>(
+    context: context,
+    backgroundColor: Colors.transparent,
+    builder: (BuildContext ctx) {
+      final Skin s = SkinScope.of(ctx);
+      return Glass(
+        radius: 22,
+        padding: const EdgeInsets.fromLTRB(18, 16, 18, 22),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Typo.title(s.text, size: 15)),
+            const SizedBox(height: 4),
+            Text('When should this remind you again?',
+                style: Typo.body(s.textFaint, size: 11.5)),
+            const SizedBox(height: 12),
+            for (final SnoozeChoice c in SnoozeChoice.values)
+              _SnoozeRow(
+                label: snoozeLabel(c),
+                when: _clockFor(snoozeUntil(c, nowMs)),
+                skin: s,
+                onTap: () => Navigator.of(ctx).pop(c),
+              ),
+            const SizedBox(height: 6),
+            Text(
+              'The bill is still due when it is due. Snoozing only moves the '
+              'reminder.',
+              style: Typo.body(s.textFaint, size: 10.5, height: 1.4),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+  if (choice != null) await onPick(choice);
+}
+
+/// "18:00" in the phone's own clock, which is the only clock the owner reads.
+String _clockFor(int ms) {
+  final DateTime t = DateTime.fromMillisecondsSinceEpoch(ms);
+  return '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+}
+
+class _SnoozeRow extends StatelessWidget {
+  const _SnoozeRow({
+    required this.label,
+    required this.when,
+    required this.skin,
+    required this.onTap,
+  });
+
+  final String label;
+  final String when;
+  final Skin skin;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: '$label, $when',
+      excludeSemantics: true,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+          child: Row(
+            children: <Widget>[
+              Icon(Icons.snooze_rounded, size: 18, color: skin.accent),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(label,
+                    style: Typo.body(skin.text, size: 13.5, weight: FontWeight.w500)),
+              ),
+              Text(when, style: Typo.num(skin.textDim, size: 13)),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

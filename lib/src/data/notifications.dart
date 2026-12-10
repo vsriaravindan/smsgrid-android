@@ -98,4 +98,20 @@ class NotificationBridge {
       debugPrint('notification cancel failed: ${error.message}');
     }
   }
+
+  /// Whether the system will let an alarm ring on the exact minute.
+  ///
+  /// Three answers, not two: true, false, and null when the question could not be
+  /// asked (an older build, a test with no platform). Settings prints a dash for
+  /// null rather than "off", because a claim it could not check is not the same as
+  /// a permission that was refused.
+  Future<bool?> exactAlarmsAllowed() async {
+    try {
+      return await _channel.invokeMethod<bool>('exactAlarmsAllowed');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
 }

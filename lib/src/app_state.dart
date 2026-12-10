@@ -75,6 +75,13 @@ class AppState extends ChangeNotifier {
   RulesEngine? _engine;
   final NotificationBridge _notifications;
 
+  /// Whether the system will let a reminder ring on the exact minute.
+  ///
+  /// Exposed for Settings, which shows it beside the armed alarms: a reminder
+  /// whose alarm cannot be exact is one that may arrive late or not at all, and
+  /// that is worth saying before it fails rather than after.
+  Future<bool?> exactAlarmsAllowed() => _notifications.exactAlarmsAllowed();
+
   AppPhase phase = AppPhase.loading;
   String? error;
   bool busy = false;

@@ -13,6 +13,7 @@ import '../app_state.dart';
 import '../core/role_outcome.dart';
 import '../core/rules.dart' as core;
 import 'design.dart';
+import 'format.dart';
 import 'backup_screen.dart';
 import 'senders_screen.dart';
 import 'shell.dart';
@@ -62,12 +63,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// How many senders are blocked, muted or archived, shown on the Senders row.
   int? _senderFlagCount;
 
+  /// The next three armed alarms, and whether they may be exact.
+  List<Map<String, Object?>> _alarms = <Map<String, Object?>>[];
+  bool? _exactAlarms;
+
   @override
   void initState() {
     super.initState();
     _loadRules();
     _loadVersion();
     _loadBlockedCount();
+    _loadAlarms();
   }
 
   Future<void> _loadBlockedCount() async {
@@ -91,6 +97,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
         builder: (BuildContext _) => BackupScreen(state: widget.state),
       ),
     );
+  }
+
+  /// The alarms that are actually armed, and whether they can be exact.
+  ///
+  /// The list is the app showing its work. A reminder the owner believes in and an
+  /// alarm that was never armed look identical from the Due screen, and when
+  /// SCHEDULE_EXACT_ALARM is revoked the app keeps promising a notification it
+  /// cannot deliver on time. Reading the real notify_at values back here means a
+  /// silent failure becomes a visible one, before the bill is late.
+  Future<void> _loadAlarms() async {
+    final List<Map<String, Object?>> rows = await widget.state.store.nextAlarms(limit: 3);
+    final bool? exact = await widget.state.exactAlarmsAllowed();
+    if (!mounted) return;
+    setState(() {
+      _alarms = rows;
+      _exactAlarms = exact;
+    });
+  }
+
+  String _alarmLine(Map<String, Object?> row) {
+    final int at = ((row['notify_at'] as num?) ?? 0).toInt();
+    final DateTime t = DateTime.fromMillisecondsSinceEpoch(at);
+    final String hh = t.hour.toString().padLeft(2, '0');
+    final String mm = t.minute.toString().padLeft(2, '0');
+    final String when = '${dayLabel(at)} · $hh:$mm';
+    final String title = '${row['title'] ?? 'Reminder'}';
+    return '$when — $title';
   }
 
   Future<void> _loadVersion() async {
@@ -473,6 +506,63 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                 ),
+                const SizedBox(height: 10),
+                // The alarms list, so a reminder that will not ring is visible
+                // before it fails rather than after.
+                Glass(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Icon(Icons.alarm_rounded, size: 16, color: skin.textDim),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _alarms.isEmpty
+                                  ? 'No alarms armed'
+                                  : '${_alarms.length} ${_alarms.length == 1 ? 'alarm' : 'alarms'} armed',
+                              style: Typo.body(skin.text, size: 12.5,
+                                  weight: FontWeight.w600),
+                            ),
+                          ),
+                          if (_exactAlarms == false)
+                            Text('late',
+                                style: Typo.body(skin.warning, size: 10.5)),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      if (_alarms.isEmpty)
+                        Text(
+                          'A reminder arms an alarm when it is stored. Nothing is '
+                          'waiting to ring, so nothing here will wake you.',
+                          style: Typo.body(skin.textFaint, size: 11, height: 1.45),
+                        )
+                      else
+                        for (final Map<String, Object?> a in _alarms)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: Text(
+                              _alarmLine(a),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Typo.body(skin.textDim, size: 11, height: 1.4),
+                            ),
+                          ),
+                      if (_exactAlarms == false) ...<Widget>[
+                        const SizedBox(height: 8),
+                        Text(
+                          'This phone is not allowing exact alarms, so these may '
+                          'arrive late. Allow "Alarms & reminders" for SMSGrid in '
+                          'the system settings.',
+                          style: Typo.body(skin.warning, size: 10.5, height: 1.45),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+
                 const SizedBox(height: 18),
                 const SectionHeader(title: 'Your data'),
                 Glass(

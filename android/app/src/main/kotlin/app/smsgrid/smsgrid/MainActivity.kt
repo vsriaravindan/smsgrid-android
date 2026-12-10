@@ -1,6 +1,7 @@
 package app.smsgrid.smsgrid
 
 import android.app.role.RoleManager
+import android.app.AlarmManager
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -268,6 +269,20 @@ class MainActivity : FlutterFragmentActivity() {
                     "cancelAll" -> {
                         ReminderScheduler.cancelAll(this)
                         result.success(null)
+                    }
+
+                    // Whether an alarm is even allowed to ring on the minute. The
+                    // system can revoke SCHEDULE_EXACT_ALARM without telling the
+                    // app, and an inexact alarm looks identical to an armed one
+                    // from inside Dart — so this is the only way Settings can tell
+                    // the owner the truth instead of showing a reminder that never
+                    // fires.
+                    "exactAlarmsAllowed" -> {
+                        val manager = getSystemService(AlarmManager::class.java)
+                        val allowed = manager == null ||
+                            Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                            manager.canScheduleExactAlarms()
+                        result.success(allowed)
                     }
 
                     // Post a notification right now — used when a one-time code

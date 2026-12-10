@@ -1711,6 +1711,59 @@ class Store {
     );
   }
 
+  /// Move one reminder's alarm, leaving when it is due and whether it is owed.
+  ///
+  /// `due_at` is a fact about the bill and `status` is whether the owner still owes
+  /// it. Neither is the answer to "remind me again later", so a snooze writes only
+  /// `notify_at`. Writing `due_at` would silently move the due date on screen and
+  /// make the Due tab lie about when the money is needed.
+  ///
+  /// A snooze on a reminder that has already been paid or dismissed is refused
+  /// rather than resurrected: `status` stays whatever it was, so the row comes back
+  /// from this call exactly as pending as it went in.
+  Future<bool> snoozeReminder(int reminderId, int untilMs) async {
+    final List<Map<String, Object?>> rows = await _db.query(
+      'reminders',
+      columns: <String>['id', 'status'],
+      where: 'id = ?',
+      whereArgs: <Object?>[reminderId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return false;
+    if ('${rows.first['status']}' != 'pending') return false;
+    await _db.update(
+      'reminders',
+      <String, Object?>{'notify_at': untilMs},
+      where: 'id = ?',
+      whereArgs: <Object?>[reminderId],
+    );
+    return true;
+  }
+
+  /// The alarms that are actually armed, soonest first, for the Settings row.
+  ///
+  /// This is the honest counterpart to a notification claim. `SCHEDULE_EXACT_ALARM`
+  /// can be revoked by the system without the app being told, and a reminder whose
+  /// alarm was never armed looks identical to one that will ring — from inside the
+  /// app there is no difference at all. Listing the real `notify_at` values lets the
+  /// owner check the app's work against their own memory, and an empty list means
+  /// nothing will ring tonight, which is worth knowing before it happens.
+  Future<List<Map<String, Object?>>> nextAlarms({int limit = 3, int? nowMs}) async {
+    final int now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    return _db.rawQuery('''
+      SELECT r.id, r.kind, r.title, r.notify_at, r.due_at, r.amount
+        FROM reminders r
+        LEFT JOIN messages m ON m.id = r.message_id
+        LEFT JOIN threads t ON t.id = m.thread_id
+       WHERE r.status = 'pending' AND r.notify_at IS NOT NULL AND r.notify_at > ?
+         AND COALESCE(t.muted, 0) = 0
+         AND COALESCE(t.blocked, 0) = 0
+         AND (r.message_id = 0 OR (m.deleted = 0 AND m.blocked = 0))
+       ORDER BY r.notify_at ASC
+       LIMIT ?
+    ''', <Object?>[now, limit]);
+  }
+
   /// Journeys that have not happened yet, soonest first.
   ///
   /// A boarding time is the one reminder where being late is unrecoverable, so it
@@ -2447,20 +2500,6 @@ class Store {
     await rerank();
   }
 
-  Future<void> snoozeReminder(int id, int untilMs) async {
-    await _db.update(
-      'reminders',
-      <String, Object?>{
-        'due_at': untilMs,
-        'status': 'pending',
-        'paid_at': null,
-        'notify_at': _notifyAt(untilMs, DateTime.now().millisecondsSinceEpoch),
-      },
-      where: 'id = ?',
-      whereArgs: <Object?>[id],
-    );
-    await rerank();
-  }
 
   Future<void> setMessageCategory(int messageId, String category) async {
     await _db.update('messages', <String, Object?>{'category': category, 'confidence': 1.0},
