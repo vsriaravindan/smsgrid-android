@@ -87,14 +87,35 @@ object ReminderScheduler {
         manager.createNotificationChannel(channel)
     }
 
-    /** Replace every armed alarm with [alarms]. */
+    /**
+     * Replace every armed alarm with [alarms]. Called on every app resume.
+     *
+     * Cancels only the AlarmManager registrations this object had previously put
+     * in, and deliberately leaves the notification shade alone. This used to call
+     * [cancelAll], whose `NotificationManager.cancelAll()` wiped the app's whole
+     * shade on every resume — including the arriving-message alerts the user had
+     * not read yet. A notification that has already fired belongs to the user
+     * until they dismiss it; the only thing a reschedule may do is move the
+     * clock. [cancelAll] is the other path (the notifications switch), and that
+     * one is meant to clear the shade.
+     */
     fun sync(context: Context, alarms: List<ReminderAlarm>) {
-        cancelAll(context)
+        val manager = context.getSystemService(AlarmManager::class.java)
+        // Cancel before overwriting the list, while the old ids are still known.
+        stored(context).forEach { manager?.cancel(pendingIntent(context, it.id)) }
         store(context, alarms)
         ensureChannel(context)
         alarms.forEach { arm(context, it) }
     }
 
+    /**
+     * The user turned notifications OFF: drop every armed alarm *and* clear this
+     * app's notifications from the shade.
+     *
+     * This is the only caller of `NotificationManager.cancelAll()`. It is the
+     * user asking the app to stop showing them, so clearing is the switch
+     * working, not a side effect — unlike [sync], which runs unattended.
+     */
     fun cancelAll(context: Context) {
         val manager = context.getSystemService(AlarmManager::class.java)
         stored(context).forEach { manager?.cancel(pendingIntent(context, it.id)) }
@@ -162,7 +183,15 @@ object ReminderScheduler {
         builder
             .setContentTitle(alarm.title)
             .setContentText(alarm.body)
-            .setSmallIcon(context.applicationInfo.icon)
+            // Never the launcher icon: a status-bar icon is tinted flat by the
+            // OEM, so a full-colour launcher bitmap renders as a white blob. The
+            // OTP channel keeps the message glyph (a code is something you were
+            // sent); everything else — bills, tickets, parcels — gets its own
+            // bell, so a reminder is distinguishable from a new message.
+            .setSmallIcon(
+                if (channelId == OTP_CHANNEL_ID) R.drawable.ic_stat_message
+                else R.drawable.ic_stat_reminder,
+            )
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
             .setWhen(alarm.at)

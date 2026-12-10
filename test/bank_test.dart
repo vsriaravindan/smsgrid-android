@@ -356,6 +356,82 @@ void main() {
       );
     });
   });
+
+  // The hard acceptance for `isCashFlow`: over every money row the three corpus
+  // files really contain, the answer must be false on exactly the card-side rows
+  // and true on every other one. The table below was produced by running the
+  // predicate over those literals, then checked row by row against the SMS text —
+  // it is a snapshot for the *regression*, not the evidence the predicate was
+  // designed from. If a row flips, the predicate is wrong: fix it, do not edit
+  // the expectation.
+  group('cash flow, over the real corpus', () {
+    const List<(String, bool)> rows = <(String, bool)>[
+    ('Rs.100.00 spent on ICICI Bank Credit Card XX1234 on 07-Dec-26. Avl Lmt: Rs.99,900.00. To block card call 18001080.', false),
+    ('ICICI Bank Credit Card XX1234: Rs 1,499.00 spent at AMAZON on 07-Dec-26. Available Credit Limit: INR 98,401.00', false),
+    ('Your ICICI Bank Credit Card XX1234 has been used for a transaction of Rs.100 at SWIGGY. Available limit is Rs 99900.', false),
+    ('ICICI Bank Credit Card XX1234: Payment of Rs.6,000.00 received. Total Amount Due is now Rs.2,000.00.', false),
+    ('ICICI Bank Acct XX123 debited Rs.500.00 on 07-Dec-26. UPI:9876543210@ybl. Avl Bal: Rs.12,345.67.', true),
+    ('Slice: You paid Rs.500 to Slice Card. Available limit: Rs.24,500', false),
+    ('Your Slice Card has been used for Rs.250 at AMAZON. Available limit: Rs.24,250.', false),
+    ('Your Equitas Bank A/c XX1234 debited Rs.100.00 on 07-12-26. Avl Bal Rs.5,000.00.', true),
+    ('Equitas Bank: Rs.250.00 debited from A/c XX1234 via UPI. Avl Bal: Rs.4,750.00', true),
+    ('IDFC FIRST Bank: Rs.250.00 debited from A/c XX4321 on 07-12-26. Avl Bal: Rs.10,000.00.', true),
+    ('IDFC FIRST Bank Credit Card XX9999: Rs.1,200 spent at FLIPKART. Available Limit: Rs.38,800.', false),
+    ('Indian Bank: Rs.500 debited from your A/c XX1234 on 07-12-2026. Bal: Rs.4,500.', true),
+    ('INDIAN BANK: Your a/c XX1234 credited with Rs.10,000.00 on 07-12-26. Bal: Rs.14,500.00', true),
+    ('Amazon Pay ICICI Bank Credit Card XX1234: Rs.300 spent at Amazon. Available credit limit: Rs.9,700.', false),
+    ('RBL Bank Credit Card XX5678: Rs.999.00 spent at MYNTRA. Available Limit Rs.49,001.00.', false),
+    ('RBL Bank Credit Card XX5678: Payment of Rs.5,000 received. Total Amount Due Rs.1,000.', false),
+    ('Kotak Bank: Rs.800 debited from your Kotak account XX5678 on 07-12-26. Available Balance: Rs.5,400.', true),
+    ('Kotak Mahindra Bank: Rs.1,500.00 credited to your account XX5678. Balance: Rs.6,900.00', true),
+    ('Rs.200 paid to MobiKwik wallet from your ICICI Bank account. Wallet balance: Rs.350.', true),
+    ('MobiKwik: Rs.500.00 received in your wallet from UPI. Wallet balance Rs.850.', true),
+    ('Amazon Pay: Rs.150 credited to your Amazon Pay balance. Balance: Rs.1,150.', true),
+    ('Rs.200 debited from your Amazon Pay balance for your order.', true),
+    ('Rs.100 paid to swiggy@ybl via UPI. UPI Ref 123456789012.', true),
+    ('You have received Rs.50 from ravi@oksbi via UPI.', true),
+    ('Rs 1,899.00 spent on your YES BANK Card XX8820 at FLIPKART on 26-Nov-26. Available limit Rs 58,100.00. Pay now to avoid late fee.', false),
+    ('Rs.100.00 spent on ICICI Bank Credit Card XX1234 on 07-Dec-26. Available limit: Rs.99,900.00 (credit limit Rs.1,00,000.00).', false),
+    ('AMAZON PAY IN E COMMERC refund of Rs 799.28 credited to your ICICI Bank Credit Card XX5005 on 05-DEC-26.', false),
+    ('INR 700.00 spent using ICICI Bank Card XX5005 on 09-Dec-26 on AMAZON PAY IN E. Avl Limit: INR 1,16,125.69. If not you, call 1800 2662/SMS BLOCK 5005 to 9215676766.', false),
+    ('INR 162.00 spent using ICICI Bank Card XX5005 on 06-Dec-26 on RAZ*Swiggy. Avl Limit: INR 1,17,056.69.', false),
+    ('Dear Customer, We have received a payment of INR 5223.00 with Receipt ID pay_U7IdROmBqAEZju, on 03-Dec-2026 against your Loan A/C no. 13143062 Credit Saison', true),
+    ('Repayment of Rs.200 received for the slice credit card. The amount has been credited to your card account - slice', false),
+    ('INR 700.00 spent using ICICI Bank Card XX5005 on 09-Dec-26. Avl Limit: INR 1,16,125.69.', false),
+    ('Rs 500 debited from your ICICI Bank A/c XX3202', true),
+    ('Payment of Rs 500 received on your ICICI Credit Card XX5005. Thank you.', false),
+    ('Rs 500 debited from A/c XX3202 towards ICICI Credit Card XX5005 payment', true),
+    ('Payment of Rs 500 received on your ICICI Credit Card XX5005', false),
+    ('Payment of Rs 700 received on your ICICI Credit Card XX5005', false),
+    ('We have received a payment of INR 5223.00 against your Loan A/C no. 13143062', true),
+    ('Your SBI account XX4409 has been debited by Rs 4,200.00 on 22Nov26 towards SIP AUTOPAY (MUTUAL FUND).', true),
+    ];
+
+    test('names the right side of every money row', () {
+      int bank = 0;
+      int card = 0;
+      final List<String> flipped = <String>[];
+      for (final (String body, bool expected) in rows) {
+        final bool actual = isCashFlow(body);
+        if (actual != expected) flipped.add('${expected ? "bank" : "card"} → $actual: $body');
+        if (actual) {
+          bank++;
+        } else {
+          card++;
+        }
+      }
+      expect(flipped, isEmpty, reason: 'rows that changed side: ${flipped.join(" | ")}');
+      expect(bank + card, rows.length);
+      expect(card, 20, reason: 'the card-side rows in the corpus');
+      expect(bank, 19, reason: 'everything else that moved money');
+    });
+
+    test('every row in the table still parses as money', () {
+      for (final (String body, bool _) in rows) {
+        expect(parse(body), isNotNull, reason: 'not a money row: $body');
+      }
+    });
+  });
 }
 
 /// Cases taken from real messages on the owner's phone (Dec 2026). Each one was

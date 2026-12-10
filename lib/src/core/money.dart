@@ -230,6 +230,70 @@ const List<String> _walletBrands = <String>[
   'mobikwik', 'amazon pay', 'paytm', 'freecharge', 'phonepe wallet', 'jiowallet',
 ];
 
+/// Is this message a movement of money into or out of a BANK account, as
+/// opposed to a card-side event?
+///
+/// Without this, the ledger's "net" cannot be computed. The bank debit that pays
+/// a card bill and the card's own confirmation of that payment are stored
+/// identically — both `card_payment | credit_card | debit | 6000` — because
+/// [instrumentOf] returns `credit_card` on its first test whenever the body says
+/// "credit card", and the very commonest Indian bill SMS is
+/// `Rs 6,000 debited from A/c XX4321 towards credit card payment`. So neither the
+/// instrument nor the kind can tell the two apart, and counting one of them as
+/// spending makes a card payment look like a spree while counting neither leaves
+/// the money out of "net" entirely.
+///
+/// The rule, in the order the evidence has to be weighed:
+///
+///  * A bank account named by its own digits (`A/c XX3202`, `account XX5678`,
+///    `Loan A/C no. 13143062`) settles it: money moved in or out of that
+///    account. This is checked *before* any card word, because the standard
+///    card-bill payment names both.
+///  * An ATM, or a cash withdrawal, is money out of an account.
+///  * An available/credit limit is quoted only on card-side messages, and it is
+///    the only marker on a brand-only card that never says "credit card"
+///    (`YES BANK Card XX8820`), so it decides the card side.
+///  * "credit card", a card account/statement, a co-branded card name, or a card
+///    tail then settle the card side.
+///  * Otherwise the message is treated as bank-side: an unattributable debit is
+///    money that may have left the bank, and leaving it out would hide it.
+bool isCashFlow(String body) {
+  final String low = body.toLowerCase();
+
+  // Own-account reference. `card account` and `A/c` inside `card A/c` are
+  // excluded by the digit requirement: this only matches a tail or a number.
+  if (_bankAccountRe.hasMatch(low)) return true;
+  if (RegExp(r'\bbank\b[^.]{0,20}\baccount\b').hasMatch(low)) return true;
+
+  // Cash out of an ATM is a bank movement even when the message names the
+  // debit card that opened it.
+  if (RegExp(r'\batm\b|\bcash\s+withdrawal\b|\bwithdrawn\b').hasMatch(low)) return true;
+
+  // A card limit is the one thing only a card message carries.
+  if (availableLimitOf(body) != null) return false;
+
+  if (RegExp(r'credit[\s-]*card').hasMatch(low)) return false;
+  // Debt branded cards whose name carries no "credit card" words.
+  if (RegExp(r'\b(?:slice|one\s*card|onecard|simpl|cred|fibe|uni\s+card)\b').hasMatch(low) &&
+      RegExp(r'\bcard\b').hasMatch(low)) {
+    return false;
+  }
+  if (RegExp(r'\bcard\s+(?:account|statement)\b').hasMatch(low)) return false;
+  // "Card XX8820": a named card with a tail, and no account of ours in the text.
+  if (RegExp(r'\bcard\b[^.]{0,16}(?:xx+|\*{2,}|ending\s*(?:with\s*)?)\s*\d{4}\b').hasMatch(low)) {
+    return false;
+  }
+  return true;
+}
+
+/// A bank account named by its own number: `A/c XX3202`, `Acct XX123`,
+/// `account XX5678`, `Loan A/C no. 13143062`.
+final RegExp _bankAccountRe = RegExp(
+  r'\b(?:a/c|ac|acct|account)\s*(?:no\.?|number)?\s*[:#]?\s*'
+  r'(?:ending\s*(?:with\s*)?|xx+|\*{2,}|\.{2,})?\s*\d{2,}\b',
+  caseSensitive: false,
+);
+
 /// Language that asks for money rather than reporting it.
 ///
 /// "kindly ignore if already paid" is the giveaway: the sender cannot know whether
@@ -623,6 +687,7 @@ class Transaction {
     this.dueAmount,
     this.ref,
     this.raw,
+    this.cashFlow = true,
   });
 
   /// `debit` = money left the user, `credit` = money arrived.
@@ -650,6 +715,11 @@ class Transaction {
 
   /// Total amount due on a card. Never a spend.
   final double? dueAmount;
+
+  /// Whether this message moved money into or out of a **bank account**, as
+  /// opposed to reporting a card-side event. See [isCashFlow] for why the
+  /// instrument and the kind cannot answer this.
+  final bool cashFlow;
 
   final int occurredAt;
   final String? ref;
@@ -777,6 +847,7 @@ Transaction? extractTransaction(
     occurredAt: occurred,
     ref: _txnRefRe.firstMatch(body)?.group(1),
     raw: body.length > 500 ? body.substring(0, 500) : body,
+    cashFlow: isCashFlow(body),
   );
 }
 

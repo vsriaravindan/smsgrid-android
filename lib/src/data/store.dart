@@ -19,12 +19,14 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart' as sql;
 
 import '../core/cards.dart';
+import '../core/day_bucket.dart';
 import '../core/extract.dart';
+import '../core/money.dart' show isCashFlow;
 import '../core/rules.dart';
 import '../core/sort.dart';
 
 /// Schema version. Bump this *and* add a branch to [_migrate] for every change.
-const int kSchemaVersion = 8;
+const int kSchemaVersion = 9;
 
 /// Default page size for the inbox. Big enough to fill a tall screen, small
 /// enough that the first frame is not blocked behind a ten-thousand-row query.
@@ -84,7 +86,12 @@ class Store {
     // Version 7 adds no columns, so the v6 shape is the current shape. There is
     // nothing to repair on an empty database: the fold in [_applyV7] exists for
     // rows an older build minted, and a fresh install has none.
+    //
+    // Version 9's column is added the same way rather than by editing the v6
+    // literal, so a fresh install and an upgraded one end up with a schema built
+    // by the same code. Its backfill finds no rows here and does nothing.
     await createV6Schema(db);
+    await _applyV9(db);
   }
 
   /// The version 1 shape, byte for byte.
@@ -751,6 +758,64 @@ class Store {
     });
   }
 
+  /// Version 9: whether a money event moved money through a bank account.
+  ///
+  /// `ledgerSummary()` computed `net = credit - debit` over `kind = 'spend'` rows
+  /// only, so a card bill payment, a loan instalment and an ATM withdrawal — the
+  /// three largest things that happen to a bank balance — never reached it, and
+  /// the Money tab printed a wrong "net" beside a correct breakdown.
+  ///
+  /// No formula over the columns that already exist can fix that. Both halves of
+  /// one card payment are stored identically (`card_payment | credit_card |
+  /// debit | 6000`): the bank's "Rs 6,000 debited from A/c XX4321 towards credit
+  /// card payment" reads as a *card* event because `instrumentOf` returns
+  /// `credit_card` on its first test whenever the body says "credit card". Only
+  /// the message text tells them apart, so the answer is materialised as a column
+  /// and the text is read once, here, for the rows already on the phone.
+  static Future<void> _applyV9(sql.Database db) async {
+    final List<Map<String, Object?>> columns =
+        await db.rawQuery('PRAGMA table_info(transactions)');
+    final bool hasColumn =
+        columns.any((Map<String, Object?> c) => c['name'] == 'cash_flow');
+    if (!hasColumn) {
+      await db.execute(
+        'ALTER TABLE transactions ADD COLUMN cash_flow INTEGER NOT NULL DEFAULT 1',
+      );
+    }
+
+    // Backfill from the source SMS. Reading `raw` would be tempting and wrong:
+    // `raw` is the parser's own 500-character copy, and a row written by a
+    // version that never populated it is indistinguishable from a real empty
+    // body. The message is the truth the row came from.
+    await db.transaction<void>((sql.Transaction txn) async {
+      final List<Map<String, Object?>> rows = await txn.rawQuery('''
+        SELECT t.id AS id, m.body AS body
+          FROM transactions t
+          JOIN messages m ON m.id = t.message_id
+      ''');
+      final List<int> cardSide = <int>[];
+      for (final Map<String, Object?> row in rows) {
+        final String? body = row['body'] as String?;
+        // An orphan row has no message to read. Leave it at the default: money
+        // that cannot be attributed is treated as bank-side, never hidden.
+        if (body == null) continue;
+        if (!isCashFlow(body)) cardSide.add((row['id']! as num).toInt());
+      }
+      const int chunk = 400;
+      for (int start = 0; start < cardSide.length; start += chunk) {
+        final List<int> slice = cardSide.sublist(
+          start,
+          start + chunk > cardSide.length ? cardSide.length : start + chunk,
+        );
+        await txn.rawUpdate(
+          'UPDATE transactions SET cash_flow = 0 '
+          'WHERE id IN (${List<String>.filled(slice.length, '?').join(',')})',
+          slice,
+        );
+      }
+    });
+  }
+
   static Future<void> _migrate(sql.Database db, int from, int to) async {
     if (from < 2) await _applyV2(db);
     if (from < 3) await _applyV3(db);
@@ -759,6 +824,7 @@ class Store {
     if (from < 6) await _applyV6(db);
     if (from < 7) await _applyV7(db);
     if (from < 8) await _applyV8(db);
+    if (from < 9) await _applyV9(db);
   }
 
   // -------------------------------------------------------------------------
@@ -935,6 +1001,10 @@ class Store {
         'due_amount': t.dueAmount,
         'occurred_at': t.occurredAt,
         'raw': t.raw,
+        // Written here, not derived later: the raw text can always be re-read,
+        // but a read path that recomputed this per query would parse every body
+        // again on every screen. See [_applyV9] for what the column means.
+        'cash_flow': t.cashFlow ? 1 : 0,
       });
     }
 
@@ -1148,13 +1218,26 @@ class Store {
   /// When to fire the alarm. A day before, never one second after the due
   /// instant, and never in the past — an alarm in the past is a notification
   /// that fires the moment the phone boots.
+  ///
+  /// A bill that arrives already due within the hour is the case this used to
+  /// lose: it asked for "an hour from now" and, finding the due instant inside
+  /// that hour, answered null — so the reminder was stored, listed, and never
+  /// armed. Anything still in the future now gets a minute from now instead, which
+  /// fires once and is not lost. Null is reserved for a due instant already gone.
   static int? _notifyAt(int? dueAt, int now) {
     if (dueAt == null) return null;
+    if (dueAt <= now) return null;
     final int dayBefore = dueAt - 24 * 60 * 60 * 1000;
     if (dayBefore > now) return dayBefore;
     final int soon = now + 60 * 60 * 1000;
-    return dueAt > soon ? soon : null;
+    if (dueAt > soon) return soon;
+    return now + 60 * 1000;
   }
+
+  /// Exposed for `test/reminder_test.dart`, which is a pure-logic test and has no
+  /// SQLite to ingest a reminder through.
+  @visibleForTesting
+  static int? notifyAt(int? dueAt, int now) => _notifyAt(dueAt, now);
 
   /// Pull the brand out of a reminder title ("HDFC Bank payment — ₹4,200").
   static String? _issuerOf(String? title) {
@@ -1538,6 +1621,15 @@ class Store {
     ''', <Object?>[nowMs]);
   }
 
+  /// Totals for the Money tab.
+  ///
+  /// `debit`, `credit`, `card_payments` and `loan_payments` are the breakdown the
+  /// screen already prints, unchanged. `net` is kept so the current UI keeps
+  /// working, but it is **not the truth**: it subtracts only `kind = 'spend'`, so
+  /// a card bill payment, an EMI and an ATM withdrawal all vanish from it.
+  /// `cash_net` is the figure that is right — money in minus money out of the
+  /// accounts themselves, ignoring card-side echoes of a movement the bank
+  /// already reported. See [isCashFlow].
   Future<Map<String, Object?>> ledgerSummary({int? sinceMs}) async {
     final String where = sinceMs != null ? 'WHERE occurred_at >= ?' : '';
     final List<Object?> args = sinceMs != null ? <Object?>[sinceMs] : <Object?>[];
@@ -1546,6 +1638,10 @@ class Store {
              COALESCE(SUM(CASE WHEN direction = 'credit' THEN amount END), 0) AS credit,
              COALESCE(SUM(CASE WHEN kind = 'card_payment' THEN amount END), 0) AS card_payments,
              COALESCE(SUM(CASE WHEN kind = 'loan_payment' THEN amount END), 0) AS loan_payments,
+             COALESCE(SUM(CASE WHEN kind = 'withdrawal' THEN amount END), 0) AS withdrawals,
+             COALESCE(SUM(CASE WHEN cash_flow = 1 AND direction = 'credit' THEN amount
+                               WHEN cash_flow = 1 THEN -amount
+                               ELSE 0 END), 0) AS cash_net,
              COUNT(*) AS count
         FROM transactions $where
     ''', args);
@@ -1557,22 +1653,46 @@ class Store {
       'credit': credit,
       'card_payments': (row['card_payments'] as num?)?.toDouble() ?? 0,
       'loan_payments': (row['loan_payments'] as num?)?.toDouble() ?? 0,
+      'withdrawals': (row['withdrawals'] as num?)?.toDouble() ?? 0,
       'net': credit - debit,
+      'cash_net': (row['cash_net'] as num?)?.toDouble() ?? 0,
       'count': (row['count'] as int?) ?? 0,
     };
   }
 
   /// Debits grouped by day, for the spend chart. Ascending, gaps omitted.
+  ///
+  /// `day` is the **local** day start, not the UTC one. Flooring in SQL
+  /// (`occurred_at / 86400000 * 86400000`) rounds to UTC midnight, and every
+  /// screen that reads this keys on local midnight — so on India time a spend at
+  /// 02:00 landed in yesterday's bar, and today's bar stayed empty until 05:30.
+  /// The bucketing happens in Dart, over rows the query has already narrowed by
+  /// the window, because SQLite does not know the phone's zone.
   Future<List<Map<String, Object?>>> spendByDay({required int sinceMs}) async {
-    return _db.rawQuery('''
-      SELECT occurred_at / 86400000 * 86400000 AS day,
-             COALESCE(SUM(amount), 0) AS amount,
-             COUNT(*) AS count
+    final List<Map<String, Object?>> rows = await _db.rawQuery('''
+      SELECT occurred_at, amount
         FROM transactions
        WHERE kind = 'spend' AND occurred_at >= ?
-       GROUP BY day
-       ORDER BY day ASC
+       ORDER BY occurred_at ASC
     ''', <Object?>[sinceMs]);
+    final Map<int, double> amountByDay = <int, double>{};
+    final Map<int, int> countByDay = <int, int>{};
+    for (final Map<String, Object?> row in rows) {
+      final int at = (row['occurred_at'] as num?)?.toInt() ?? 0;
+      final double amount = (row['amount'] as num?)?.toDouble() ?? 0;
+      final int day = localDayStartMs(at);
+      amountByDay[day] = (amountByDay[day] ?? 0) + amount;
+      countByDay[day] = (countByDay[day] ?? 0) + 1;
+    }
+    final List<int> days = amountByDay.keys.toList()..sort();
+    return <Map<String, Object?>>[
+      for (final int day in days)
+        <String, Object?>{
+          'day': day,
+          'amount': amountByDay[day],
+          'count': countByDay[day],
+        },
+    ];
   }
 
   /// The account balance named in the most recent message that reported one.
@@ -2325,10 +2445,17 @@ class Store {
     return rows.length;
   }
 
+  /// Erase everything this app holds — messages and the ledger built from them.
+  ///
+  /// Children before parents: the card ledger used to be left behind entirely, so
+  /// "delete all data" emptied the inbox and kept a card and its bill, which then
+  /// rendered a debt with no message behind it.
   Future<void> clearAll({bool includeRules = false}) async {
     await _db.transaction((sql.Transaction txn) async {
       final List<String> tables = <String>[
-        'codes', 'transactions', 'reminders', 'deliveries', 'messages', 'threads',
+        'codes', 'deliveries', 'reminders', 'transactions',
+        'card_payments', 'card_bills', 'cards',
+        'messages', 'threads',
         if (includeRules) 'user_rules',
       ];
       for (final String table in tables) {

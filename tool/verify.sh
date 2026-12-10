@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# One gate for every change: analyze, tests, Kotlin, and the release manifest's
+# permissions. Run from the repo root. Exits non-zero on the first failure.
+#
+# The INTERNET check is not decoration: "no network code" is the app's central
+# privacy promise, and a transitive dependency can add the permission without
+# anyone typing it.
+set -uo pipefail
+
+export PATH="/home/ubuntu/flutter/bin:$PATH"
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
+export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}"
+
+FAILED=0
+step() { printf '\n=== %s ===\n' "$1"; }
+fail() { printf 'FAIL: %s\n' "$1"; FAILED=1; }
+
+step "flutter analyze"
+if flutter analyze; then echo "ok"; else fail "analyze"; fi
+
+step "flutter test"
+if flutter test; then echo "ok"; else fail "tests"; fi
+
+step "kotlin compile"
+if (cd android && ./gradlew compileReleaseKotlin -q); then echo "ok"; else fail "kotlin"; fi
+
+step "release manifest permissions"
+# aapt2 reads whichever apk was built last; if none exists, say so rather than pass.
+APK="$(ls -1 build/app/outputs/flutter-apk/app-release*.apk 2>/dev/null | head -1)"
+if [ -z "$APK" ]; then
+  echo "skip: no release apk built yet (run 'flutter build apk --release')"
+else
+  AAPT="$(ls -1 "$ANDROID_HOME"/build-tools/*/aapt2 2>/dev/null | tail -1)"
+  PERMS="$("$AAPT" dump permissions "$APK" 2>/dev/null)"
+  echo "$PERMS"
+  if echo "$PERMS" | grep -qi 'android.permission.INTERNET'; then
+    fail "release manifest declares INTERNET - the app promises no network"
+  else
+    echo "ok: no INTERNET permission"
+  fi
+fi
+
+printf '\n=== %s ===\n' "$([ "$FAILED" -eq 0 ] && echo PASS || echo FAILED)"
+exit "$FAILED"

@@ -7,12 +7,24 @@ library;
 // separate change from this one; suppressing it locally keeps `analyze`
 // honest about everything else.
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import '../app_state.dart';
 import '../core/role_outcome.dart';
 import '../core/rules.dart' as core;
 import 'design.dart';
 import 'shell.dart';
+
+/// The one-line footer that tells the owner which build they are running.
+///
+/// Kept as a pure function so the version test can check the string without
+/// mounting a screen. [version] is null when the platform has not answered yet,
+/// and the footer then prints no number at all: a wrong version is worse than no
+/// version, which is exactly what the hardcoded "1.1.0" did on a 1.6.0 build.
+String buildVersionFooter(String? version) {
+  final String label = (version == null || version.isEmpty) ? 'SMSGrid' : 'SMSGrid $version';
+  return '$label · MIT · a rebuild of Microsoft SMS Organizer, which retires 17 January 2027.';
+}
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.state});
@@ -37,10 +49,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
   core.Classification? _testResult;
   bool _showRules = false;
 
+  /// The version this build actually has, read from the platform.
+  ///
+  /// Null while loading and if the platform cannot answer — the footer then
+  /// drops the number rather than printing a literal that goes stale the next
+  /// time somebody bumps `pubspec.yaml`. It used to be hardcoded "1.1.0" on a
+  /// 1.6.0 build, so the one screen the owner checks to find their version lied.
+  String? _appVersion;
+
   @override
   void initState() {
     super.initState();
     _loadRules();
+    _loadVersion();
+  }
+
+  Future<void> _loadVersion() async {
+    try {
+      final PackageInfo info = await PackageInfo.fromPlatform();
+      if (!mounted) return;
+      final String version = info.version.trim();
+      if (version.isEmpty) return;
+      setState(() => _appVersion = version);
+    } catch (error) {
+      // A build where the platform channel is absent (tests, a stripped host)
+      // shows the footer without a number; it must never crash Settings.
+      debugPrint('version unavailable: $error');
+    }
   }
 
   @override
@@ -696,7 +731,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          'SMSGrid 1.1.0 · MIT · a rebuild of Microsoft SMS Organizer, which retires 17 January 2027.',
+                          buildVersionFooter(_appVersion),
                           style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
                         ),
                       ),

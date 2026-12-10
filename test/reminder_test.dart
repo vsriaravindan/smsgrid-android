@@ -8,6 +8,7 @@ library;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smsgrid/src/core/extract.dart';
+import 'package:smsgrid/src/data/store.dart' show Store;
 
 /// A fixed clock: 6 December 2026, 12:00 UTC.
 final int kNow = DateTime.utc(2026, 12, 6, 12).millisecondsSinceEpoch;
@@ -135,6 +136,45 @@ void main() {
       expect(b, isNotNull);
       // Same issuer, same day → the store folds these into one reminder.
       expect(StoreFingerprint.of(a!), StoreFingerprint.of(b!));
+    });
+  });
+
+  // A reminder that is due inside the hour used to be stored and never armed:
+  // _notifyAt answered null whenever `dueAt` fell inside the next hour, so the
+  // Due tab listed a bill whose alarm did not exist.
+  group('when the alarm is armed', () {
+    const int minute = 60 * 1000;
+
+    test('a bill due in 30 minutes is armed, one minute from now', () {
+      final int dueAt = kNow + 30 * minute;
+      final int? notifyAt = Store.notifyAt(dueAt, kNow);
+      expect(notifyAt, isNotNull,
+          reason: 'a reminder due inside the hour must not be silently dropped');
+      expect(notifyAt, kNow + minute,
+          reason: 'fires once, shortly, rather than never');
+      expect(notifyAt, lessThan(dueAt));
+      expect(notifyAt!, greaterThan(kNow), reason: 'an alarm in the past fires at boot');
+    });
+
+    test('a bill due in 90 minutes is armed no later than its due time', () {
+      final int dueAt = kNow + 90 * minute;
+      final int? notifyAt = Store.notifyAt(dueAt, kNow);
+      expect(notifyAt, isNotNull);
+      expect(notifyAt, lessThanOrEqualTo(dueAt));
+      expect(notifyAt, kNow + 60 * minute,
+          reason: 'inside the day-before window, so it fires an hour from now');
+    });
+
+    test('a bill due in three days is armed the day before', () {
+      final int dueAt = kNow + 3 * 24 * 60 * minute;
+      expect(Store.notifyAt(dueAt, kNow), dueAt - 24 * 60 * minute);
+    });
+
+    test('a bill already past its due instant is not armed', () {
+      expect(Store.notifyAt(kNow - minute, kNow), isNull);
+      expect(Store.notifyAt(kNow, kNow), isNull,
+          reason: 'due exactly now is already gone');
+      expect(Store.notifyAt(null, kNow), isNull);
     });
   });
 }
