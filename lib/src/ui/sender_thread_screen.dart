@@ -1,10 +1,12 @@
-/// One sender's conversation: every stored message from one address.
+/// One sender's conversation: every stored message from one address, both ways.
 ///
 /// The inbox folds a run of messages from one number into a single line; this is
 /// what that line opens. Oldest at the top and newest at the bottom, like every
-/// chat the owner has used, and every bubble is *incoming* — SMSGrid cannot read
-/// the phone's sent folder, so a right-aligned "you" bubble would be inventing
-/// messages the app never saw.
+/// chat the owner has used. Both sides appear, because the phone's sent folder is
+/// read as well as the inbox: the owner's own words sit on the right, since a
+/// one-sided conversation reads as the other person talking to themselves — and
+/// worse, an owner's reply rendered on the left looks like something they never
+/// said being said *to* them.
 library;
 
 // ignore_for_file: deprecated_member_use
@@ -246,7 +248,7 @@ class _SenderThreadScreenState extends State<SenderThreadScreen> {
       itemCount: _rows.length,
       itemBuilder: (BuildContext context, int index) {
         final Map<String, Object?> row = _rows[index];
-        return _SenderBubble(
+        return SenderBubble(
           row: row,
           skin: skin,
           onTap: () => _open(row),
@@ -256,21 +258,40 @@ class _SenderThreadScreenState extends State<SenderThreadScreen> {
   }
 }
 
-/// One incoming message, left-aligned because nothing on the right would be
-/// something this app sent.
-class _SenderBubble extends StatelessWidget {
-  const _SenderBubble({
+/// One message in a conversation, aligned by who wrote it.
+///
+/// Incoming on the left, the owner's own outgoing message on the right. Which
+/// side is a fact about the phone's two folders, not a style choice: rendering an
+/// owner's reply on the left makes it read as something the other person said to
+/// them, which is a wrong app rather than an ugly one.
+///
+/// [onTap] opens the message detail; it is optional so the bubble can be mounted
+/// on its own in a test.
+@visibleForTesting
+class SenderBubble extends StatelessWidget {
+  const SenderBubble({
+    super.key,
     required this.row,
     required this.skin,
-    required this.onTap,
+    this.onTap,
   });
 
   final Map<String, Object?> row;
   final Skin skin;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
+
+  /// True when this row is the owner's own message.
+  ///
+  /// Anything that is not exactly `'out'` is incoming, because the direction
+  /// column has a `'in'` default and older rows predate it: a missing or null
+  /// value must render as an ordinary received message, never as something the
+  /// owner wrote.
+  static bool isOutbound(Map<String, Object?> row) =>
+      (row['direction'] as String?) == 'out';
 
   @override
   Widget build(BuildContext context) {
+    final bool outbound = isOutbound(row);
     final String category = (row['category'] as String?) ?? 'personal';
     final Color accent = skin.categoryColor(category);
     final String body = (row['body'] as String?) ?? '';
@@ -281,8 +302,16 @@ class _SenderBubble extends StatelessWidget {
     // not turn one SMS into a 1,000-character line.
     final double maxWidth = (MediaQuery.sizeOf(context).width * 0.84).clamp(220.0, 620.0);
 
+    // The owner's own bubble is tinted with the accent already in the palette,
+    // quieter than an unread incoming border so the two never read alike. An
+    // outbound row is never "unread" — the owner wrote it — so the category
+    // colour must not leak into its border even if the stored flag were 0.
+    final Color? border = outbound
+        ? skin.accent.withValues(alpha: 0.20)
+        : (unread ? accent.withValues(alpha: 0.32) : null);
+
     return Align(
-      alignment: Alignment.centerLeft,
+      alignment: outbound ? Alignment.centerRight : Alignment.centerLeft,
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: maxWidth),
         child: Padding(
@@ -290,7 +319,7 @@ class _SenderBubble extends StatelessWidget {
           child: Glass(
             radius: 16,
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-            borderColor: unread ? accent.withValues(alpha: 0.32) : null,
+            borderColor: border,
             onTap: onTap,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -302,7 +331,16 @@ class _SenderBubble extends StatelessWidget {
                 const SizedBox(height: 8),
                 Row(
                   children: <Widget>[
-                    CategoryChip(category, dense: true),
+                    // No category chip on an outgoing message: the category is
+                    // this app's guess about what a *sender* is telling the
+                    // owner, and nobody classified the owner's own words.
+                    if (outbound)
+                      Text(
+                        'You',
+                        style: Typo.label(skin.accent, size: 10.5),
+                      )
+                    else
+                      CategoryChip(category, dense: true),
                     if (amount != null) ...<Widget>[
                       const SizedBox(width: 6),
                       // The figure is whatever the extracted money helper sees

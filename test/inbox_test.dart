@@ -5,10 +5,14 @@
 /// how a bubble stamps itself, and how a sender is named. All of those are
 /// top-level functions with no BuildContext, so they are tested directly.
 ///
-/// One widget test at the end boots the real screen against a real in-memory
+/// Two widget tests at the end boot the real screen against a real in-memory
 /// SQLite store (`sqflite_common_ffi`, the `test/store_test.dart` pattern) to
 /// prove that a conversation renders one bubble per stored message — the pure
 /// helpers cannot show that.
+///
+/// The bubble's own direction rules are tested on the widget directly, one
+/// `SenderBubble` at a time. Mounting only the bubble keeps each case to a single
+/// layout pass; a whole screen in a test is what this repo has hung on before.
 library;
 
 // ignore_for_file: deprecated_member_use
@@ -317,6 +321,214 @@ void main() {
           reason: 'the search button has no name a screen reader can read');
       expect(joined, contains('New message'));
       expect(joined, contains('Back'));
+    });
+  });
+
+  // ---------------------------------------------------------------------
+  // The bubble: incoming on the left, the owner's own words on the right
+  // ---------------------------------------------------------------------
+  //
+  // These mount one bubble, never the screen. `SenderThreadScreen` kicks off
+  // real SQLite I/O in initState and needs the runAsync/pump dance below; a
+  // single bubble lays out in one pass and cannot hang.
+  group('SenderBubble direction', () {
+    Widget host(Widget child) => MaterialApp(
+          theme: themeFor(Skin.darkSkin),
+          home: SkinScope(
+            skin: Skin.darkSkin,
+            child: Scaffold(body: child),
+          ),
+        );
+
+    Map<String, Object?> row(String body, {String? direction, int read = 1}) =>
+        <String, Object?>{
+          'body': body,
+          'category': 'transaction',
+          'received_at': DateTime.now().millisecondsSinceEpoch,
+          'direction': ?direction,
+          'read': read,
+        };
+
+    // `themeFor` + `SkinScope` + a 390-wide phone, so `MediaQuery.sizeOf` gives
+    // the bubble a real window rather than the 800x600 test default.
+    Widget twoBubbles(Map<String, Object?> incoming, Map<String, Object?> outgoing) =>
+        host(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              SenderBubble(row: incoming, skin: Skin.darkSkin),
+              SenderBubble(row: outgoing, skin: Skin.darkSkin),
+            ],
+          ),
+        );
+
+    testWidgets('an outgoing row sits right of an incoming one', (WidgetTester tester) async {
+      // A real phone width, because the bubble caps itself against
+      // `MediaQuery.sizeOf` and the 800x600 test default would make both bubbles
+      // hit the same cap and the geometry meaningless.
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(twoBubbles(
+        row('Your HDFC card was used for ₹249 at SWIGGY.', direction: 'in'),
+        row('yes, paid it yesterday', direction: 'out'),
+      ));
+
+      // Measured on the `Glass` the bubble is built from, not on the Text: the
+      // text is only as wide as its own words, so a short outgoing reply could
+      // sit left of a long incoming one while the bubble itself is right-pinned.
+      // That is exactly what the first version of this test got wrong.
+      final Rect inRect = tester.getRect(find.byType(Glass).first);
+      final Rect outRect = tester.getRect(find.byType(Glass).last);
+      expect(outRect.left, greaterThan(inRect.left),
+          reason: 'the owner\'s own words must not start where the other person\'s do');
+      expect(outRect.right, greaterThan(inRect.right));
+
+      // And the alignment itself, so a future full-width child cannot make the
+      // geometry pass while the bubble is still pinned left.
+      final List<Align> aligns =
+          tester.widgetList<Align>(find.ancestor(of: find.text('yes, paid it yesterday'), matching: find.byType(Align))).toList();
+      expect(aligns.any((Align a) => a.alignment == Alignment.centerRight), isTrue);
+    });
+
+    testWidgets('only the incoming row carries a category chip', (WidgetTester tester) async {
+      await tester.pumpWidget(twoBubbles(
+        row('Your HDFC card was used for ₹249 at SWIGGY.', direction: 'in'),
+        row('yes, paid it yesterday', direction: 'out'),
+      ));
+
+      expect(find.byType(CategoryChip), findsOneWidget);
+      expect(find.widgetWithText(CategoryChip, 'Transaction'), findsOneWidget);
+      // The outgoing bubble says who wrote it instead, in the palette's accent.
+      expect(find.text('You'), findsOneWidget);
+      expect(find.byType(SenderBubble), findsNWidgets(2));
+    });
+
+    testWidgets('an incoming row is unchanged: left-aligned with its chip',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(host(
+        SenderBubble(
+          row: row('Your HDFC card was used for ₹249 at SWIGGY.', direction: 'in', read: 0),
+          skin: Skin.darkSkin,
+        ),
+      ));
+
+      final List<Align> aligns =
+          tester.widgetList<Align>(find.ancestor(of: find.byType(Glass), matching: find.byType(Align))).toList();
+      expect(aligns.any((Align a) => a.alignment == Alignment.centerLeft), isTrue);
+      expect(find.byType(CategoryChip), findsOneWidget);
+      // The unread border is still the category colour, as it was before.
+      final Glass glass = tester.widget<Glass>(find.byType(Glass));
+      expect(glass.borderColor, Skin.darkSkin.categoryColor('transaction').withValues(alpha: 0.32));
+    });
+
+    testWidgets('a row with a null direction is treated as incoming',
+        (WidgetTester tester) async {
+      // Every row written before the sent folder was read has no direction, and
+      // most of the owner's history is those rows: guessing "out" for them would
+      // re-render years of received messages as the owner's own replies.
+      await tester.pumpWidget(host(
+        SenderBubble(
+          row: row('Your HDFC card was used for ₹249 at SWIGGY.', read: 0),
+          skin: Skin.darkSkin,
+        ),
+      ));
+
+      expect(SenderBubble.isOutbound(<String, Object?>{'direction': null}), isFalse);
+      final List<Align> aligns =
+          tester.widgetList<Align>(find.ancestor(of: find.byType(Glass), matching: find.byType(Align))).toList();
+      expect(aligns.any((Align a) => a.alignment == Alignment.centerLeft), isTrue);
+      expect(find.byType(CategoryChip), findsOneWidget);
+      expect(find.text('You'), findsNothing);
+    });
+
+    testWidgets('an outgoing row has no unread border even with read = 0',
+        (WidgetTester tester) async {
+      // The sweep writes read = 1 for the sent folder, but a bubble must not
+      // depend on that: an outgoing row showing the unread emphasis would tell
+      // the owner they have an unread message from themselves.
+      await tester.pumpWidget(host(
+        SenderBubble(
+          row: row('yes, paid it yesterday', direction: 'out', read: 0),
+          skin: Skin.darkSkin,
+        ),
+      ));
+
+      final Glass glass = tester.widget<Glass>(find.byType(Glass));
+      expect(glass.borderColor, isNot(Skin.darkSkin.categoryColor('transaction').withValues(alpha: 0.32)));
+      expect(glass.borderColor!.a, lessThan(0.25));
+    });
+
+    testWidgets('the screen shows both sides of a conversation',
+        (WidgetTester tester) async {
+      late Store store;
+      late AppState state;
+      await tester.runAsync(() async {
+        store = await Store.open(path: inMemoryDatabasePath);
+        addTearDown(store.close);
+        final RulesEngine engine =
+            RulesEngine.fromJsonString(File('assets/rules.json').readAsStringSync());
+        final int base = DateTime.now().millisecondsSinceEpoch - 2 * kHour;
+        await store.ingest(
+          externalId: 'sms_1',
+          sender: 'VM-HDFCBK',
+          body: 'Card used for ₹249 at SWIGGY.',
+          receivedAt: base,
+          engine: engine,
+        );
+        await store.ingest(
+          externalId: 'sent_1',
+          sender: 'VM-HDFCBK',
+          body: 'yes, paid it yesterday',
+          receivedAt: base + 60000,
+          direction: 'out',
+          read: true,
+          engine: engine,
+        );
+        state = AppState(store: store, engine: engine);
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: themeFor(Skin.darkSkin),
+          home: SkinScope(
+            skin: Skin.darkSkin,
+            child: Aurora(
+              child: SenderThreadScreen(
+                state: state,
+                address: 'VM-HDFCBK',
+              ),
+            ),
+          ),
+        ),
+      );
+
+      for (int i = 0; i < 8; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+
+      // The stored 'out' row reaches the screen as the owner's bubble: two
+      // bubbles, exactly one chip, and the "You" label on the reply.
+      expect(find.byType(SenderBubble), findsNWidgets(2));
+      expect(find.byType(CategoryChip), findsOneWidget);
+      expect(find.text('You'), findsOneWidget);
+      expect(find.text('yes, paid it yesterday'), findsOneWidget);
+
+      // Measured on each bubble's surface, not on its text: a short reply's text
+      // is narrower than a long alert's, so text geometry proves nothing about
+      // which side the bubble was pinned to.
+      final Finder bubbles = find.descendant(
+        of: find.byType(SenderBubble),
+        matching: find.byType(Glass),
+      );
+      final Rect inRect = tester.getRect(bubbles.first);
+      final Rect outRect = tester.getRect(bubbles.last);
+      expect(outRect.left, greaterThan(inRect.left));
+      expect(outRect.right, greaterThan(inRect.right));
     });
   });
 
