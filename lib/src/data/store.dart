@@ -1986,10 +1986,14 @@ class Store {
     String address, {
     int limit = 500,
   }) async {
+    // Filtered like every other list: without the live condition, hiding a message
+    // then opening its sender's conversation brought it straight back. The inbox
+    // said it was gone and one tap said it was not, which is worse than not hiding
+    // it at all — the owner cannot tell which screen to believe.
     return _db.rawQuery(
       'SELECT m.*, t.address AS thread_address FROM messages m '
       'LEFT JOIN threads t ON t.id = m.thread_id '
-      'WHERE m.sender = ? '
+      'WHERE m.sender = ? AND ${_Live.whereOn('m')} '
       'ORDER BY m.received_at ASC, m.id ASC LIMIT ?',
       <Object?>[address, limit],
     );
@@ -2226,11 +2230,15 @@ class Store {
   }
 
   Future<Map<String, Object?>?> transactionFor(int messageId) async {
-    final List<Map<String, Object?>> rows = await _db.query(
-      'transactions',
-      where: 'message_id = ?',
-      whereArgs: <Object?>[messageId],
-      limit: 1,
+    // Through the live check, like every other read: a hidden message's money is
+    // not money the owner is being shown. It also stops a stale id from surfacing a
+    // figure the Money screen has already dropped.
+    final List<Map<String, Object?>> rows = await _db.rawQuery(
+      'SELECT t.* FROM transactions t '
+      'JOIN messages m ON m.id = t.message_id '
+      'WHERE t.message_id = ? AND ${_Live.whereOn('m')} '
+      'LIMIT 1',
+      <Object?>[messageId],
     );
     return rows.isEmpty ? null : rows.first;
   }

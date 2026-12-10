@@ -136,8 +136,41 @@ void main() {
     });
   });
 
-  group('D7: reads that take a message id filter through the live check', () {
-    test('signalsFor hides nothing but reports only live rows to callers', () async {
+  group('D7: every read filters through the live check', () {
+    test('a hidden message is gone from its sender conversation too', () async {
+      final Store s = await Store.open(path: inMemoryDatabasePath);
+      addTearDown(s.close);
+      final int now = DateTime.now().millisecondsSinceEpoch;
+
+      await s.ingest(
+        externalId: 'sms_1',
+        sender: 'VM-HDFCBK',
+        body: 'Rs 500.00 debited from A/c XX4321 at CAFE. Avl Bal INR 9,500.',
+        receivedAt: now - 60000,
+        engine: engine,
+      );
+      await s.ingest(
+        externalId: 'sms_2',
+        sender: 'VM-HDFCBK',
+        body: 'Rs 700.00 debited from A/c XX4321 at SHOP. Avl Bal INR 8,800.',
+        receivedAt: now,
+        engine: engine,
+      );
+
+      expect(await s.messagesFromSender('VM-HDFCBK'), hasLength(2));
+      final int first = ((await s.db.query('messages',
+              where: 'external_id = ?', whereArgs: <Object?>['sms_1']))
+          .single['id']! as num)
+          .toInt();
+      await s.deleteMessage(first);
+
+      // The inbox says the message is gone, so the conversation must agree. Before
+      // this, one tap into the sender brought it back and the two screens
+      // contradicted each other.
+      expect(await s.messagesFromSender('VM-HDFCBK'), hasLength(1));
+    });
+
+    test('a hidden message has no transaction and no rank signals', () async {
       final Store s = await Store.open(path: inMemoryDatabasePath);
       addTearDown(s.close);
       await s.ingest(
@@ -148,11 +181,14 @@ void main() {
         engine: engine,
       );
       final int id = ((await s.db.query('messages')).single['id']! as num).toInt();
+
+      expect(await s.transactionFor(id), isNotNull);
+      expect(await s.signalsFor(id), isNotNull);
+
       await s.deleteMessage(id);
 
-      // The row is hidden, so nothing that lists messages should surface it. The
-      // signal lookup takes a raw id and is the one place a stale id could still
-      // produce a row.
+      expect(await s.transactionFor(id), isNull,
+          reason: 'the money row went with the message');
       expect(await s.signalsFor(id), isNull,
           reason: 'a hidden message has no rank signals to explain');
     });
