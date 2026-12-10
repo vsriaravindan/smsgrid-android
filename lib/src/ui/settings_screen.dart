@@ -13,6 +13,7 @@ import '../app_state.dart';
 import '../core/role_outcome.dart';
 import '../core/rules.dart' as core;
 import 'design.dart';
+import 'backup_screen.dart';
 import 'senders_screen.dart';
 import 'shell.dart';
 
@@ -58,12 +59,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// 1.6.0 build, so the one screen the owner checks to find their version lied.
   String? _appVersion;
 
-  /// How many senders are blocked, shown on the Privacy row.
-  ///
-  /// Null until the first read lands, so the row can show a dash instead of a
-  /// confident "0" on a screen that is still loading. Re-read after returning
-  /// from the blocked-senders screen, because unblocking there changes it.
-  int? _blockedCount;
+  /// How many senders are blocked, muted or archived, shown on the Senders row.
+  int? _senderFlagCount;
 
   @override
   void initState() {
@@ -74,9 +71,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _loadBlockedCount() async {
-    final List<Map<String, Object?>> rows = await widget.state.store.blockedThreads();
+    final List<Map<String, Object?>> rows = await widget.state.store.sendersWithFlags();
     if (!mounted) return;
-    setState(() => _blockedCount = rows.length);
+    setState(() => _senderFlagCount = rows.length);
   }
 
   Future<void> _openBlockedSenders() async {
@@ -86,6 +83,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     await _loadBlockedCount();
+  }
+
+  Future<void> _openBackup() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => BackupScreen(state: widget.state),
+      ),
+    );
   }
 
   Future<void> _loadVersion() async {
@@ -411,7 +416,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         style: Typo.body(skin.text, size: 13.5,
                             weight: FontWeight.w500)),
                     subtitle: Text(
-                      _blockedCount == 0
+                      (_senderFlagCount ?? 0) == 0
                           ? 'Nobody blocked. A sender you block stops appearing and stops notifying.'
                           : 'Unblocking puts their messages back and stops treating them as spam.',
                       style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
@@ -420,7 +425,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
                         Text(
-                          _blockedCount == null ? '—' : '$_blockedCount',
+                          _senderFlagCount == null ? '—' : '$_senderFlagCount',
                           style: Typo.num(skin.textDim, size: 13,
                               weight: FontWeight.w600),
                         ),
@@ -429,6 +434,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             size: 18, color: skin.textFaint),
                       ],
                     ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                // The app has no recovery path at all except this file. The row
+                // says so in one line rather than making the owner guess whether
+                // their passbook survives a lost phone.
+                Glass(
+                  padding: const EdgeInsets.all(4),
+                  child: ListTile(
+                    onTap: _openBackup,
+                    leading: Icon(Icons.shield_outlined, size: 18, color: skin.textDim),
+                    title: Text('Back up and restore',
+                        style: Typo.body(skin.text, size: 13.5,
+                            weight: FontWeight.w500)),
+                    subtitle: Text(
+                      'One encrypted file. Nothing leaves this phone unless you save it.',
+                      style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                    ),
+                    trailing: Icon(Icons.chevron_right_rounded,
+                        size: 18, color: skin.textFaint),
                   ),
                 ),
                 const SizedBox(height: 18),

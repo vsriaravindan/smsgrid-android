@@ -14,10 +14,13 @@
 /// idempotent), and `external_id` is unique to make repeated imports safe.
 library;
 
+import 'dart:typed_data';
+
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart' as sql;
 
+import 'backup_codec.dart';
 import '../core/cards.dart';
 import '../core/day_bucket.dart';
 import '../core/extract.dart';
@@ -1473,9 +1476,13 @@ class Store {
   /// used to count `deleted = 0` only, which meant blocking a sender emptied the
   /// list and left the counter saying one — the empty state and the header
   /// disagreed about the same database.
-  Future<int> messageCount() async {
+  ///
+  /// [archived] counts the archived list instead of the live one, so the pill's
+  /// badge and the list behind it cannot disagree either.
+  Future<int> messageCount({bool archived = false}) async {
     final List<Map<String, Object?>> rows = await _db.rawQuery(
-      'SELECT COUNT(*) AS n FROM messages WHERE deleted = 0 AND blocked = 0',
+      'SELECT COUNT(*) AS n FROM messages m '
+      'WHERE ${_Filter(archivedOnly: archived).where('m')}',
     );
     return (rows.first['n'] as int?) ?? 0;
   }
@@ -1499,8 +1506,15 @@ class Store {
     String mode = 'smart',
     int limit = kDefaultPageSize,
     int offset = 0,
+    bool archived = false,
   }) async {
-    final _Filter f = _Filter(category: category, unread: unread, starred: starred, search: search);
+    final _Filter f = _Filter(
+      category: category,
+      unread: unread,
+      starred: starred,
+      search: search,
+      archivedOnly: archived,
+    );
     final int now = DateTime.now().millisecondsSinceEpoch;
     final List<Object?> args = <Object?>[now, now, ...f.args, limit, offset];
     final String order = mode == 'newest'
@@ -1536,8 +1550,15 @@ class Store {
     bool? unread,
     bool? starred,
     String? search,
+    bool archived = false,
   }) async {
-    final _Filter f = _Filter(category: category, unread: unread, starred: starred, search: search);
+    final _Filter f = _Filter(
+      category: category,
+      unread: unread,
+      starred: starred,
+      search: search,
+      archivedOnly: archived,
+    );
     final List<Map<String, Object?>> rows = await _db.rawQuery(
       'SELECT COUNT(*) AS n FROM messages m LEFT JOIN threads t ON t.id = m.thread_id '
       'WHERE ${f.where('m')}',
@@ -2697,6 +2718,46 @@ class Store {
     ''');
   }
 
+  /// Every sender with a flag set, for the Senders screen.
+  ///
+  /// One query for muted, archived and blocked together rather than three lists in
+  /// the UI: they are three flags on one row, and a sender can be more than one at
+  /// once. The screen groups them, so the flags travel with the row.
+  ///
+  /// `message_count` counts live rows only. It is there to say how much comes back
+  /// if the owner undoes this, and a message they already hid was never theirs.
+  Future<List<Map<String, Object?>>> sendersWithFlags() async {
+    return _db.rawQuery('''
+      SELECT t.id, t.address, t.name, t.muted, t.archived, t.blocked,
+             t.category, t.last_at,
+             (SELECT COUNT(*) FROM messages m
+               WHERE m.thread_id = t.id AND m.deleted = 0) AS message_count,
+             (SELECT m.body FROM messages m
+               WHERE m.thread_id = t.id AND m.deleted = 0
+               ORDER BY m.received_at DESC, m.id DESC LIMIT 1) AS last_body
+        FROM threads t
+       WHERE t.muted = 1 OR t.archived = 1 OR t.blocked = 1
+       ORDER BY t.last_at DESC, t.id DESC
+    ''');
+  }
+
+  /// Set mute and archive together, for the one sheet that offers both.
+  ///
+  /// Null means "leave this flag alone", which is not the same as false: the
+  /// long-press sheet changes one thing at a time and must not silently unmute a
+  /// sender because the owner tapped Archive.
+  Future<void> setThreadFlags(
+    int threadId, {
+    bool? muted,
+    bool? archived,
+  }) async {
+    final Map<String, Object?> values = <String, Object?>{};
+    if (muted != null) values['muted'] = muted ? 1 : 0;
+    if (archived != null) values['archived'] = archived ? 1 : 0;
+    if (values.isEmpty) return;
+    await _db.update('threads', values, where: 'id = ?', whereArgs: <Object?>[threadId]);
+  }
+
   /// Remove only the seeded demo messages, leaving the user's own inbox alone.
   Future<int> removeDemoData() async {
     final List<Map<String, Object?>> rows = await _db.rawQuery(
@@ -2716,6 +2777,359 @@ class Store {
     });
     await rerank();
     return rows.length;
+  }
+
+  // -------------------------------------------------------------------------
+  // backup / restore
+  // -------------------------------------------------------------------------
+
+  /// The tables a backup carries, parents before children.
+  ///
+  /// Watermarks are deliberately absent: `deviceHighWaterMark` exists so the next
+  /// sweep starts where the last one stopped, and a watermark restored from another
+  /// phone makes this one skip every message that arrived in between. Contact names
+  /// are absent because this app never stores them.
+  static const List<String> kBackupTables = <String>[
+    'threads',
+    'messages',
+    'codes',
+    'transactions',
+    'reminders',
+    'deliveries',
+    'cards',
+    'card_bills',
+    'card_payments',
+    'user_rules',
+  ];
+
+  /// Settings worth carrying: preferences a person would notice losing, and
+  /// nothing device-specific. A biometric lock restored onto a phone with no
+  /// enrolled fingerprint would lock the owner out of their own balances.
+  static const List<String> kBackupSettingKeys = <String>[
+    'theme_mode',
+    'sort_mode',
+    'notify_enabled',
+    'hide_numbers',
+  ];
+
+  /// Everything a backup file carries, as plain JSON-safe maps.
+  ///
+  /// Rows are exported exactly as stored — including `deleted`, `blocked`,
+  /// `starred` and `read` — because a restore that resurrects a message the owner
+  /// hid, or marks unread something they had read, is not a restore.
+  Future<Map<String, Object?>> exportPayload({String appVersion = ''}) async {
+    final Map<String, Object?> tables = <String, Object?>{};
+    for (final String table in kBackupTables) {
+      tables[table] = await _db.query(table);
+    }
+    final List<Map<String, Object?>> settings = await _db.query(
+      'settings',
+      where: 'key IN (${List<String>.filled(kBackupSettingKeys.length, '?').join(',')})',
+      whereArgs: kBackupSettingKeys,
+    );
+    return <String, Object?>{
+      'app': 'smsgrid',
+      'appVersion': appVersion,
+      'schemaVersion': kSchemaVersion,
+      'exportedAt': DateTime.now().toUtc().toIso8601String(),
+      'tables': tables,
+      'settings': settings,
+    };
+  }
+
+  /// Insert a payload's rows into this database. Additive unless [replaceAll].
+  ///
+  /// Returns how many rows were inserted per table, so the UI can say "1,204
+  /// messages restored" instead of a spinner that ends in nothing.
+  ///
+  /// **Restored messages get `external_id = 'restored_<orig>'`.** This is not
+  /// cosmetic. [reconcileDeviceMessages] marks every `sms_%` row it did not see in
+  /// a full sweep as deleted — that is how a message the owner deleted on the phone
+  /// leaves this app. A restore that kept the original `sms_` id would therefore
+  /// have the very next sweep erase the entire restored passbook. The prefix also
+  /// keeps a restored row out of the outbound `sent_` space.
+  ///
+  /// Idempotent because every insert is guarded: messages by external id and by
+  /// the `(sender, received_at, body)` content key the ingest path already uses, so
+  /// a restored row folds into a device copy of the same SMS rather than doubling
+  /// it; children by their own natural keys.
+  Future<Map<String, int>> restorePayload(
+    Map<String, Object?> payload, {
+    bool replaceAll = false,
+  }) async {
+    final Map<String, Object?> tables = (payload['tables'] as Map<String, Object?>?) ?? const <String, Object?>{};
+    final Map<String, int> inserted = <String, int>{for (final String t in kBackupTables) t: 0};
+
+    return _db.transaction<Map<String, int>>((sql.Transaction txn) async {
+      if (replaceAll) {
+        // Children first: card_bills references cards, and every entity table
+        // references a message that is about to disappear.
+        for (final String table in kBackupTables.reversed) {
+          await txn.delete(table);
+        }
+      }
+
+      final Map<int, int> threadIdMap = <int, int>{};
+      final Map<int, int> messageIdMap = <int, int>{};
+
+      for (final Map<String, Object?> row in _rowsOf(tables, 'threads')) {
+        final String address = '${row['address'] ?? ''}';
+        if (address.isEmpty) continue;
+        final List<Map<String, Object?>> found = await txn.query(
+          'threads',
+          columns: <String>['id'],
+          where: 'address = ?',
+          whereArgs: <Object?>[address],
+          limit: 1,
+        );
+        if (found.isNotEmpty) {
+          threadIdMap[(row['id']! as num).toInt()] = (found.first['id']! as num).toInt();
+          continue;
+        }
+        final int newId = await txn.insert('threads', _withoutId(row));
+        threadIdMap[(row['id']! as num).toInt()] = newId;
+        inserted['threads'] = inserted['threads']! + 1;
+      }
+
+      for (final Map<String, Object?> row in _rowsOf(tables, 'messages')) {
+        final String externalId = 'restored_${row['external_id'] ?? row['id']}';
+        final List<Map<String, Object?>> found = await txn.query(
+          'messages',
+          columns: <String>['id'],
+          where: 'external_id = ? OR (sender = ? AND received_at = ? AND body = ?)',
+          whereArgs: <Object?>[
+            externalId,
+            row['sender'],
+            row['received_at'],
+            row['body'],
+          ],
+          limit: 1,
+        );
+        if (found.isNotEmpty) {
+          // Already here — either from an earlier restore or because the device
+          // still has the SMS. Either way the children below must point at the
+          // row that exists, not the one in the file.
+          messageIdMap[(row['id']! as num).toInt()] = (found.first['id']! as num).toInt();
+          continue;
+        }
+        final Map<String, Object?> values = _withoutId(row);
+        values['external_id'] = externalId;
+        final int? mappedThread = threadIdMap[(row['thread_id'] as num?)?.toInt() ?? -1];
+        if (mappedThread != null) values['thread_id'] = mappedThread;
+        final int newId = await txn.insert('messages', values);
+        messageIdMap[(row['id']! as num).toInt()] = newId;
+        inserted['messages'] = inserted['messages']! + 1;
+      }
+
+      // Entity tables: each carries a message_id that must be remapped, and each
+      // has its own natural key so a second restore is a no-op.
+      for (final String table in <String>['codes', 'transactions', 'reminders', 'deliveries']) {
+        for (final Map<String, Object?> row in _rowsOf(tables, table)) {
+          final int? newMessageId = messageIdMap[(row['message_id'] as num?)?.toInt() ?? -1];
+          // A child whose message was not in the payload cannot be attached to
+          // anything. Dropping it is the only honest option; inserting it against
+          // a guessed message would put a bill on a stranger's SMS.
+          if (newMessageId == null) continue;
+          final Map<String, Object?> values = _withoutId(row)..['message_id'] = newMessageId;
+          final String key = table == 'reminders'
+              ? 'message_id = ? AND (fingerprint IS ? OR title IS ?)'
+              : table == 'codes'
+                  ? 'message_id = ? AND code = ?'
+                  : 'message_id = ? AND id = id';
+          final List<Object?> keyArgs = table == 'reminders'
+              ? <Object?>[newMessageId, row['fingerprint'], row['title']]
+              : table == 'codes'
+                  ? <Object?>[newMessageId, row['code']]
+                  : <Object?>[newMessageId];
+          final List<Map<String, Object?>> found = await txn.query(
+            table,
+            columns: <String>['id'],
+            where: key,
+            whereArgs: keyArgs,
+            limit: 1,
+          );
+          if (found.isNotEmpty) continue;
+          await txn.insert(table, values);
+          inserted[table] = inserted[table]! + 1;
+        }
+      }
+
+      final Map<int, int> cardIdMap = <int, int>{};
+      for (final Map<String, Object?> row in _rowsOf(tables, 'cards')) {
+        final List<Map<String, Object?>> found = await txn.query(
+          'cards',
+          columns: <String>['id'],
+          where: 'issuer = ? AND last4 IS ?',
+          whereArgs: <Object?>[row['issuer'], row['last4']],
+          limit: 1,
+        );
+        if (found.isNotEmpty) {
+          cardIdMap[(row['id']! as num).toInt()] = (found.first['id']! as num).toInt();
+          continue;
+        }
+        final int newId = await txn.insert('cards', _withoutId(row));
+        cardIdMap[(row['id']! as num).toInt()] = newId;
+        inserted['cards'] = inserted['cards']! + 1;
+      }
+
+      for (final String table in <String>['card_bills', 'card_payments']) {
+        for (final Map<String, Object?> row in _rowsOf(tables, table)) {
+          final int? newCardId = cardIdMap[(row['card_id'] as num?)?.toInt() ?? -1];
+          if (newCardId == null) continue;
+          final Map<String, Object?> values = _withoutId(row)..['card_id'] = newCardId;
+          final int? newMessageId = messageIdMap[(row['message_id'] as num?)?.toInt() ?? -1];
+          if (newMessageId != null) values['message_id'] = newMessageId;
+          final List<Map<String, Object?>> found = await txn.query(
+            table,
+            columns: <String>['id'],
+            where: table == 'card_bills'
+                ? 'card_id = ? AND cycle_key = ?'
+                : 'card_id = ? AND dedupe_key = ?',
+            whereArgs: <Object?>[
+              newCardId,
+              table == 'card_bills' ? row['cycle_key'] : row['dedupe_key'],
+            ],
+            limit: 1,
+          );
+          if (found.isNotEmpty) continue;
+          await txn.insert(table, values);
+          inserted[table] = inserted[table]! + 1;
+        }
+      }
+
+      for (final Map<String, Object?> row in _rowsOf(tables, 'user_rules')) {
+        final List<Map<String, Object?>> found = await txn.query(
+          'user_rules',
+          columns: <String>['id'],
+          where: 'kind = ? AND pattern = ?',
+          whereArgs: <Object?>[row['kind'], row['pattern']],
+          limit: 1,
+        );
+        if (found.isNotEmpty) continue;
+        await txn.insert('user_rules', _withoutId(row));
+        inserted['user_rules'] = inserted['user_rules']! + 1;
+      }
+
+      for (final Map<String, Object?> row in _rowsOf(payload, 'settings')) {
+        final String? key = row['key'] as String?;
+        if (key == null || !kBackupSettingKeys.contains(key)) continue;
+        await txn.insert('settings', row, conflictAlgorithm: sql.ConflictAlgorithm.replace);
+        inserted['settings'] = (inserted['settings'] ?? 0) + 1;
+      }
+
+      return inserted;
+    });
+  }
+
+  /// How many messages a payload would add, for the "restore 1,204 messages?"
+  /// preview that comes before anything is written.
+  Future<int> previewRestore(Map<String, Object?> payload) async {
+    final List<Map<String, Object?>> rows =
+        _rowsOf((payload['tables'] as Map<String, Object?>?) ?? const <String, Object?>{}, 'messages');
+    int missing = 0;
+    for (final Map<String, Object?> row in rows) {
+      final List<Map<String, Object?>> found = await _db.query(
+        'messages',
+        columns: <String>['id'],
+        where: 'external_id = ? OR (sender = ? AND received_at = ? AND body = ?)',
+        whereArgs: <Object?>[
+          'restored_${row['external_id'] ?? row['id']}',
+          row['sender'],
+          row['received_at'],
+          row['body'],
+        ],
+        limit: 1,
+      );
+      if (found.isEmpty) missing++;
+    }
+    return missing;
+  }
+
+  static List<Map<String, Object?>> _rowsOf(Map<String, Object?> tables, String name) {
+    final Object? raw = tables[name];
+    if (raw is! List) return const <Map<String, Object?>>[];
+    return <Map<String, Object?>>[
+      for (final Object? row in raw)
+        if (row is Map) Map<String, Object?>.from(row),
+    ];
+  }
+
+  /// A row without its primary key, so SQLite assigns a new one.
+  static Map<String, Object?> _withoutId(Map<String, Object?> row) {
+    final Map<String, Object?> values = Map<String, Object?>.from(row);
+    values.remove('id');
+    return values;
+  }
+
+  // -------------------------------------------------------------------------
+  // encrypted file backup
+  // -------------------------------------------------------------------------
+
+  /// A backup file's suggested name: `smsgrid-backup-20261210.sgrid`.
+  ///
+  /// The date is the day it was made, not the day it is restored, so somebody
+  /// keeping three files can tell them apart in a file manager.
+  static String backupFileName({DateTime? at}) {
+    final DateTime d = at ?? DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    return 'smsgrid-backup-${d.year}${two(d.month)}${two(d.day)}.sgrid';
+  }
+
+  /// Seal the whole database into one encrypted file.
+  ///
+  /// Two slow steps, both off the UI thread by the caller's `Future`: the key
+  /// derivation (~845 ms at 210,000 PBKDF2 rounds) and AES-GCM over the gzipped
+  /// payload. That is why the backup screen shows "Preparing…" before it writes —
+  /// a frozen screen at that moment reads as a hang.
+  ///
+  /// The passphrase is never stored, and there is no recovery: the file opens only
+  /// for someone who knows it. That sentence is in the UI too.
+  Future<Uint8List> exportBackup(
+    String passphrase, {
+    String appVersion = '',
+    int iterations = kBackupIterations,
+  }) async {
+    final Map<String, Object?> payload = await exportPayload(appVersion: appVersion);
+    return BackupCodec.seal(payload, passphrase, iterations: iterations);
+  }
+
+  /// Read a backup file and count what it would add, without writing anything.
+  ///
+  /// This is what makes restore safe to offer: the owner sees "1,204 messages, 340
+  /// payments" before a row is touched, and a wrong passphrase or a corrupt file
+  /// fails here rather than half-way through an insert.
+  Future<BackupPreview> inspectBackup(Uint8List bytes, String passphrase) async {
+    final Map<String, Object?> payload = await BackupCodec.open(bytes, passphrase);
+    final Map<String, Object?> tables =
+        (payload['tables'] as Map<String, Object?>?) ?? const <String, Object?>{};
+    int len(String name) {
+      final Object? rows = tables[name];
+      return rows is List ? rows.length : 0;
+    }
+
+    return BackupPreview(
+      exportedAt: payload['exportedAt'] as String?,
+      appVersion: payload['appVersion'] as String?,
+      schemaVersion: (payload['schemaVersion'] as num?)?.toInt(),
+      messagesInFile: len('messages'),
+      messagesToAdd: await previewRestore(payload),
+      transactionsInFile: len('transactions'),
+      remindersInFile: len('reminders'),
+      payload: payload,
+    );
+  }
+
+  /// Write an inspected backup into this database.
+  ///
+  /// Takes the payload [inspectBackup] already decrypted, so the passphrase is
+  /// typed once rather than again at the moment of committing.
+  Future<Map<String, int>> applyBackup(
+    Map<String, Object?> payload, {
+    bool replaceAll = false,
+  }) async {
+    final Map<String, int> inserted = await restorePayload(payload, replaceAll: replaceAll);
+    await rerank();
+    return inserted;
   }
 
   /// Erase everything this app holds — messages and the ledger built from them.
@@ -2816,15 +3230,59 @@ class _Live {
   static String whereOn(String alias) => '$alias.deleted = 0 AND $alias.blocked = 0';
 }
 
+/// What a backup file holds, read before anything is written.
+///
+/// [messagesToAdd] is the number that matters: it counts what is *missing* here,
+/// so a second restore of the same file honestly offers to add nothing rather
+/// than promising 1,204 and quietly inserting zero.
+class BackupPreview {
+  const BackupPreview({
+    required this.exportedAt,
+    required this.appVersion,
+    required this.schemaVersion,
+    required this.messagesInFile,
+    required this.messagesToAdd,
+    required this.transactionsInFile,
+    required this.remindersInFile,
+    required this.payload,
+  });
+
+  final String? exportedAt;
+  final String? appVersion;
+  final int? schemaVersion;
+  final int messagesInFile;
+  final int messagesToAdd;
+  final int transactionsInFile;
+  final int remindersInFile;
+
+  /// The decrypted payload, carried so [Store.applyBackup] does not need the
+  /// passphrase a second time.
+  final Map<String, Object?> payload;
+}
+
 /// The WHERE/args pair shared by the page query and the count query, so the two
 /// can never drift into disagreeing about what "this filter" means.
 class _Filter {
-  _Filter({this.category, this.unread, this.starred, this.search});
+  _Filter({
+    this.category,
+    this.unread,
+    this.starred,
+    this.search,
+    this.archivedOnly = false,
+  });
 
   final String? category;
   final bool? unread;
   final bool? starred;
   final String? search;
+
+  /// True only for the Archived pill.
+  ///
+  /// Archiving is a per-thread flag, and the default everywhere is *not* to show
+  /// those rows: an archived sender is one the owner asked to stop seeing, so an
+  /// inbox that still lists it has not archived anything. The alternative — hide
+  /// them with no way back — is the bug blocking had before unblocking existed.
+  final bool archivedOnly;
 
   /// Escapes LIKE wildcards. Without this, searching for `50%` matches every
   /// message and searching for `a_b` matches `axb`.
@@ -2845,6 +3303,12 @@ class _Filter {
 
   String where(String alias) {
     final List<String> clauses = <String>['$alias.deleted = 0', '$alias.blocked = 0'];
+    // Archived is a thread flag, so the condition has to reach `threads` through
+    // the message's own thread_id rather than through the caller's join: the
+    // count query has no join at all, and the two must agree about the same list.
+    final String archived =
+        'EXISTS (SELECT 1 FROM threads __arch WHERE __arch.id = $alias.thread_id AND __arch.archived = 1)';
+    clauses.add(archivedOnly ? archived : 'NOT $archived');
     if (category != null && category != 'all') clauses.add('$alias.category = ?');
     if (unread == true) clauses.add('$alias.read = 0');
     if (starred == true) clauses.add('$alias.starred = 1');

@@ -46,6 +46,9 @@ class _InboxScreenState extends State<InboxScreen> {
   int _total = 0;
   int _offset = 0;
   int _critical = 0;
+
+  /// How many messages sit in the archive, for the Archived pill's badge.
+  int _archivedTotal = 0;
   bool _loading = true;
   int _seenVersion = 0;
 
@@ -118,7 +121,9 @@ class _InboxScreenState extends State<InboxScreen> {
       setState(() => _loading = true);
     }
     try {
-      final String? category = _category == 'starred' ? null : _category;
+      final bool archived = _category == 'archived';
+      final String? category =
+          (_category == 'starred' || archived) ? null : _category;
       final bool? starred = _category == 'starred' ? true : null;
       final String? query = _query.trim().isEmpty ? null : _query.trim();
       final List<Map<String, Object?>> rows = await widget.state.store.messages(
@@ -128,12 +133,15 @@ class _InboxScreenState extends State<InboxScreen> {
         mode: _smart ? 'smart' : 'newest',
         limit: _pageSize,
         offset: 0,
+        archived: archived,
       );
       final int total = await widget.state.store.messageTotal(
         category: category,
         starred: starred,
         search: query,
+        archived: archived,
       );
+      final int archivedTotal = await widget.state.store.messageCount(archived: true);
       final Map<String, int> counts =
           await widget.state.store.countsByCategory(search: query);
       final int critical = await widget.state.store.criticalCount();
@@ -151,6 +159,7 @@ class _InboxScreenState extends State<InboxScreen> {
         _total = total;
         _offset = rows.length;
         _counts = counts;
+        _archivedTotal = archivedTotal;
         _critical = critical;
         _error = null;
         _loading = false;
@@ -171,7 +180,9 @@ class _InboxScreenState extends State<InboxScreen> {
   Future<void> _loadMore() async {
     setState(() => _loadingMore = true);
     try {
-      final String? category = _category == 'starred' ? null : _category;
+      final bool archived = _category == 'archived';
+      final String? category =
+          (_category == 'starred' || archived) ? null : _category;
       final bool? starred = _category == 'starred' ? true : null;
       final String? query = _query.trim().isEmpty ? null : _query.trim();
       final List<Map<String, Object?>> next = await widget.state.store.messages(
@@ -181,6 +192,7 @@ class _InboxScreenState extends State<InboxScreen> {
         mode: _smart ? 'smart' : 'newest',
         limit: _pageSize,
         offset: _offset,
+        archived: archived,
       );
       if (!mounted) return;
       setState(() {
@@ -247,6 +259,126 @@ class _InboxScreenState extends State<InboxScreen> {
     if (!mounted) return;
     await _load(silent: true);
     await widget.state.refreshCounts();
+  }
+
+  /// The sender sheet: mute, archive, block — with the undo attached.
+  ///
+  /// Blocking used to live in the message detail as a destructive question with no
+  /// undo, and mute and archive had no way in at all. One sheet on the sender name
+  /// is where a person looks for "do something about this sender", and every
+  /// action it offers is reversible from the snackbar that follows it, so nothing
+  /// here is a decision the owner has to be sure about first.
+  Future<void> _openSenderSheet(Map<String, Object?> row) async {
+    final String address = (row['sender'] as String?) ?? '';
+    final int threadId = ((row['thread_id'] as num?) ?? 0).toInt();
+    if (address.isEmpty || threadId == 0) return;
+    final String title = senderThreadTitle(
+      address,
+      contactName: widget.state.contactNameFor(address),
+    );
+
+    final String? action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext ctx) {
+        final Skin sheetSkin = SkinScope.of(ctx);
+        return Glass(
+          radius: 22,
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Typo.title(sheetSkin.text, size: 15)),
+              const SizedBox(height: 4),
+              Text('What should happen to messages from this sender?',
+                  style: Typo.body(sheetSkin.textFaint, size: 11.5)),
+              const SizedBox(height: 14),
+              _SheetAction(
+                icon: Icons.notifications_off_outlined,
+                title: 'Mute alerts',
+                caption: 'Stays in the inbox, stops setting off alarms.',
+                skin: sheetSkin,
+                onTap: () => Navigator.of(ctx).pop('mute'),
+              ),
+              _SheetAction(
+                icon: Icons.archive_outlined,
+                title: 'Archive',
+                caption: 'Leaves the inbox. Still reachable under Archived.',
+                skin: sheetSkin,
+                onTap: () => Navigator.of(ctx).pop('archive'),
+              ),
+              _SheetAction(
+                icon: Icons.block_rounded,
+                title: 'Block',
+                caption: 'Hidden and treated as spam from now on.',
+                skin: sheetSkin,
+                destructive: true,
+                onTap: () => Navigator.of(ctx).pop('block'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (action == null || !mounted) return;
+
+    switch (action) {
+      case 'mute':
+        await widget.state.store.setThreadFlags(threadId, muted: true);
+        if (!mounted) return;
+        await _load(silent: true);
+        _tell('$title muted · its messages stay, without alarms', undo: () async {
+          await widget.state.store.setThreadFlags(threadId, muted: false);
+          if (!mounted) return;
+          await _load(silent: true);
+        });
+      case 'archive':
+        await widget.state.store.setThreadFlags(threadId, archived: true);
+        if (!mounted) return;
+        await _load(silent: true);
+        _tell('$title archived · find them under the Archived pill', undo: () async {
+          await widget.state.store.setThreadFlags(threadId, archived: false);
+          if (!mounted) return;
+          await _load(silent: true);
+        });
+      case 'block':
+        await widget.state.store.blockThread(threadId);
+        if (!mounted) return;
+        await _load(silent: true);
+        await widget.state.refreshCounts();
+        if (!mounted) return;
+        _tell('$title blocked', undo: () async {
+          await widget.state.store.unblockThread(threadId);
+          if (!mounted) return;
+          await _load(silent: true);
+          await widget.state.refreshCounts();
+        });
+    }
+  }
+
+  /// A snackbar with one button that puts things back.
+  ///
+  /// Undo is the reason these actions can be offered at all: an archive that
+  /// cannot be taken back is a delete with a friendlier word.
+  void _tell(String message, {required Future<void> Function() undo}) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(seconds: 6),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () async {
+              await undo();
+            },
+          ),
+        ),
+      );
   }
 
   /// Apply a bulk change and leave selection mode.
@@ -422,6 +554,7 @@ class _InboxScreenState extends State<InboxScreen> {
               selected: _category,
               counts: _counts,
               skin: skin,
+              archivedCount: _archivedTotal,
               onSelect: (String c) {
                 setState(() => _category = c);
                 _load();
@@ -504,6 +637,7 @@ class _InboxScreenState extends State<InboxScreen> {
                         skin: skin,
                         contactNameFor: state.contactNameFor,
                         onOpenThread: _openThread,
+                        onSenderSheet: _selecting ? null : _openSenderSheet,
                         onTap: (Map<String, Object?> row) {
                           final int id = ((row['id'] as num?) ?? 0).toInt();
                           if (_selecting) {
@@ -634,12 +768,16 @@ class _FilterRow extends StatelessWidget {
     required this.counts,
     required this.skin,
     required this.onSelect,
+    this.archivedCount = 0,
   });
 
   final String selected;
   final Map<String, int> counts;
   final Skin skin;
   final ValueChanged<String> onSelect;
+
+  /// How many messages sit in the archive, for the pill's badge.
+  final int archivedCount;
 
   @override
   Widget build(BuildContext context) {
@@ -672,6 +810,18 @@ class _FilterRow extends StatelessWidget {
               selected: selected == 'starred',
               color: skin.warning,
               onTap: () => onSelect('starred'),
+            ),
+          ),
+          // Archived mail is reachable, not gone. Archiving used to be another
+          // one-way queue: a sender disappeared and nothing said where to. The
+          // pill carries its count so an empty archive says so plainly.
+          Padding(
+            padding: const EdgeInsets.only(left: 7),
+            child: FilterPill(
+              label: 'Archived',
+              selected: selected == 'archived',
+              count: archivedCount,
+              onTap: () => onSelect('archived'),
             ),
           ),
         ],
@@ -1144,6 +1294,7 @@ class _MessageList extends StatelessWidget {
     required this.onRefresh,
     required this.contactNameFor,
     required this.onOpenThread,
+    this.onSenderSheet,
     this.selectedIds,
     this.onSelect,
   });
@@ -1156,6 +1307,9 @@ class _MessageList extends StatelessWidget {
   final Skin skin;
   final ValueChanged<Map<String, Object?>> onTap;
   final Future<void> Function() onRefresh;
+
+  /// Opens mute/archive/block for a row's sender. Null while selecting.
+  final ValueChanged<Map<String, Object?>>? onSenderSheet;
 
   /// Contact lookup, passed as a function so a row can show a saved name
   /// without every row holding the AppState.
@@ -1275,6 +1429,9 @@ class _MessageList extends StatelessWidget {
               // tap that used to toggle a checkbox never opens a whole screen.
               onOpenThread: selectedIds == null
                   ? () => onOpenThread(sender)
+                  : null,
+              onSenderSheet: selectedIds == null && onSenderSheet != null
+                  ? () => onSenderSheet!(row)
                   : null,
               onLongPress: onSelect == null
                   ? null
@@ -1448,6 +1605,7 @@ class _MessageRow extends StatelessWidget {
     required this.onTap,
     this.contactName,
     this.onOpenThread,
+    this.onSenderSheet,
     this.selected,
     this.onLongPress,
   });
@@ -1463,6 +1621,10 @@ class _MessageRow extends StatelessWidget {
   /// Opens the conversation with this sender. Null while selecting, so the
   /// avatar and the name fall through to the row's selection tap.
   final VoidCallback? onOpenThread;
+
+  /// Opens mute/archive/block for this sender. Null while selecting, for the same
+  /// reason.
+  final VoidCallback? onSenderSheet;
 
   /// Null when not in selection mode.
   final bool? selected;
@@ -1526,6 +1688,10 @@ class _MessageRow extends StatelessWidget {
               child: InkWell(
                 borderRadius: BorderRadius.circular(14),
                 onTap: onOpenThread,
+                // A long press on the sender asks what to do about this sender,
+                // which is where that question belongs. It is deliberately not on
+                // the row body: the body already has a long press for selection.
+                onLongPress: onSenderSheet,
                 child: SenderAvatar(address: sender, color: accent, size: 40),
               ),
             ),
@@ -2293,6 +2459,68 @@ class _EntityCard extends StatelessWidget {
             ),
             ?action,
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One row of the sender sheet: an icon, a promise, and a tap.
+///
+/// The caption is not decoration. "Block" alone does not say that the messages
+/// also stop arriving, and "Archive" alone does not say the mail is still there —
+/// both are the difference between a reversible nudge and a decision the owner
+/// regrets. Destructive keeps the block row in the warning colour without turning
+/// it into a red button, because it is still undoable from the snackbar.
+class _SheetAction extends StatelessWidget {
+  const _SheetAction({
+    required this.icon,
+    required this.title,
+    required this.caption,
+    required this.skin,
+    required this.onTap,
+    this.destructive = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final String caption;
+  final Skin skin;
+  final VoidCallback onTap;
+  final bool destructive;
+
+  @override
+  Widget build(BuildContext context) {
+    final Color tint = destructive ? skin.danger : skin.accent;
+    return Semantics(
+      button: true,
+      label: '$title. $caption',
+      excludeSemantics: true,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+          child: Row(
+            children: <Widget>[
+              Icon(icon, size: 20, color: tint),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text(title,
+                        style: Typo.body(skin.text,
+                            size: 13.5, weight: FontWeight.w600)),
+                    const SizedBox(height: 2),
+                    Text(caption,
+                        style: Typo.body(skin.textFaint, size: 11, height: 1.35)),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

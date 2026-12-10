@@ -282,8 +282,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 60));
     }
 
-    expect(find.text('Nothing blocked'), findsOneWidget);
-    expect(find.textContaining('one tap brings them back'), findsOneWidget);
+    expect(find.text('Nothing hidden'), findsOneWidget);
+    expect(find.textContaining('out of reach'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 50));
