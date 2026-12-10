@@ -22,6 +22,10 @@ dependencies:
   local_auth: ^3.0.2
   url_launcher: ^6.3.3
   package_info_plus: ^10.2.2
+  # AES-256-GCM + PBKDF2 for the encrypted backup container. Pure Dart on
+  # Android (no native library, no extra permission), so the backup opens on
+  # any phone the user restores onto, not just the build that made it.
+  cryptography: ^2.9.0
 
 dev_dependencies:
   flutter_test:
