@@ -17,7 +17,7 @@ notify. Everything is on-device: no account, no server, no telemetry.
 - Flutter 3.50.2, Dart, **Android only** (no iOS, no web, no desktop target)
 - minSdk 24, target/compileSdk 36
 - Repo: https://github.com/vsriaravindan/smsgrid-android (account `vsriaravindan`)
-- Current version: `1.6.0+15` (set in `pubspec.yaml`; Gradle takes it from there)
+- Current version: `1.7.0+16` (set in `pubspec.yaml`; Gradle takes it from there)
 
 ## Hard rules
 
@@ -48,7 +48,7 @@ export ANDROID_HOME=$HOME/android-sdk
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 
 flutter analyze                 # must be clean
-flutter test                    # ~459 tests, must all pass
+flutter test                    # ~612 tests, must all pass
 
 # Screenshots (evidence, not tests — render_screens.dart is deliberately not *_test.dart
 # so `flutter test` does not run it):
@@ -152,6 +152,13 @@ reopening through `Store.open(path: ...)`.
 
 ## Traps that have already bitten
 
+- **`COALESCE(a - b, 0)` turns "no b" into "a is zero".** `cardCycles` computed outstanding as
+  `COALESCE(due_amount - paid, 0)`; with no repayment row, `due - NULL` is NULL and the coalesce
+  reported an unpaid ₹60,000 bill as fully settled. Coalesce each side separately. Any aggregate
+  over a LEFT JOIN needs `COALESCE(a,0) OP COALESCE(b,0)`, never one coalesce around the sum.
+- **Screens are checked, not just tested.** The settled-bill bug above passed 600 tests and two
+  review rounds; it was found by looking at a rendered goldens PNG. Render, open it, read the
+  numbers on the card — arithmetic that no test asks for is arithmetic nobody checks.
 - **Goldens drift with the clock.** `render_screens.dart` seeds relative dates ("in 3 days",
   "Friday"), so regenerating months later changes unrelated PNGs. If you regenerate, do it in one
   pass and expect churn; don't hand-pick.
@@ -177,7 +184,7 @@ reopening through `Store.open(path: ...)`.
 
 ## Making a release
 
-1. Bump `version:` in `pubspec.yaml` (`1.6.0+15` → next version + versionCode).
+1. Bump `version:` in `pubspec.yaml` (`1.7.0+16` → next version + versionCode).
 2. `flutter analyze`, `flutter test`, regenerate and *look at* the goldens if UI changed.
 3. `flutter build apk --release`, then `./tool/sign_release.sh` (needs `android/key.properties`
    and the keystore; `tool/make_signing_key.sh` creates them).
