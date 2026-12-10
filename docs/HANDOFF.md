@@ -6,16 +6,46 @@ do when the owner reports something.
 
 ## Where the repo stands
 
-- **Version**: `1.6.0+15` — released as `v1.6.0`, assets signed v1+v2+v3.
-- **Latest release**:
-  https://github.com/vsriaravindan/smsgrid-android/releases/tag/v1.6.0
-- **Direct APK**:
-  https://github.com/vsriaravindan/smsgrid-android/releases/download/v1.6.0/smsgrid-1.6.0-universal.apk
-- **Schema**: version 8 (v7 and v8 are data repairs, not column changes).
-- **Tests**: 459 passing, `flutter analyze` clean, CI green on `master`.
+- **Version**: `1.7.0+16` — **not tagged, not released.** The last release is `v1.6.0`.
+- **Schema**: version 10 (`cash_flow` on transactions at v9; `user_rules.source` at v10).
+- **Tests**: 600+ passing, `flutter analyze` clean.
 - **Verified how**: unit/widget tests against real SQLite, golden screenshots, a release APK whose
   merged manifest was audited with `aapt2`, and `apksigner verify`. **Not** verified by running it,
   because this machine has no device and no emulator.
+
+## What 1.7.0 changes (unreleased)
+
+Read `docs/DESIGN.md` §"cash flow" first; the money model changed shape, not just behaviour.
+
+- **Cash flow is a stored column**, not a formula: `transactions.cash_flow` says whether money
+  actually left or entered a bank account. `cash_net` is the headline on Money, and card spending
+  counts when the bill is paid. Every previous formula was wrong on at least one real card bill.
+- **A message the owner sent is never parsed.** `direction = 'out'` rows are stored for the
+  conversation and contribute no transaction, code, reminder or delivery. Before this, a text
+  saying "I paid ₹4,500" moved the Money hero.
+- **Hide means hidden** across every read, **blocking sticks and undoes**, **archive is reachable**
+  from a pill, and mute/archive/block each have an undo in a snackbar.
+- **Encrypted backup** to one `.sgrid` file (AES-256-GCM, PBKDF2 210k). **The file picker is not
+  wired** — `BackupScreen.writer`/`reader` are null and the screen says so. Restored rows get
+  `external_id = 'restored_<orig>'` so the next sweep cannot erase them.
+- **Snooze** moves `notify_at` only, and Settings lists the three alarms that are really armed.
+
+## Known limits, stated plainly
+
+- **No device and no emulator.** Nothing below is proven to work on a phone: the SMS provider reads
+  (`content://sms/inbox`, `/sent`), SAF save/open, alarms firing on the minute, notification
+  channels, and every tap.
+- **The backup file picker does not exist yet.** The container, the codec and the restore logic are
+  tested end to end; the system picker is one named function per direction, unwired.
+- **A card payment restated on two different days counts twice.** `card_payments` folds the two
+  sides of one payment (the bank debit and the card's confirmation) and now folds them even when
+  one message omits the card's last four digits — the dedupe key is built from the resolved card
+  row. What it does not do is fold two *bank* announcements of the same debit on different days:
+  `paymentKey` buckets by calendar day on purpose, because `store_test.dart` pins that two
+  payments of the same amount on different days are two payments. Changing one breaks the other,
+  so this is documented rather than half-fixed.
+- **FTS5 search is deliberately absent.** Android's system SQLite has no FTS5 before API 30 and
+  minSdk is 24; bundling a native SQLite adds build risk to fix a 16 ms search at 15k rows.
 
 ## What 1.6.0 added (and why it exists)
 

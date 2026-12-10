@@ -25,7 +25,6 @@ import 'package:smsgrid/src/app_state.dart';
 import 'package:smsgrid/src/core/rules.dart';
 import 'package:smsgrid/src/data/store.dart';
 import 'package:smsgrid/src/ui/cards_screen.dart';
-import 'package:smsgrid/src/ui/codes_screen.dart';
 import 'package:smsgrid/src/ui/daily_spend_screen.dart';
 import 'package:smsgrid/src/ui/design.dart';
 import 'package:smsgrid/src/ui/compose_screen.dart';
@@ -488,11 +487,6 @@ void main() {
     final AppState state = (await tester.runAsync(seed))!;
     await shoot(tester, 'cards-390', kPhone,
         (BuildContext _) => CardsScreen(state: state));
-  });
-
-  testWidgets('codes-legacy', (WidgetTester tester) async {
-    final AppState state = (await tester.runAsync(seed))!;
-    await shoot(tester, 'codes-390', kPhone, (BuildContext _) => CodesScreen(state: state));
   });
 
   testWidgets('money hidden', (WidgetTester tester) async {

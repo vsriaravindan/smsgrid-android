@@ -59,8 +59,9 @@ Bank, Amazon Pay ICICI, RBL, Kotak Mahindra, MobiKwik and Amazon Pay — 26 case
 
 **One-time codes now arrive as notifications.** They get their own high-importance
 channel, so a code is readable from the lock screen instead of buried under
-marketing. Only codes from the last ten minutes notify, capped at three per sweep —
-a first sync reads years of history and must not ring the phone hundreds of times.
+marketing. Only the code closest to expiring is announced, and only when notifications
+are on; a first sync posts nothing, because it reads years of history and must not ring
+the phone hundreds of times. A code already announced is never announced again.
 
 **It can be your default SMS app.** Android only offers an app in *Settings → Default
 apps → SMS app* when it declares four components, and all four are now present:
@@ -128,8 +129,9 @@ once in Dart for the "why is this here" panel, once as a SQL `CASE` that fills a
   message you starred.
 - Read marketing older than a week sinks to the bottom instead of competing for attention.
 - Ties break on recency and then row id, so the list never reshuffles itself between reloads.
-- The inbox pages instead of capping at 200 messages, and the previous cap is gone: 150 messages
-  are reachable in a test, and the sweep no longer stops at 3,000.
+- The inbox pages instead of capping at 200 messages: 150 messages are reachable in a test, and
+  the sweep asks for up to 3,000 in one pass — a phone with more than that needs a second sweep,
+  which is what the "full sync" in Settings is for.
 
 **Reminders are now a system, not a list.**
 

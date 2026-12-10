@@ -531,7 +531,18 @@ class _InboxScreenState extends State<InboxScreen> {
           if (_travel.isNotEmpty && !_selecting)
             _TravelBanner(travel: _travel, state: state, skin: skin),
           if (_codes.isNotEmpty && !_selecting)
-            _CodesBanner(codes: _codes, skin: skin),
+            _CodesBanner(
+              codes: _codes,
+              skin: skin,
+              onCodeUsed: (int codeId) async {
+                await state.store.markCodeUsed(codeId);
+                if (!mounted) return;
+                // Re-read rather than editing the local list: the banner is drawn
+                // from `activeCodes`, which is also what the "needs you today"
+                // count uses, and the two must not drift apart after a copy.
+                await _load(silent: true);
+              },
+            ),
           _StatusStrip(state: state, skin: skin, critical: _critical),
           if (_selecting)
             _SelectionBar(
@@ -1058,10 +1069,17 @@ class _TravelBanner extends StatelessWidget {
 /// A code has a life of minutes and belongs where the user already is. Giving it
 /// a tab of its own meant noticing the tab, then going there.
 class _CodesBanner extends StatelessWidget {
-  const _CodesBanner({required this.codes, required this.skin});
+  const _CodesBanner({
+    required this.codes,
+    required this.skin,
+    required this.onCodeUsed,
+  });
 
   final List<Map<String, Object?>> codes;
   final Skin skin;
+
+  /// Marks a code used once it is copied, so the banner stops counting it.
+  final Future<void> Function(int codeId) onCodeUsed;
 
   @override
   Widget build(BuildContext context) {
@@ -1084,7 +1102,7 @@ class _CodesBanner extends StatelessWidget {
             ),
             const SizedBox(height: 7),
             for (final Map<String, Object?> c in codes.take(3))
-              _CodeRow(code: c, skin: skin, now: now),
+              _CodeRow(code: c, skin: skin, now: now, onCopied: onCodeUsed),
           ],
         ),
       ),
@@ -1093,11 +1111,19 @@ class _CodesBanner extends StatelessWidget {
 }
 
 class _CodeRow extends StatelessWidget {
-  const _CodeRow({required this.code, required this.skin, required this.now});
+  const _CodeRow({
+    required this.code,
+    required this.skin,
+    required this.now,
+    this.onCopied,
+  });
 
   final Map<String, Object?> code;
   final Skin skin;
   final int now;
+
+  /// Called once the code is on the clipboard, so the caller can mark it used.
+  final Future<void> Function(int codeId)? onCopied;
 
   @override
   Widget build(BuildContext context) {
@@ -1127,7 +1153,13 @@ class _CodeRow extends StatelessWidget {
               ),
             ),
           ),
-          _CopyButton(value: value, skin: skin),
+          _CopyButton(
+            value: value,
+            skin: skin,
+            onCopied: onCopied == null
+                ? null
+                : () => onCopied!(((code['id'] as num?) ?? 0).toInt()),
+          ),
         ],
       ),
     );
@@ -1135,10 +1167,19 @@ class _CodeRow extends StatelessWidget {
 }
 
 class _CopyButton extends StatelessWidget {
-  const _CopyButton({required this.value, required this.skin});
+  const _CopyButton({required this.value, required this.skin, this.onCopied});
 
   final String value;
   final Skin skin;
+
+  /// Marking the code used is the difference between copying it and *using* it.
+  ///
+  /// Without this the banner kept the code live after it had been copied: the
+  /// countdown kept running, "needs you today" kept counting it, and the one-time
+  /// code sat there looking unread after it had been put on the clipboard. The
+  /// only caller of `markCodeUsed` was the legacy codes screen, which nothing but
+  /// the screenshot harness reached.
+  final Future<void> Function()? onCopied;
 
   @override
   Widget build(BuildContext context) {
@@ -1151,9 +1192,10 @@ class _CopyButton extends StatelessWidget {
       child: TextButton.icon(
         onPressed: () async {
           await Clipboard.setData(ClipboardData(text: value));
+          if (onCopied != null) await onCopied!();
           if (!context.mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Copied $value')),
+            SnackBar(content: Text('Copied $value · marked used')),
           );
         },
         icon: const Icon(Icons.copy_rounded, size: 13),

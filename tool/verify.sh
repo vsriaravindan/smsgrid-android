@@ -33,10 +33,13 @@ step "kotlin tests (:app: only)"
 if (cd android && ./gradlew :app:testDebugUnitTest -q); then echo "ok"; else fail "kotlin tests"; fi
 
 step "release manifest permissions"
-# aapt2 reads whichever apk was built last; if none exists, say so rather than pass.
+# aapt2 reads whichever apk was built last. No apk is a FAILURE, not a skip:
+# "no network permission" is this app's central privacy promise, and a gate that
+# prints "skip" and exits 0 reports a promise it never checked. This exact hole
+# meant a fresh clone reported a green gate having never looked at a manifest.
 APK="$(ls -1 build/app/outputs/flutter-apk/app-release*.apk 2>/dev/null | head -1)"
 if [ -z "$APK" ]; then
-  echo "skip: no release apk built yet (run 'flutter build apk --release')"
+  fail "no release apk to inspect - run 'flutter build apk --release' first (the INTERNET check cannot be skipped)"
 else
   AAPT="$(ls -1 "$ANDROID_HOME"/build-tools/*/aapt2 2>/dev/null | tail -1)"
   PERMS="$("$AAPT" dump permissions "$APK" 2>/dev/null)"

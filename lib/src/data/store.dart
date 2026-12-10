@@ -989,11 +989,24 @@ class Store {
   ) async {
     final Classification classification =
         engine.classify(record.sender, record.body, userRules: userRules);
-    final Entities entities = extract(
-      record.body,
-      category: classification.category,
-      nowMs: record.receivedAt,
-    );
+
+    // The owner's own words are not evidence about their money.
+    //
+    // `extract()` answers "what did a sender just tell the owner": a code to type,
+    // money that moved, a bill to pay, a parcel coming. All of that is somebody
+    // else's voice. Applying it to the sent folder made a dinner-table text -
+    // "I paid Rs 4,500 for the tickets, send me your half" - reduce the Money hero
+    // by 4,500, and a note to a friend - "remember the bill is due on 18 Dec" -
+    // arm an alarm that fires. A message the owner wrote is part of the
+    // conversation and nothing more, so it stores its row and extracts nothing.
+    final bool received = record.direction != 'out';
+    final Entities entities = received
+        ? extract(
+            record.body,
+            category: classification.category,
+            nowMs: record.receivedAt,
+          )
+        : Entities();
 
     final int threadId = await _ensureThread(
       txn,
@@ -1689,7 +1702,9 @@ class Store {
                WHERE r.message_id = m.id AND r.status = 'pending') AS next_due_at,
              (SELECT d.status FROM deliveries d
                WHERE d.message_id = m.id ORDER BY d.id DESC LIMIT 1) AS parcel_status
-        FROM messages m WHERE m.id = ? LIMIT 1
+        FROM messages m
+       WHERE m.id = ? AND ${_Live.whereOn('m')}
+       LIMIT 1
     ''', <Object?>[DateTime.now().millisecondsSinceEpoch, messageId]);
     if (rows.isEmpty) return null;
     return _signalsFromRow(rows.first);
@@ -2104,12 +2119,24 @@ class Store {
   }) async {
     final sql.DatabaseExecutor db = executor ?? _db;
     final int cardId = await ensureCard(payment.card, executor: db);
-    final String key = paymentKey(payment.card, payment.amount, paidAt);
     // The cycle the money belongs to is the bill it pays, not the month the
     // money left. Paying a December bill on 2 January used to file the payment
     // under January, so the December bill never cleared and the card kept
     // showing a debt that had already been settled.
     final String cycle = await _paymentCycleFor(db, cardId, paidAt);
+
+    // The key is built from the card *row* this payment resolved to, not from the
+    // card as the message named it.
+    //
+    // `ensureCard` deliberately folds a numberless "towards ICICI Credit Card
+    // payment" onto the one ICICI card the owner already has, which is right — but
+    // the two messages then carried keys `icici|null|...` and `icici|5005|...`, so
+    // the card row was shared while the dedupe key was not. The passbook counted
+    // the same 6,000 twice: `card_payments` 12,000 against a 6,000 debit. Using the
+    // resolved card id as the identity is what makes "one payment seen from both
+    // sides" actually one row.
+    final String key =
+        'card$cardId|${payment.amount.toStringAsFixed(2)}|${dayKey(paidAt)}';
 
     // Cycle first: a payment with no bill row still needs somewhere to live, and
     // the later bill for that cycle must be able to find it.

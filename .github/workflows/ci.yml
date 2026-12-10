@@ -10,6 +10,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -18,3 +22,29 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
+
+      # The Kotlin side has real tests now (the notification scope and the alarm
+      # icon), and until this step existed CI only ever ran the Dart suite. Scoped
+      # to :app: because an unscoped run executes each plugin's own tests, and two
+      # of those fail on a machine with no Ruby/Android SDK for reasons that are
+      # not ours — a red build for somebody else's code teaches people to ignore
+      # the build.
+      - name: Kotlin unit tests
+        run: cd android && ./gradlew :app:testDebugUnitTest
+
+      # The privacy promise is "no network code". A transitive dependency can add
+      # INTERNET without anyone typing it, so the manifest is audited on every
+      # push rather than trusted.
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: No INTERNET permission
+        run: |
+          AAPT="$(ls -1 "$ANDROID_HOME"/build-tools/*/aapt2 2>/dev/null | tail -1)"
+          PERMS="$("$AAPT" dump permissions build/app/outputs/flutter-apk/app-release.apk)"
+          echo "$PERMS"
+          if echo "$PERMS" | grep -qi 'android.permission.INTERNET'; then
+            echo "::error::the release manifest declares INTERNET - the app promises no network"
+            exit 1
+          fi
+          echo "ok: no INTERNET permission"

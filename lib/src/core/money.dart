@@ -281,7 +281,7 @@ bool isCashFlow(String body) {
   // card branches: the standard Indian card-bill debit says "debited from A/c
   // XX4321 towards credit card payment", and no card word may outvote the account
   // the money actually left.
-  if (_accountMovementRe.hasMatch(low)) return true;
+  if (_accountMovementHasHappened(low)) return true;
 
   // Cash out of an ATM is a bank movement even when the message names the
   // debit card that opened it.
@@ -316,7 +316,8 @@ bool isCashFlow(String body) {
 /// caught by it — there the card is the destination of the money, not the
 /// account it came from.
 final RegExp _cardAccountRe = RegExp(
-  r"\bcard(?:'s)?\s*(?:a/c|ac|acct|account|statement)\b",
+  r"(?:\bcard(?:'s)?|\bone\s*card\b|\bonecard\b|\bslice\b|\bcred\b)"
+  r"\s*(?:a/c|ac|acct|account|statement)\b",
   caseSensitive: false,
 );
 
@@ -336,6 +337,55 @@ final RegExp _accountMovementRe = RegExp(
   r'|refunded|received|paid)\b[^.]{0,40}'
   r'\b(?:a/c|acct|account)\b'
   r'|\ba/c\b[^.]{0,40}\b(?:debited|credited)\b',
+  caseSensitive: false,
+);
+
+/// True when a movement verb is actually reporting money that moved.
+///
+/// [isCashFlow] asks what money did, so a verb in the future or the conditional is
+/// not evidence of anything that happened. Credit-card alerts are written exactly
+/// like that — "Rs 94,501 is available on your ICICI Credit Card. Bill **will be
+/// debited** from your account on the due date" — and reading the second sentence
+/// as a completed debit turned an available-limit reminder into a ₹94,501 bank
+/// debit, which then dropped the whole available limit out of `cash_net`. The same
+/// shape appears as "as per standing instruction" and "if you do not pay".
+///
+/// So each match is judged in its own sentence: a sentence carrying a future or
+/// conditional marker is skipped, and the message is bank-side only if some other
+/// sentence reports a movement in the past or present.
+bool _accountMovementHasHappened(String low) {
+  for (final RegExpMatch m in _accountMovementRe.allMatches(low)) {
+    if (!_isHypothetical(low, m.start, m.end)) return true;
+  }
+  return false;
+}
+
+/// True when the sentence around [start]..[end] of [low] describes something that
+/// has not happened yet.
+///
+/// One sentence either side is enough: "Bill will be debited from your account on
+/// the due date" puts the verb and the future marker in the same clause, and every
+/// real bank alert that does this keeps them in one sentence. Splitting on `.`, `!`,
+/// `?` and newlines matters because the alternative — a fixed character window —
+/// let a later "will be" leak backwards into an earlier real debit.
+bool _isHypothetical(String low, int start, int end) {
+  final int sentenceStart = low.lastIndexOf(RegExp(r'[.!?\n]'), start) + 1;
+  final int sentenceEnd = low.indexOf(RegExp(r'[.!?\n]'), end);
+  final String sentence =
+      low.substring(sentenceStart, sentenceEnd < 0 ? low.length : sentenceEnd);
+  return _futureOrConditionalRe.hasMatch(sentence);
+}
+
+/// Phrases that make a movement verb hypothetical rather than reported.
+///
+/// Deliberately narrow. Every entry is a construction that cannot describe money
+/// that has already left: "will be debited", "would be charged", "on the due
+/// date", "as per standing instruction", "if you". "pay now" is absent on
+/// purpose — it is an invitation, and the verb rule already handles it.
+final RegExp _futureOrConditionalRe = RegExp(
+  r'\b(?:will\s+be|would\s+be|shall\s+be|to\s+be\s+(?:debited|charged|deducted)'
+  r'|as\s+per\s+(?:the\s+)?standing\s+instruction|on\s+the\s+due\s+date'
+  r'|if\s+you|if\s+not\s+paid|unless\s+paid|auto[\s-]?debit\s+(?:is\s+)?(?:enabled|set))\b',
   caseSensitive: false,
 );
 
@@ -834,6 +884,15 @@ Transaction? extractTransaction(
   String direction;
   final int verbStart;
   final int verbEnd;
+  // A verb in a sentence about the future is not a movement, so there is no
+  // transaction to extract. This is the same rule [isCashFlow] applies, and it has
+  // to be applied here too: the cash-flow flag alone left the row in place and the
+  // Money screen still added its amount, so a card limit alert became a 94,501
+  // "spend" whose only wrongness was that it did not count toward one total.
+  if (_isHypothetical(low, (debit ?? credit)!.start, (debit ?? credit)!.end)) {
+    return null;
+  }
+
   if (debit != null && credit != null) {
     // "Rs 500 debited ... Rs 500 credited" happens on reversals; earliest wins.
     final bool debitFirst = debit.start <= credit.start;
