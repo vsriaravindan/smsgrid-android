@@ -15,6 +15,13 @@ FAILED=0
 step() { printf '\n=== %s ===\n' "$1"; }
 fail() { printf 'FAIL: %s\n' "$1"; FAILED=1; }
 
+# `flutter pub get` first, and not only for the packages: it is what generates
+# android/local.properties, and every Gradle step after this fails without it
+# ("local.properties (No such file or directory)"). A fresh checkout hit exactly
+# that, which is the whole point of running the gate on one.
+step "flutter pub get"
+if flutter pub get >/dev/null; then echo "ok"; else fail "pub get"; fi
+
 step "flutter analyze"
 if flutter analyze; then echo "ok"; else fail "analyze"; fi
 
