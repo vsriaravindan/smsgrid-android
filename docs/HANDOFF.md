@@ -7,7 +7,8 @@ do when the owner reports something.
 ## Where the repo stands
 
 - **Version**: `1.7.0+16` — **not tagged, not released.** The last release is `v1.6.0`.
-- **Schema**: version 10 (`cash_flow` on transactions at v9; `user_rules.source` at v10).
+- **Schema**: version 11 (`cash_flow` on transactions at v9; `user_rules.source` at v10; the
+  payment's own balance evidence, `cash_at` and `cash_message_id` on `card_payments` at v11).
 - **Tests**: 600+ passing, `flutter analyze` clean.
 - **Verified how**: unit/widget tests against real SQLite, golden screenshots, a release APK whose
   merged manifest was audited with `aapt2`, and `apksigner verify`. **Not** verified by running it,
@@ -44,6 +45,13 @@ Read `docs/DESIGN.md` §"cash flow" first; the money model changed shape, not ju
   reports the same balance to the rupee, while two genuine payments of the same amount leave different
   balances. An alert with no balance line cannot be told apart from a second real payment, so it counts
   as one — losing a real payment is the worse error. Pinned in `test/qa_findings_test.dart` (D8).
+- **Two cards from one issuer can book one payment twice.** When the alert names no last four, a
+  debit "towards ICICI Credit Card payment" cannot be attributed between two real ICICI cards, so it
+  is not folded onto either of them: the card's own confirmation stays on card XX5005 and the debit
+  books on a third, numberless card row. The owner sees one ₹6,000 payment listed twice — "Paid to
+  cards" ₹12,000 under a Money hero of −₹6,000. This is the accepted price of refusing blind
+  adoption, which closed the worse bug (a numberless alert renaming a real card); it is the same on
+  `29eb9b9` and is deliberately not re-fixed.
 - **FTS5 search is deliberately absent.** Android's system SQLite has no FTS5 before API 30 and
   minSdk is 24; bundling a native SQLite adds build risk to fix a 16 ms search at 15k rows.
 

@@ -22,6 +22,7 @@ class MoneyDetailScreen extends StatefulWidget {
     required this.title,
     required this.caption,
     required this.loader,
+    this.totals,
   });
 
   final AppState state;
@@ -30,6 +31,11 @@ class MoneyDetailScreen extends StatefulWidget {
 
   /// Loads the rows. Passed in so one screen serves every total.
   final Future<List<Map<String, Object?>>> Function() loader;
+
+  /// The real count and total for the window, from the same aggregate the tile
+  /// above reads — when the list is capped, the header must not present what it
+  /// rendered as the whole. Absent for a total that is not capped.
+  final Future<({int count, double total})> Function()? totals;
 
   @override
   State<MoneyDetailScreen> createState() => _MoneyDetailScreenState();
@@ -56,6 +62,7 @@ class _MoneyDetailScreenState extends State<MoneyDetailScreen> {
   }
 
   List<Map<String, Object?>> _rows = <Map<String, Object?>>[];
+  ({int count, double total})? _totals;
   bool _loading = true;
 
   @override
@@ -66,21 +73,43 @@ class _MoneyDetailScreenState extends State<MoneyDetailScreen> {
 
   Future<void> _load() async {
     final List<Map<String, Object?>> rows = await widget.loader();
+    final ({int count, double total})? totals = await widget.totals?.call();
     if (!mounted) return;
     setState(() {
       _rows = rows;
+      _totals = totals;
       _loading = false;
     });
+  }
+
+  /// What the header says above the list.
+  ///
+  /// Two numbers used to contradict each other here: the tile read the whole
+  /// window and the header summed the rows it had drawn, so 450 payments showed as
+  /// "400 entries · ₹2,00,000 total" under "₹2,25,000". With [totals] the count and
+  /// the money are the window's own, and the sentence says plainly that the list
+  /// below is the newest slice of it.
+  String get _header {
+    final ({int count, double total})? totals = _totals;
+    if (totals == null) {
+      final double shown = _rows.fold<double>(
+        0,
+        (double sum, Map<String, Object?> r) =>
+            sum + (((r['amount'] as num?) ?? 0).toDouble()),
+      );
+      return '${_rows.length} ${_rows.length == 1 ? 'entry' : 'entries'} · '
+          '${money(shown)} total';
+    }
+    final String all = '${totals.count} ${totals.count == 1 ? 'entry' : 'entries'} · '
+        '${money(totals.total)} total';
+    if (_rows.length >= totals.count) return all;
+    return '${money(totals.total)} total across ${totals.count} entries · '
+        'showing the newest ${_rows.length}';
   }
 
   @override
   Widget build(BuildContext context) {
     final Skin skin = SkinScope.of(context);
-    final double total = _rows.fold<double>(
-      0,
-      (double sum, Map<String, Object?> r) =>
-          sum + (((r['amount'] as num?) ?? 0).toDouble()),
-    );
 
     return Aurora(
       child: Scaffold(
@@ -109,10 +138,7 @@ class _MoneyDetailScreenState extends State<MoneyDetailScreen> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
                 child: Text(
-                  _loading
-                      ? widget.caption
-                      : '${_rows.length} ${_rows.length == 1 ? 'entry' : 'entries'} · '
-                          '${money(total)} total',
+                  _loading ? widget.caption : _header,
                   style: Typo.body(skin.textFaint, size: 11.5, height: 1.45),
                 ),
               ),

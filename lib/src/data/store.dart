@@ -29,7 +29,7 @@ import '../core/rules.dart';
 import '../core/sort.dart';
 
 /// Schema version. Bump this *and* add a branch to [_migrate] for every change.
-const int kSchemaVersion = 10;
+const int kSchemaVersion = 11;
 
 /// The fallback window for two card-payment messages where at least one prints no
 /// running balance.
@@ -129,6 +129,7 @@ class Store {
     await createV6Schema(db);
     await _applyV9(db);
     await _applyV10(db);
+    await _applyV11(db);
   }
 
   /// The version 1 shape, byte for byte.
@@ -878,6 +879,81 @@ class Store {
     );
   }
 
+  static Future<void> _applyV11(sql.Database db) async {
+    final List<Map<String, Object?>> columns =
+        await db.rawQuery('PRAGMA table_info(card_payments)');
+    bool has(String name) =>
+        columns.any((Map<String, Object?> c) => c['name'] == name);
+
+    // The bank's printed balance travels with the *movement*, not with the message
+    // that happened to arrive first.
+    //
+    // The fold compared the incoming balance against the balance of the candidate
+    // row's own message. The issuer's confirmation prints no balance, so when it
+    // landed first the row carried none — and every later debit of the same amount
+    // for the next 24 hours folded into it, however different its balance. That is
+    // the ordinary morning order (issuer batch at 08:00, bank debit later), so the
+    // Money screen lost a real ₹6,000 on a normal day.
+    //
+    // Storing it here means the first side's evidence survives the second side's
+    // arrival, and a row whose message is later hidden keeps the number that
+    // decided the fold. `cash_*` is the account-side movement: the balance, its
+    // account, and when the money actually left. The tile and the hero both window
+    // on that one instant, so one payment can no longer sit inside one window and
+    // outside the other.
+    if (!has('balance')) {
+      await db.execute('ALTER TABLE card_payments ADD COLUMN balance REAL');
+    }
+    if (!has('balance_account')) {
+      await db.execute('ALTER TABLE card_payments ADD COLUMN balance_account TEXT');
+    }
+    if (!has('cash_at')) {
+      await db.execute('ALTER TABLE card_payments ADD COLUMN cash_at INTEGER');
+    }
+    if (!has('cash_message_id')) {
+      await db.execute('ALTER TABLE card_payments ADD COLUMN cash_message_id INTEGER');
+    }
+
+    // Backfill from the rows an older build wrote. A message-backed payment takes
+    // its message's balance and cash time. Whether it counts as cash is not stored
+    // here: `transactions.cash_flow` already answers that, and one copy of a flag is
+    // one answer.
+    await db.execute('''
+      UPDATE card_payments
+         SET balance = (
+               SELECT tp.balance FROM transactions tp
+                WHERE tp.message_id = card_payments.message_id
+                  AND tp.balance IS NOT NULL
+                ORDER BY tp.id LIMIT 1),
+             balance_account = (
+               SELECT tp.account FROM transactions tp
+                WHERE tp.message_id = card_payments.message_id
+                  AND tp.balance IS NOT NULL
+                ORDER BY tp.id LIMIT 1)
+       WHERE balance IS NULL AND message_id IS NOT NULL
+    ''');
+    await db.execute('''
+      UPDATE card_payments
+         SET cash_at = COALESCE(
+               (SELECT tp.occurred_at FROM transactions tp
+                 WHERE tp.message_id = card_payments.message_id
+                 ORDER BY tp.id LIMIT 1),
+               paid_at)
+       WHERE cash_at IS NULL
+    ''');
+    // The message whose row the cash belongs to. Exactly one message may move one
+    // movement's money, and this is the column that says which — so `ingest` can
+    // zero every other sighting of it without guessing from arrival order.
+    await db.execute('''
+      UPDATE card_payments
+         SET cash_message_id = message_id
+       WHERE cash_message_id IS NULL
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_card_payments_cash ON card_payments(card_id, cash_at)',
+    );
+  }
+
   static Future<void> _migrate(sql.Database db, int from, int to) async {
     if (from < 2) await _applyV2(db);
     if (from < 3) await _applyV3(db);
@@ -888,6 +964,7 @@ class Store {
     if (from < 8) await _applyV8(db);
     if (from < 9) await _applyV9(db);
     if (from < 10) await _applyV10(db);
+    if (from < 11) await _applyV11(db);
   }
 
   // -------------------------------------------------------------------------
@@ -1137,7 +1214,18 @@ class Store {
     // restate the bill.
     final PaymentNotice? paid = paymentOf(record.body, nowMs: record.receivedAt);
     if (paid != null) {
-      final (CardPaymentOutcome outcome, int cardId) = await recordCardPayment(
+      // `recordCardPayment` owns the cash as well as the row: it is the only place
+      // that knows whether this message is a new movement, the other side of one it
+      // already has, or a restatement. It clears the flag on every sighting of a
+      // movement except the one that owns it, so the hero cannot count one payment
+      // twice and cannot lose it either — whichever of the two messages arrived
+      // first.
+      //
+      // The flag comes from the message itself. `t.cashFlow` is false exactly for
+      // the card issuer's confirmation, which reports the card's books, not an
+      // account — so a confirmation's transaction row is the echo, and the bank
+      // debit's row is the movement.
+      await recordCardPayment(
         paid,
         paidAt: record.receivedAt,
         messageId: messageId,
@@ -1147,36 +1235,9 @@ class Store {
         // The account the balance belongs to, so an intervening credit can be
         // matched to it rather than to "any credit anywhere".
         balanceAccount: t?.account,
+        movesCash: t?.cashFlow ?? true,
         executor: txn,
       );
-      // A folded payment must not also move cash, or the month counts it twice.
-      //
-      // But "folded" is not the same as "already counted". Two messages announce one
-      // movement, and which of them carries the cash depends on arrival order: if the
-      // issuer's confirmation lands first, the bank's debit is the one folded, and
-      // zeroing it unconditionally deleted the only row that had any money in it —
-      // cash_net went to 0 for a real ₹6,000 debit. So the question asked here is not
-      // "was this folded" but "is another live row already moving this money", and
-      // only then is this row's cash zeroed.
-      if (outcome != CardPaymentOutcome.recorded && t != null && t.cashFlow) {
-        final List<Map<String, Object?>> otherCashRow = await txn.rawQuery(
-          'SELECT t2.id FROM transactions t2 '
-          'JOIN messages m2 ON m2.id = t2.message_id '
-          'JOIN card_payments p2 ON p2.message_id = t2.message_id '
-          'WHERE p2.card_id = ? AND p2.amount = ? AND t2.id != ? AND t2.cash_flow = 1 '
-          '  AND m2.deleted = 0 AND m2.blocked = 0 '
-          'LIMIT 1',
-          <Object?>[cardId, paid.amount, messageId],
-        );
-        if (otherCashRow.isNotEmpty) {
-          await txn.update(
-            'transactions',
-            <String, Object?>{'cash_flow': 0},
-            where: 'message_id = ?',
-            whereArgs: <Object?>[messageId],
-          );
-        }
-      }
     } else {
       final BillNotice? bill = billOf(record.body, nowMs: record.receivedAt);
       if (bill != null) {
@@ -1941,15 +2002,18 @@ class Store {
              -- rows and one payment row, so summing transactions printed 12,000 under
              -- a hero saying 6,000. Hidden messages drop out, as they do everywhere.
              --
-             -- The window is the *message's* time (`occurred_at`), not `paid_at`. The
-             -- hero and every other tile use `occurred_at`, and the drill-down this
-             -- tile opens did too, so a payment just inside one boundary and outside
-             -- the other printed ₹0 above a ₹6,000 list. One column, one answer.
-             -- A payment recorded by hand has no message, and falls back to paid_at.
+             -- The window is `cash_at`, the instant the money left the account, not
+             -- `paid_at`, the instant the issuer printed its paperwork. The hero
+             -- windows the bank's own `occurred_at`; a payment confirmed at 08:00 and
+             -- debited at 14:00 used to sit outside a window the hero counted it
+             -- inside, and one screen read "−₹6,000" above "₹0". Every write path
+             -- sets `cash_at` and the v11 migration backfilled it for every existing
+             -- row, so there is no NULL case to coalesce away — and the invariant is
+             -- tested (`card_fold_order_test.dart`: every row records when its money
+             -- moved) rather than papered over with a fallback nobody can reach.
              COALESCE((SELECT SUM(p.amount) FROM card_payments p
-                        LEFT JOIN transactions tp ON tp.message_id = p.message_id
                         WHERE ${_Live.childIsLive('p')}
-                          AND COALESCE(tp.occurred_at, p.paid_at) >= COALESCE(?, 0)), 0) AS card_payments,
+                          AND p.cash_at >= COALESCE(?, 0)), 0) AS card_payments,
              COALESCE(SUM(CASE WHEN t.kind = 'loan_payment' AND t.cash_flow = 1 THEN t.amount END), 0) AS loan_payments,
              COALESCE(SUM(CASE WHEN t.kind = 'withdrawal' AND t.cash_flow = 1 THEN t.amount END), 0) AS withdrawals,
              COALESCE(SUM(CASE WHEN t.cash_flow = 1 AND t.direction = 'credit' THEN t.amount
@@ -2273,6 +2337,7 @@ class Store {
     int? messageId,
     double? balanceAfter,
     String? balanceAccount,
+    bool? movesCash,
     sql.DatabaseExecutor? executor,
   }) async {
     final sql.DatabaseExecutor db = executor ?? _db;
@@ -2299,17 +2364,17 @@ class Store {
     // same `dedupe_key`, so the fold accepted both and the UNIQUE constraint threw —
     // and because `ingestMany` is one transaction, that threw away the whole sweep,
     // OTPs included. The key now identifies one message's row (its own instant and
-    // message id), and the balance query below — not the key — decides whether two
-    // messages describe one movement. A key that can only ever collide with the row
-    // it is replacing cannot reject a row the fold accepted.
+    // message id), and the fold above — not the key — decides whether two messages
+    // describe one movement. A key that can only ever collide with the row it is
+    // replacing cannot reject a row the fold accepted.
     final String key = paymentKeyOf(cardId, payment.amount, paidAt, messageId);
-    // One row per key, guaranteed, whatever the caller passed.
-    //
-    // `messageId` is null for a payment recorded by hand, and two hand-recorded
-    // payments of the same amount at the same instant would produce one key. The
-    // UNIQUE constraint must never be the thing that decides whether a movement the
-    // fold accepted gets stored, so a key that is already taken gets a suffix.
-    final String storedKey = await _unusedPaymentKey(db, cardId, key);
+
+    // A payment recorded by hand has no message, so there is no cash flag to read;
+    // it is money that left regardless. A message-backed call takes the flag from
+    // its own `transactions` row, which is false exactly for the issuer's
+    // confirmation. `_ownPaymentCash` decides what that flag is worth once it knows
+    // whether the other side of the movement is already counted.
+    final bool accountSide = movesCash ?? (balanceAfter != null);
 
     // One movement, seen twice, is recognised by the running balance, not by a
     // clock.
@@ -2319,101 +2384,315 @@ class Store {
     // it waits, and two real payments leave different balances however close
     // together. A six-hour window here was an invention, and it split one payment
     // announced at 23:50 and confirmed at 07:00 into two.
+    //
+    // The balance read here is the one stored on the *payment row*, not the one on
+    // whichever message created it. The issuer's confirmation prints no balance, so
+    // when it arrived first the row used to carry none and every later debit of the
+    // same amount folded into it for the next 24 hours, whatever its balance. That
+    // is the ordinary morning order — the issuer's batch at 08:00, the bank's debit
+    // in the afternoon — so a real ₹6,000 disappeared on a normal day. The evidence
+    // has to outlive the row's first message.
     final List<Map<String, Object?>> candidates = await db.rawQuery(
-      'SELECT p.id, p.paid_at AS paid_at, t.balance AS balance, t.account AS account '
-      'FROM card_payments p '
-      'LEFT JOIN transactions t ON t.message_id = p.message_id '
-      'WHERE p.card_id = ? AND ABS(p.amount - ?) < 0.005 '
-      'ORDER BY ABS(p.paid_at - ?) ASC, p.id DESC',
+      'SELECT p.id AS id, p.paid_at AS paid_at,'
+      '       COALESCE(p.balance, t.balance) AS printed_balance,'
+      '       t.account AS account'
+      '  FROM card_payments p'
+      '  LEFT JOIN transactions t ON t.message_id = p.message_id'
+      ' WHERE p.card_id = ? AND ABS(p.amount - ?) < 0.005'
+      ' ORDER BY ABS(p.paid_at - ?) ASC, p.id DESC',
       <Object?>[cardId, payment.amount, paidAt],
     );
-    for (final Map<String, Object?> row in candidates) {
-      final double? was = (row['balance'] as num?)?.toDouble();
-      final int otherAt = (row['paid_at']! as num).toInt();
 
-      if (was != null && balanceAfter != null) {
-        // Both messages print the balance, so it decides — no window, no credit
-        // test. Different balance after the same amount means the account really
-        // moved between them: two payments, both counted.
-        if ((was - balanceAfter).abs() > 0.005) continue;
-        // Unless the balance was put back. A credit of at least the payment's own
-        // amount landing between the two is money that restored the balance, and
-        // the repeat then proves nothing — a ₹50 refund does not qualify, which is
-        // what keeps this from splitting one payment into two.
-        if (await _creditRestoredBalance(
+    // Which row is this message a sighting of?
+    //
+    // The nearest row in time is the movement it belongs to, and that row carries
+    // the best balance ever printed for the movement — see [_absorbPaymentEvidence]
+    // below: a balance seen on *either* side is stored on the row, so it no longer
+    // matters which of the two messages arrived first.
+    //
+    // That is the whole fix. Comparing the incoming balance against the candidate's
+    // own message meant a confirmation arriving first — the ordinary morning order,
+    // the issuer's batch at 08:00 and the bank's debit in the afternoon — left the
+    // row with no balance, and every later debit of the same amount then folded into
+    // it for 24 hours whatever balance it printed. Two real ₹6,000 payments became
+    // one, and the month lost ₹6,000 on a normal day.
+    // The rule is "the best evidence on this card for this amount decides", not "the
+    // two rows I happen to be comparing decide".
+    //
+    // The row this message is a sighting of is the nearest one in time at this
+    // amount, and it carries the best balance ever printed for that movement —
+    // [_absorbPaymentEvidence] stores it there, so the evidence outlives whichever
+    // message arrived first. A confirmation prints no bank balance at all; when it
+    // created the row, the bank's own number still lands on that row when the debit
+    // arrives, and the next debit is judged against it.
+    //
+    // Looking at every row instead of the nearest one would be worse, not better: a
+    // 25-hour pair produces a fresh confirmation row with no balance, and an older,
+    // unrelated payment at the same amount would then declare it a second payment
+    // and orphan the confirmation. Nearest first, then the same balance anywhere.
+    final Map<String, Object?>? nearest = candidates.isEmpty ? null : candidates.first;
+    final double? nearestBalance = (nearest?['printed_balance'] as num?)?.toDouble();
+
+    Map<String, Object?>? sameBalance;
+    for (final Map<String, Object?> row in candidates) {
+      if (identical(row, nearest)) continue;
+      final double? was = (row['printed_balance'] as num?)?.toDouble();
+      if (was == null || balanceAfter == null) continue;
+      if ((was - balanceAfter).abs() <= 0.005) {
+        sameBalance = row;
+        break;
+      }
+    }
+
+    Map<String, Object?>? foldInto;
+    bool twoPayments = false;
+    if (balanceAfter != null && nearestBalance != null) {
+      // Both sides print the balance, so it decides — no window, no credit test. The
+      // same number to the rupee is the same account position, i.e. one movement; a
+      // different number after the same amount means the account really moved in
+      // between, so 44,000 then 38,000 is two payments and both count.
+      if ((nearestBalance - balanceAfter).abs() <= 0.005) {
+        foldInto = nearest;
+      } else {
+        twoPayments = true;
+      }
+    } else if (balanceAfter != null && nearestBalance == null) {
+      // The nearest row is a sighting that printed no balance — an issuer's
+      // confirmation. If the card already has a number for this amount that matches,
+      // that is the movement and this message belongs to it. Otherwise the
+      // confirmation is the movement's only sighting so far: this message folds into
+      // it and leaves its balance behind for the next one to be judged against.
+      foldInto = sameBalance ?? nearest;
+    }
+
+    if (foldInto != null) {
+      // A credit of at least the payment's own amount landing between the two is
+      // money that restored the balance, and the repeat then proves nothing — a ₹50
+      // refund does not qualify, which is what keeps this from splitting one payment
+      // into two.
+      final bool restored = await _creditRestoredBalance(
+        db,
+        from: (foldInto['paid_at']! as num).toInt(),
+        to: paidAt,
+        atLeast: payment.amount,
+        account: foldInto['account'] as String?,
+        currentAccount: balanceAccount,
+      );
+      if (!restored) {
+        return _absorbPaymentEvidence(
+          db,
+          rowId: (foldInto['id']! as num).toInt(),
+          cardId: cardId,
+          outcome: CardPaymentOutcome.duplicate,
+          balance: balanceAfter,
+          balanceAccount: balanceAccount,
+          accountSide: accountSide,
+          paidAt: paidAt,
+          messageId: messageId,
+        );
+      }
+      // ₹6,000 came back before it went out again: a second real movement.
+      twoPayments = true;
+    }
+
+    if (!twoPayments) {
+      // Nothing printed a balance that could decide, so the guess is all there is:
+      // same card and amount within 24 hours is treated as one movement, which is
+      // the documented fallback. Say so here rather than pretending the window is
+      // knowledge — see [_kPaymentFallbackWindowMs].
+      for (final Map<String, Object?> row in candidates) {
+        final int otherAt = (row['paid_at']! as num).toInt();
+        if (otherAt > paidAt
+            ? otherAt - paidAt >= _kPaymentFallbackWindowMs
+            : paidAt - otherAt >= _kPaymentFallbackWindowMs) {
+          continue;
+        }
+        // A salary or refund landing in between restores the balance, so the second
+        // real payment is not a restatement. The credit is matched on the account
+        // when both print one, and accepted when either does not name one — a
+        // "credited to your account" alert is still a credit.
+        final bool restored = await _creditRestoredBalance(
           db,
           from: otherAt,
           to: paidAt,
-          atLeast: payment.amount,
+          atLeast: 0,
           account: row['account'] as String?,
           currentAccount: balanceAccount,
-        )) {
-          continue;
-        }
-        return (CardPaymentOutcome.duplicate, cardId);
+        );
+        if (restored) continue;
+        return _absorbPaymentEvidence(
+          db,
+          rowId: (row['id']! as num).toInt(),
+          cardId: cardId,
+          outcome: CardPaymentOutcome.restated,
+          balance: balanceAfter,
+          balanceAccount: balanceAccount,
+          accountSide: accountSide,
+          paidAt: paidAt,
+          messageId: messageId,
+        );
       }
-
-      // A balance is missing on one side, so there is no evidence and only a
-      // guess: same card and amount within a day is treated as one movement. Say
-      // so here rather than pretending the window is knowledge.
-      if (otherAt > paidAt
-          ? otherAt - paidAt >= _kPaymentFallbackWindowMs
-          : paidAt - otherAt >= _kPaymentFallbackWindowMs) {
-        continue;
-      }
-      // A salary or refund landing in between restores the balance, so the second
-      // real payment is not a restatement. The credit is matched on the account
-      // when both print one, and accepted when either does not name one — a
-      // "credited to your account" alert is still a credit.
-      if (await _creditRestoredBalance(
-        db,
-        from: otherAt,
-        to: paidAt,
-        atLeast: 0,
-        account: row['account'] as String?,
-        currentAccount: balanceAccount,
-      )) {
-        continue;
-      }
-      return (CardPaymentOutcome.restated, cardId);
     }
 
-    await db.insert('card_payments', <String, Object?>{
+    final int rowId = await db.insert('card_payments', <String, Object?>{
       'card_id': cardId,
       'cycle_key': cycle,
       'amount': payment.amount,
       'paid_at': paidAt,
       'source': payment.source,
-      'dedupe_key': storedKey,
+      'dedupe_key': key,
       'message_id': messageId,
+      'balance': balanceAfter,
+      'balance_account': balanceAccount,
+      // Filled in below: which message's own row counts this movement's money, and
+      // when it moved. One payment, one cash row, wherever it was first seen.
+      'cash_at': paidAt,
+      'cash_message_id': null,
     });
+    await _ownPaymentCash(
+      db,
+      rowId: rowId,
+      messageId: messageId,
+      cashAt: paidAt,
+      accountSide: accountSide,
+    );
     return (CardPaymentOutcome.recorded, cardId);
   }
 
-  /// [key], or the first suffix of it no row on [cardId] is using.
+  /// Fold this message into [rowId], keeping the best evidence either side had.
   ///
-  /// A UNIQUE constraint on `(card_id, dedupe_key)` exists to stop one sweep
-  /// writing the same row twice. It must never reject a movement the fold decided
-  /// was real — that is exactly how two genuine ₹10,000 payments threw, discarded
-  /// the batch, and lost the OTP the owner was waiting for.
-  static Future<String> _unusedPaymentKey(
-    sql.DatabaseExecutor db,
-    int cardId,
-    String key,
-  ) async {
-    for (int attempt = 0; attempt < 100; attempt++) {
-      final String candidate = attempt == 0 ? key : '$key#$attempt';
-      final List<Map<String, Object?>> taken = await db.query(
-        'card_payments',
-        columns: <String>['id'],
-        where: 'card_id = ? AND dedupe_key = ?',
-        whereArgs: <Object?>[cardId, candidate],
-        limit: 1,
-      );
-      if (taken.isEmpty) return candidate;
+  /// The row is the movement; the messages are sightings of it. Whichever sighting
+  /// printed a balance, the row keeps it — so a confirmation arriving before the
+  /// bank's debit does not erase the debit's evidence — and the row remembers when
+  /// the cash actually moved.
+  Future<(CardPaymentOutcome, int)> _absorbPaymentEvidence(
+    sql.DatabaseExecutor db, {
+    required int rowId,
+    required int cardId,
+    required CardPaymentOutcome outcome,
+    required double? balance,
+    required String? balanceAccount,
+    required bool accountSide,
+    required int paidAt,
+    required int? messageId,
+  }) async {
+    final Map<String, Object?> values = <String, Object?>{};
+    if (balance != null) {
+      // The row's own number is what decides every later message at this amount, so
+      // the first balance ever printed for the movement is the one the row keeps. A
+      // confirmation never has one, which is why the row, not the message, has to
+      // carry it.
+      values['balance'] = balance;
+      if (balanceAccount != null) values['balance_account'] = balanceAccount;
     }
-    // Unreachable in practice; a timestamp makes it unique regardless.
-    return '$key#${DateTime.now().microsecondsSinceEpoch}';
+    if (values.isNotEmpty) {
+      await db.update(
+        'card_payments',
+        values,
+        where: 'id = ?',
+        whereArgs: <Object?>[rowId],
+      );
+    }
+    await _ownPaymentCash(
+      db,
+      rowId: rowId,
+      messageId: messageId,
+      cashAt: paidAt,
+      accountSide: accountSide,
+    );
+    return (outcome, cardId);
+  }
+
+  /// Record one movement's cash on exactly one message's `transactions` row.
+  ///
+  /// A card payment is one movement of money seen from up to two sides: the bank
+  /// reporting the debit and the issuer confirming receipt. Both messages carry a
+  /// `transactions` row, and `cash_net` sums that table — so counting both is how one
+  /// ₹6,000 payment became ₹12,000 on the hero.
+  ///
+  /// The account side owns the money: a message that printed a balance is proof money
+  /// left an account, and its own instant is when it moved. A card-side confirmation
+  /// never owns it, even alone — `isCashFlow` already calls a card-side message
+  /// non-cash, and that rule is older than this fold and pinned by
+  /// `money_data_test.dart`.
+  ///
+  /// The first account-side sighting takes ownership; a later one is the same
+  /// movement announced again (a re-sent alert, a digest), so its own row is cleared
+  /// and its time does not overwrite the first. That is what makes the hero count one
+  /// payment once, however many times the bank says it, and gives the tile a single
+  /// instant to window on.
+  Future<void> _ownPaymentCash(
+    sql.DatabaseExecutor db, {
+    required int rowId,
+    required int? messageId,
+    required int cashAt,
+    required bool accountSide,
+  }) async {
+    if (messageId == null) {
+      // Recorded by hand: no message, no transaction row, and no second sighting.
+      // The row's own `cash_at` is all the tile has to window on.
+      await db.update(
+        'card_payments',
+        <String, Object?>{'cash_at': cashAt},
+        where: 'id = ?',
+        whereArgs: <Object?>[rowId],
+      );
+      return;
+    }
+
+    if (!accountSide) {
+      // A card-side sighting is an echo: the issuer booked the payment, no account
+      // moved. Its row must not move the hero, and its time is not the cash time —
+      // a bank side arriving later sets that.
+      await db.update(
+        'transactions',
+        <String, Object?>{'cash_flow': 0},
+        where: 'message_id = ? AND kind = ?',
+        whereArgs: <Object?>[messageId, 'card_payment'],
+      );
+      return;
+    }
+
+    final List<Map<String, Object?>> rows = await db.query(
+      'card_payments',
+      columns: <String>['cash_message_id'],
+      where: 'id = ?',
+      whereArgs: <Object?>[rowId],
+      limit: 1,
+    );
+    final int? owner =
+        rows.isEmpty ? null : (rows.first['cash_message_id'] as num?)?.toInt();
+
+    if (owner != null && owner != messageId) {
+      // The money is already counted on the first account-side sighting. This one is
+      // the same movement said again, so it must not count a second time.
+      await db.update(
+        'transactions',
+        <String, Object?>{'cash_flow': 0},
+        where: 'message_id = ? AND kind = ?',
+        whereArgs: <Object?>[messageId, 'card_payment'],
+      );
+      return;
+    }
+
+    await db.update(
+      'card_payments',
+      <String, Object?>{
+        'cash_message_id': messageId,
+        // The bank's own instant. Before this, the row carried the confirmation's
+        // time, and a movement confirmed at 08:00 and debited at 14:00 sat outside a
+        // window the hero counted it inside.
+        'cash_at': cashAt,
+      },
+      where: 'id = ?',
+      whereArgs: <Object?>[rowId],
+    );
+    await db.update(
+      'transactions',
+      <String, Object?>{'cash_flow': 1},
+      where: 'message_id = ? AND kind = ?',
+      whereArgs: <Object?>[messageId, 'card_payment'],
+    );
   }
 
   /// Did a credit land between two payment messages, large enough to have put the
@@ -2649,6 +2928,46 @@ class Store {
     );
   }
 
+  /// How many movements of [kind] there are in the window, and what they total.
+  ///
+  /// The drill-down list is capped at a few hundred rows so a phone opens it
+  /// promptly, but the header used to total *what it rendered*: an owner with 450
+  /// payments read "400 entries · ₹2,00,000 total" under a ₹2,25,000 tile, two taps
+  /// apart, and the sentence described a subset as if it were the whole. This is the
+  /// same aggregate the tile reads — same window, same cash test — so the header can
+  /// state the real total and say plainly how many rows it is showing.
+  Future<({int count, double total})> movementTotals(
+    String kind, {
+    int? sinceMs,
+  }) async {
+    if (kind == 'card_payment') {
+      final List<Map<String, Object?>> rows = await _db.rawQuery(
+        'SELECT COUNT(*) AS n, COALESCE(SUM(p.amount), 0) AS total'
+        '  FROM card_payments p'
+        ' WHERE ${_Live.childIsLive('p')}'
+        '   AND (? IS NULL OR p.cash_at >= ?)',
+        <Object?>[sinceMs, sinceMs],
+      );
+      return (
+        count: (rows.first['n'] as num?)?.toInt() ?? 0,
+        total: (rows.first['total'] as num?)?.toDouble() ?? 0,
+      );
+    }
+    final String where = sinceMs != null
+        ? 'WHERE t.kind = ? AND t.occurred_at >= ? AND ${_Live.whereOn('m')}'
+        : 'WHERE t.kind = ? AND ${_Live.whereOn('m')}';
+    final List<Map<String, Object?>> rows = await _db.rawQuery(
+      'SELECT COUNT(*) AS n, COALESCE(SUM(t.amount), 0) AS total'
+      '  FROM transactions t JOIN messages m ON m.id = t.message_id'
+      ' $where',
+      <Object?>[kind, ?sinceMs],
+    );
+    return (
+      count: (rows.first['n'] as num?)?.toInt() ?? 0,
+      total: (rows.first['total'] as num?)?.toDouble() ?? 0,
+    );
+  }
+
   /// Every money movement of one kind, for the drill-down behind a total.
   ///
   /// "Paid to cards ₹4,02,280" is a number you cannot argue with until you can see
@@ -2693,10 +3012,10 @@ class Store {
     return _db.rawQuery(
       'SELECT p.id AS id, p.card_id AS card_id, p.amount AS amount,'
       '       p.source AS source, p.paid_at AS paid_at, p.cycle_key AS cycle_key,'
-      '       COALESCE(tp.occurred_at, p.paid_at) AS occurred_at,'
+      '       p.cash_at AS occurred_at,'
       "       'card_payment' AS kind, 'debit' AS direction,"
       '       c.issuer AS issuer, c.last4 AS card_last4, c.label AS card_label,'
-      '       tp.balance AS balance, tp.account AS account,'
+      '       COALESCE(p.balance, tp.balance) AS balance, tp.account AS account,'
       '       m.id AS message_id_ref, m.sender AS sender, m.body AS body,'
       '       m.received_at AS received_at, m.category AS category,'
       '       m.starred AS starred, m.thread_id AS thread_id'
@@ -2705,8 +3024,8 @@ class Store {
       '  LEFT JOIN transactions tp ON tp.message_id = p.message_id'
       '  LEFT JOIN messages m ON m.id = p.message_id'
       ' WHERE ${_Live.childIsLive('p')}'
-      '   AND (? IS NULL OR COALESCE(tp.occurred_at, p.paid_at) >= ?)'
-      ' ORDER BY COALESCE(tp.occurred_at, p.paid_at) DESC, p.id DESC LIMIT ?',
+      '   AND (? IS NULL OR p.cash_at >= ?)'
+      ' ORDER BY p.cash_at DESC, p.id DESC LIMIT ?',
       <Object?>[sinceMs, sinceMs, limit],
     );
   }

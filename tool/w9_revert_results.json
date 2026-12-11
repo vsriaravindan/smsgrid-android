@@ -1,0 +1,84 @@
+[
+  {
+    "revert": "baseline (no revert)",
+    "passed": 13,
+    "failed": 0
+  },
+  {
+    "revert": "the fold reads the candidate message's balance, not the row's stored one",
+    "passed": 11,
+    "failed": 2,
+    "red": [
+      "/home/ubuntu/projects/smsgrid-app/test/card_fold_order_test.dart: a confirmation before two debits with different balances is two payments",
+      "/home/ubuntu/projects/smsgrid-app/test/card_fold_order_test.dart: all six arrival orders of the three messages give one identical answer"
+    ]
+  },
+  {
+    "revert": "the fold forgets a balance it was told (the confirmation erases the debit)",
+    "passed": 11,
+    "failed": 2,
+    "red": [
+      "/home/ubuntu/projects/smsgrid-app/test/card_fold_order_test.dart: a confirmation before two debits with different balances is two payments",
+      "/home/ubuntu/projects/smsgrid-app/test/card_fold_order_test.dart: all six arrival orders of the three messages give one identical answer"
+    ]
+  },
+  {
+    "revert": "the tile windows paid_at again (defect 2)",
+    "passed": 12,
+    "failed": 1,
+    "red": [
+      "/home/ubuntu/projects/smsgrid-app/test/card_fold_order_test.dart: a confirmation outside the window and its debit inside is counted, not dropped"
+    ]
+  },
+  {
+    "revert": "the cash instant stays at the confirmation's time (defect 2)",
+    "passed": 12,
+    "failed": 1,
+    "red": [
+      "/home/ubuntu/projects/smsgrid-app/test/card_fold_order_test.dart: a confirmation outside the window and its debit inside is counted, not dropped"
+    ]
+  },
+  {
+    "revert": "the list header sums the rendered rows again (defect 3)",
+    "passed": 12,
+    "failed": 1,
+    "red": [
+      "/home/ubuntu/projects/smsgrid-app/test/card_payment_list_test.dart: 450 payments: the header states the tile total and admits it is paged"
+    ]
+  },
+  {
+    "revert": "a folded sighting keeps its cash flag too (one payment counts twice)",
+    "passed": 10,
+    "failed": 3,
+    "red": [
+      "/home/ubuntu/projects/smsgrid-app/test/card_fold_order_test.dart: a bank alert re-sent nine hours later is one row, one movement, once counted",
+      "/home/ubuntu/projects/smsgrid-app/test/card_fold_order_test.dart: a repeat folds onto the row that printed the balance, not the nearest empty one",
+      "/home/ubuntu/projects/smsgrid-app/test/card_fold_order_test.dart: the same balance printed thirty hours apart is still one movement"
+    ]
+  },
+  {
+    "revert": "the fallback window back to six hours",
+    "passed": 12,
+    "failed": 1,
+    "red": [
+      "/home/ubuntu/projects/smsgrid-app/test/card_fold_order_test.dart: a debit announced again inside six hours still folds to one movement"
+    ]
+  },
+  {
+    "revert": "the fold never recognises the other side of a payment (every payment doubles)",
+    "passed": 11,
+    "failed": 2,
+    "red": [
+      "/home/ubuntu/projects/smsgrid-app/test/card_fold_order_test.dart: a repeat folds onto the row that printed the balance, not the nearest empty one",
+      "/home/ubuntu/projects/smsgrid-app/test/card_fold_order_test.dart: the same balance printed thirty hours apart is still one movement"
+    ]
+  },
+  {
+    "revert": "a confirmation no longer folds onto the balance already on the card",
+    "passed": 12,
+    "failed": 1,
+    "red": [
+      "/home/ubuntu/projects/smsgrid-app/test/card_fold_order_test.dart: a repeat folds onto the row that printed the balance, not the nearest empty one"
+    ]
+  }
+]

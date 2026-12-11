@@ -130,6 +130,11 @@ class _MoneyScreenState extends State<MoneyScreen> {
           caption: caption,
           loader: () => widget.state.store
               .transactionsOfKind(kind, sinceMs: _sinceMs()),
+          // The list is capped so the screen opens promptly; the count and total
+          // behind the header come from the same aggregate the tile reads, so the
+          // two numbers on one screen cannot contradict each other.
+          totals: () => widget.state.store
+              .movementTotals(kind, sinceMs: _sinceMs()),
         ),
       ),
     );
