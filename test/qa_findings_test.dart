@@ -435,8 +435,19 @@ void main() {
       const int at = 1790000000000;
 
       Future<Map<String, Object?>> run(bool bankFirst) async {
-        final Store s = await Store.open(path: inMemoryDatabasePath);
-        addTearDown(s.close);
+        // A UNIQUE FILE, not `inMemoryDatabasePath`. sqflite's in-memory path is one
+        // shared database per process, so the second open inherited the first run's
+        // rows and every insert in it was a duplicate that changed nothing — the
+        // test passed with the bug restored. This is the trap: a "regression test"
+        // that cannot fail is worse than no test, because it buys false confidence.
+        final String dir = Directory.systemTemp.createTempSync('n1').path;
+        final Store s = await Store.open(path: '$dir/db.sqlite');
+        addTearDown(() async {
+          await s.close();
+          try {
+            Directory(dir).deleteSync(recursive: true);
+          } catch (_) {}
+        });
         await s.ingest(
           externalId: 'bill',
           sender: 'AD-ICICIB',
@@ -510,6 +521,165 @@ void main() {
           reason: 'a credit in between means these are two payments, not a repeat');
       expect(((await s.ledgerSummary())['cash_net'] as num).toDouble(), -6000.0,
           reason: '-6,000 -6,000 paid, +6,000 salary in');
+    });
+  });
+
+  // QA's round two: four defects that survived the first set of fixes. Each of
+  // these is a distinct way for the tile and the hero to disagree, or for two
+  // messages describing one movement to be counted as two.
+  group('round two: the tile must never disagree with the hero', () {
+    /// A store on its own file, so a test can build two independent worlds.
+    Future<Store> fresh() async {
+      final String dir = Directory.systemTemp.createTempSync('r2').path;
+      final Store s = await Store.open(path: '$dir/db.sqlite');
+      addTearDown(() async {
+        await s.close();
+        try {
+          Directory(dir).deleteSync(recursive: true);
+        } catch (_) {}
+      });
+      return s;
+    }
+
+    Future<void> bill(Store s, int at) => s.ingest(
+          externalId: 'bill',
+          sender: 'AD-ICICIB',
+          body: 'Your ICICI Bank Credit Card XX5005 total amount due is Rs.20,000 '
+              'due date 25-12-2026.',
+          receivedAt: at,
+          engine: engine,
+        );
+
+    test('one payment straddling midnight is not two', () async {
+      // The bank's debit at 23:50, the issuer's confirmation at 00:10. Keying the
+      // fold on the calendar day split this into two payments.
+      final Store s = await fresh();
+      final int t1 = DateTime(2026, 12, 10, 23, 50).millisecondsSinceEpoch;
+      await bill(s, t1 - 86400000);
+      await s.ingest(
+        externalId: 'bank',
+        sender: 'VM-ICICIB',
+        body: 'Rs 6,000.00 debited from A/c XX4321 towards ICICI Credit Card '
+            'payment. Avl Bal INR 44,000.',
+        receivedAt: t1,
+        engine: engine,
+      );
+      await s.ingest(
+        externalId: 'card',
+        sender: 'AD-ICICIB',
+        body: 'Payment of Rs 6,000.00 received on your ICICI Credit Card XX5005. '
+            'Thank you.',
+        receivedAt: t1 + 20 * 60000,
+        engine: engine,
+      );
+
+      final Map<String, Object?> l = await s.ledgerSummary();
+      expect((l['cash_net'] as num).toDouble(), -6000.0);
+      expect((l['card_payments'] as num).toDouble(), 6000.0,
+          reason: 'one movement across midnight is still one movement');
+    });
+
+    test('the breakdown respects the same window as the hero', () async {
+      final Store s = await fresh();
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await bill(s, now - 60 * 86400000);
+      await s.ingest(
+        externalId: 'old',
+        sender: 'VM-ICICIB',
+        body: 'Rs 6,000.00 debited from A/c XX4321 towards ICICI Credit Card '
+            'payment. Avl Bal INR 44,000.',
+        receivedAt: now - 60 * 86400000,
+        engine: engine,
+      );
+      await s.ingest(
+        externalId: 'new',
+        sender: 'VM-ICICIB',
+        body: 'Rs 7,000.00 debited from A/c XX4321 towards ICICI Credit Card '
+            'payment. Avl Bal INR 37,000.',
+        receivedAt: now - 86400000,
+        engine: engine,
+      );
+
+      final Map<String, Object?> win =
+          await s.ledgerSummary(sinceMs: now - 30 * 86400000);
+      expect((win['cash_net'] as num).toDouble(), -7000.0);
+      expect((win['card_payments'] as num).toDouble(), 7000.0,
+          reason: 'a 30-day hero must not sit above an all-time breakdown');
+    });
+
+    test('a credit that names no account still separates two payments', () async {
+      // The salary wording an Indian bank uses most: no A/c printed, so the parsed
+      // account is NULL. Requiring the credit to match the debit's account string
+      // made the guard miss it and swallowed a real second payment.
+      final Store s = await fresh();
+      const int at = 1790000000000;
+      await bill(s, at);
+      for (final (String id, int day, String body) in <(String, int, String)>[
+        ('p1', 0,
+            'Rs 6,000.00 debited from A/c XX4321 towards ICICI Credit Card XX5005 '
+                'payment. Avl Bal INR 44,000.'),
+        ('salary', 1,
+            'INR 6,000.00 credited to your account by NEFT on 11-Dec-26. '
+                'Avl Bal INR 50,000.'),
+        ('p2', 2,
+            'Rs 6,000.00 debited from A/c XX4321 towards ICICI Credit Card XX5005 '
+                'payment. Avl Bal INR 44,000.'),
+      ]) {
+        await s.ingest(
+          externalId: id,
+          sender: 'VM-ICICIB',
+          body: body,
+          receivedAt: at + day * 86400000,
+          engine: engine,
+        );
+      }
+      expect(await s.db.query('card_payments'), hasLength(2));
+    });
+
+    test('a card is not minted twice because of arrival order', () async {
+      // A numberless "towards ICICI Credit Card payment" mints icici|null. When the
+      // issuer's confirmation then names XX5005, the same card exists twice, the two
+      // sides get different dedupe keys, and the answer depends on order.
+      const String bank = 'Rs 6,000.00 debited from A/c XX4321 towards ICICI Credit '
+          'Card payment. Avl Bal INR 44,000.';
+      const String card =
+          'Payment of Rs 6,000.00 received on your ICICI Credit Card XX5005. Thank you.';
+      const int at = 1790000000000;
+
+      Future<(int, double, double)> run(bool bankFirst) async {
+        final Store s = await fresh();
+        // Deliberately NO bill first. With a bill present the card row already exists
+        // with its tail, so `ensureCard` never has to guess and the defect stays
+        // hidden — QA's shape is a fresh install receiving a numberless debit from a
+        // bank the app has never seen a statement from.
+        await s.ingest(
+          externalId: bankFirst ? 'one' : 'two',
+          sender: 'VM-ICICIB',
+          body: bank,
+          receivedAt: bankFirst ? at : at + 60000,
+          engine: engine,
+        );
+        await s.ingest(
+          externalId: bankFirst ? 'two' : 'one',
+          sender: 'AD-ICICIB',
+          body: card,
+          receivedAt: bankFirst ? at + 60000 : at,
+          engine: engine,
+        );
+        final Map<String, Object?> l = await s.ledgerSummary();
+        return (
+          (await s.cardCycles()).length,
+          (l['cash_net'] as num).toDouble(),
+          (l['card_payments'] as num).toDouble(),
+        );
+      }
+
+      final (int cardsA, double heroA, double tileA) = await run(true);
+      final (int cardsB, double heroB, double tileB) = await run(false);
+      expect(cardsA, cardsB, reason: 'the same two SMS are the same one card');
+      expect(heroA, heroB);
+      expect(tileA, tileB);
+      expect(tileA, 6000.0);
     });
   });
 }

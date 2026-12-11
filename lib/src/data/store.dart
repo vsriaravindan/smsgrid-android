@@ -31,6 +31,15 @@ import '../core/sort.dart';
 /// Schema version. Bump this *and* add a branch to [_migrate] for every change.
 const int kSchemaVersion = 10;
 
+/// How far apart two messages may be and still describe one card payment.
+///
+/// The bank's debit and the issuer's confirmation of the same movement can be
+/// minutes apart, and around midnight they land on different calendar days — which
+/// is why the fold cannot key on the day. Six hours is longer than any realistic
+/// pair and far shorter than the day that separates two genuine payments of the
+/// same amount.
+const int _kPaymentFoldWindowMs = 6 * 60 * 60 * 1000;
+
 /// How soon an unused code has to expire before it is worth a notification.
 ///
 /// Ten minutes is the shortest lifetime an Indian bank OTP is issued with, so a
@@ -1901,9 +1910,13 @@ class Store {
              -- one row per movement — not off `transactions`, which carries a row for
              -- every message. A payment seen from both sides leaves two transaction
              -- rows and one payment row, so summing transactions printed 12,000 under
-             -- a hero saying 6,000. Hidden messages drop out, as they do everywhere.
+             -- a hero saying 6,000. Hidden messages drop out, as they do everywhere,
+             -- and so does anything outside the 7/30/90 window this summary was asked
+             -- for: the subquery used to ignore `sinceMs` and reported a quarter's
+             -- payments under a 30-day hero.
              COALESCE((SELECT SUM(p.amount) FROM card_payments p
-                        WHERE ${_Live.childIsLive('p')}), 0) AS card_payments,
+                        WHERE ${_Live.childIsLive('p')}
+                          AND p.paid_at >= COALESCE(?, 0)), 0) AS card_payments,
              COALESCE(SUM(CASE WHEN t.kind = 'loan_payment' AND t.cash_flow = 1 THEN t.amount END), 0) AS loan_payments,
              COALESCE(SUM(CASE WHEN t.kind = 'withdrawal' AND t.cash_flow = 1 THEN t.amount END), 0) AS withdrawals,
              COALESCE(SUM(CASE WHEN t.cash_flow = 1 AND t.direction = 'credit' THEN t.amount
@@ -1916,7 +1929,7 @@ class Store {
         FROM transactions t
         JOIN messages m ON m.id = t.message_id
        $where
-    ''', args);
+    ''', <Object?>[...args, sinceMs]);
     final Map<String, Object?> row = rows.first;
     final double debit = (row['debit'] as num?)?.toDouble() ?? 0;
     final double credit = (row['credit'] as num?)?.toDouble() ?? 0;
@@ -2061,6 +2074,35 @@ class Store {
     );
     if (found.isNotEmpty) return (found.first['id']! as num).toInt();
 
+    // A numberless alert who has now arrived with a tail: adopt it.
+    //
+    // `ensureCard` cannot know from a first message that says "towards ICICI Credit
+    // Card payment" which card it means, so it mints `icici|null`. When the issuer's
+    // confirmation then names `icici|5005`, without this the same card exists twice,
+    // the two sides of one payment carry different dedupe keys, and the breakdown
+    // prints ₹12,000 under a ₹6,000 hero. Which of the two arrived first decided the
+    // answer, which is precisely the property this class of fix removes.
+    if (hasTail) {
+      final List<Map<String, Object?>> numberless = await db.query(
+        'cards',
+        columns: <String>['id'],
+        where: "issuer = ? AND (last4 IS NULL OR last4 = '')",
+        whereArgs: <Object?>[card.issuer],
+        orderBy: 'id ASC',
+        limit: 1,
+      );
+      if (numberless.isNotEmpty) {
+        final int phantomId = (numberless.first['id']! as num).toInt();
+        await db.update(
+          'cards',
+          <String, Object?>{'last4': card.last4, if (card.label != null) 'label': card.label},
+          where: 'id = ?',
+          whereArgs: <Object?>[phantomId],
+        );
+        return phantomId;
+      }
+    }
+
     // A message that names the issuer but not the card belongs to the card you
     // already have for that issuer — not to a brand new card. Minting one per
     // numberless alert is how four cards became fourteen.
@@ -2193,23 +2235,37 @@ class Store {
     final String key =
         'card$cardId|${payment.amount.toStringAsFixed(2)}|${dayKey(paidAt)}';
 
-    // Cycle first: a payment with no bill row still needs somewhere to live, and
-    // the later bill for that cycle must be able to find it.
-    final List<Map<String, Object?>> already = await db.query(
-      'card_payments',
-      columns: <String>['id'],
-      where: 'card_id = ? AND dedupe_key = ?',
-      whereArgs: <Object?>[cardId, key],
-      limit: 1,
+    // One movement, seen twice, is recognised by a time window rather than by the
+    // calendar day.
+    //
+    // Keying on the day split one payment in two when the bank's debit landed at
+    // 23:50 and the issuer's confirmation at 00:10: two card rows, two memos, and
+    // ₹12,000 printed under a ₹6,000 hero. Six hours covers any realistic gap
+    // between the two sides of one payment while still leaving two payments a day
+    // apart separate, which `store_test.dart` pins.
+    final List<Map<String, Object?>> nearby = await db.rawQuery(
+      'SELECT p.id, t.balance AS balance FROM card_payments p '
+      'LEFT JOIN transactions t ON t.message_id = p.message_id '
+      'WHERE p.card_id = ? AND p.amount = ? '
+      '  AND ABS(p.paid_at - ?) <= ? ',
+      <Object?>[cardId, payment.amount, paidAt, _kPaymentFoldWindowMs],
     );
-    if (already.isNotEmpty) return (CardPaymentOutcome.duplicate, cardId);
+    for (final Map<String, Object?> row in nearby) {
+      final double? was = (row['balance'] as num?)?.toDouble();
+      // Both messages print a running balance, and the balances differ: the account
+      // moved between them, so these are two real payments of the same amount and
+      // both must count. This is the case a pure window would swallow.
+      if (was != null && balanceAfter != null && was != balanceAfter) continue;
+      return (CardPaymentOutcome.duplicate, cardId);
+    }
 
-    // Same card, same amount, an earlier day, and the same account balance after
+    // Same card, same amount, an earlier week, and the same account balance after
     // it — one movement announced twice, not two movements. The intervening-credit
     // clause matters: a salary or refund landing between two real payments restores
     // the balance, and without it the second real payment looked like a restatement
-    // and was dropped. Only a balance we can actually read can settle the question;
-    // without one the payment stands, because dropping a real payment is worse.
+    // and was dropped. The credit is matched on the account when both print one,
+    // and on any credit at all when the debit does not name an account — a salary
+    // SMS that says only "credited to your account" is still a credit.
     if (balanceAfter != null) {
       final List<Map<String, Object?>> restated = await db.rawQuery(
         'SELECT p.id FROM card_payments p '
@@ -2220,7 +2276,8 @@ class Store {
         '  AND m.deleted = 0 AND m.blocked = 0 '
         '  AND NOT EXISTS ('
         '    SELECT 1 FROM transactions c JOIN messages mc ON mc.id = c.message_id '
-        '     WHERE c.account = t.account AND c.direction = ? '
+        '     WHERE c.direction = ? '
+        '       AND (c.account = t.account OR c.account IS NULL OR t.account IS NULL) '
         '       AND c.occurred_at > p.paid_at AND c.occurred_at < ? '
         '       AND mc.deleted = 0 AND mc.blocked = 0) '
         'LIMIT 1',
