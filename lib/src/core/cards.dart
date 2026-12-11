@@ -374,3 +374,17 @@ String dayKey(int epochMs) {
 /// Identity of a repayment: same card, same amount, same day is one payment.
 String paymentKey(CardId card, double amount, int at) =>
     '${card.key}|${amount.toStringAsFixed(2)}|${dayKey(at)}';
+
+/// Identity of one *message's* repayment row: card, amount, its own instant, and
+/// the id of the SMS that reported it.
+///
+/// This is what `card_payments.dedupe_key` stores now. The day is deliberately
+/// absent: two genuine ₹10,000 payments on one bill, same day, are ordinary, and a
+/// key of card+amount+day gave them the same value — so the fold accepted both and
+/// `UNIQUE(card_id, dedupe_key)` threw, taking the whole `ingestMany` transaction
+/// (every message and every OTP in the sweep) down with it. The key's only job now
+/// is to identify a row that has already been written; deciding whether two
+/// messages describe one movement belongs to `recordCardPayment`, which has the
+/// running balance to answer it with.
+String paymentKeyOf(int cardId, double amount, int at, int? messageId) =>
+    'card$cardId|${amount.toStringAsFixed(2)}|$at|${messageId ?? 0}';

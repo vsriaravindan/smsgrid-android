@@ -455,14 +455,21 @@ void main() {
           .toList()
         ..sort();
       expect(amounts, <double>[500, 700]);
+      // The row that moved gets the current key shape. The ₹500 that was already on
+      // the real card is untouched: a migration re-points rows, it does not rewrite
+      // the keys of rows it did not touch, and the old key is harmless now that
+      // uniqueness is per-message rather than per-movement.
       for (final Map<String, Object?> payment in payments) {
-        final String key = payment['dedupe_key']! as String;
-        expect(key, startsWith('icici|5005|'), reason: 're-keyed to the real card');
         final double amount = (payment['amount']! as num).toDouble();
+        if (amount != 700) continue;
+        final String key = payment['dedupe_key']! as String;
         final int paidAt = (payment['paid_at']! as num).toInt();
+        final int? keyMessage = (payment['message_id'] as num?)?.toInt();
+        expect(key, startsWith('card$real|'), reason: 're-keyed to the real card');
         expect(
           key,
-          paymentKey(CardId(issuer: 'icici', last4: '5005'), amount, paidAt),
+          paymentKeyOf(real, amount, paidAt, keyMessage),
+          reason: 'the moved row keys exactly as a freshly recorded one would',
         );
       }
       expect(await _rowsFor(store, 'card_payments', phantom), isEmpty);
