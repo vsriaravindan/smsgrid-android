@@ -9,10 +9,13 @@ do when the owner reports something.
 - **Version**: `1.7.0+16` — **not tagged, not released.** The last release is `v1.6.0`.
 - **Schema**: version 11 (`cash_flow` on transactions at v9; `user_rules.source` at v10; the
   payment's own balance evidence, `cash_at` and `cash_message_id` on `card_payments` at v11).
-- **Tests**: 667 passing, `flutter analyze` clean, both `TZ=UTC` and `TZ=Asia/Kolkata`.
+- **Tests**: 674 passing, `flutter analyze` clean, both `TZ=UTC` and `TZ=Asia/Kolkata`.
   The W9 payment-fold fixes are pinned in `test/card_fold_order_test.dart` and
   `test/card_payment_list_test.dart`; every one was proved to fail without its fix
-  (`tool/w9_revert_harness.py`, results in `tool/w9_revert_results.json`).
+  (`tool/w9_revert_harness.py`, results in `tool/w9_revert_results.json`). The v11
+  migration backfill is pinned in `test/store_test.dart` and the category/merchant
+  drill-down aggregates in `test/movement_totals_test.dart`, each with its own revert
+  results beside it under `tool/`.
 - **Verified how**: unit/widget tests against real SQLite, golden screenshots, a release APK whose
   merged manifest was audited with `aapt2`, and `apksigner verify`. **Not** verified by running it,
   because this machine has no device and no emulator.
