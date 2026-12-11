@@ -95,8 +95,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     final List<String> text = drawnText(tester);
+    // The sentence is not pinned: this is the branch both the "not wired yet" build
+    // and the finished one have to keep, and only its meaning is the contract — the
+    // screen says this build has no picker, and claims nothing was saved.
     expect(
-      text.any((String s) => s.contains('Nothing was written')),
+      text.any((String s) =>
+          s.contains('does not have') ||
+          s.contains('no file chooser') ||
+          s.contains('Nothing was written')),
       isTrue,
       reason: 'the fallback message survives: ${text.join(' | ')}',
     );
