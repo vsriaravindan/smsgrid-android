@@ -26,6 +26,31 @@ import 'package:smsgrid/src/ui/money_screen.dart';
 
 import 'render_screens.dart' as render;
 
+/// Pump until [done] is true, or fail after [rounds].
+///
+/// A fixed budget of `runAsync(delay(25ms))` is enough on an idle machine and not
+/// enough when the full suite is running five files at once: the pushed screen's
+/// own queries had not returned yet, the header still read its caption, and the
+/// test failed on the clock rather than on the code. This polls the real event loop
+/// and gives a load-slow test 30 rounds (~3s) instead of 8.
+Future<void> pumpUntil(
+  WidgetTester tester,
+  bool Function() done, {
+  int rounds = 30,
+}) async {
+  for (int i = 0; i < rounds; i++) {
+    if (done()) {
+      await tester.pump(const Duration(milliseconds: 20));
+      return;
+    }
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 60)),
+    );
+    await tester.pump(const Duration(milliseconds: 60));
+  }
+  await tester.pump(const Duration(milliseconds: 20));
+}
+
 List<String> drawnText(WidgetTester tester) => tester
     .widgetList<Text>(find.byType(Text))
     .map((Text t) => t.data ?? '')
@@ -109,12 +134,9 @@ void main() {
     // Real I/O does not complete inside the fake-async zone: hand control back to
     // the event loop, then pump. Never pumpAndSettle — the spend chart animates
     // forever and the suite would hang instead of failing.
-    for (int i = 0; i < 8; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 25)),
-      );
-      await tester.pump(const Duration(milliseconds: 80));
-    }
+    // Wait for the screen's own data before driving it: the merchant row only exists
+    // once `_load` has returned.
+    await pumpUntil(tester, () => find.text('Top merchants').evaluate().isNotEmpty);
 
     // The merchant list sits below the hero, chart and category bars, so scroll to
     // it. Widget order is the builder order: "Top merchants" is drawn before
@@ -122,7 +144,7 @@ void main() {
     final Finder list = find.byType(ListView).first;
     for (int i = 0; i < 15 && find.text('Swiggy').evaluate().isEmpty; i++) {
       await tester.drag(list, const Offset(0, -260));
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
     }
     expect(find.text('Swiggy'), findsWidgets,
         reason: 'the merchant row has to be reachable to tap it: ${drawnText(tester)}');
@@ -131,14 +153,13 @@ void main() {
     await tester.tapAt(tester.getCenter(find.byWidget(row.widget)));
     await tester.pump();
 
-    // Let the route transition finish, then let the pushed screen's own queries run.
+    // Let the route transition finish, then wait for the pushed screen's own
+    // queries — the header only states a real total once `_totals` has come back.
     await tester.pump(const Duration(milliseconds: 400));
-    for (int i = 0; i < 8; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 25)),
-      );
-      await tester.pump(const Duration(milliseconds: 80));
-    }
+    await pumpUntil(
+      tester,
+      () => drawnText(tester).any((String s) => s.contains('total across')),
+    );
 
     final List<String> text = drawnText(tester);
     final String joined = text.join('\n');
@@ -186,29 +207,22 @@ void main() {
         Skin.darkSkin,
       ),
     );
-    for (int i = 0; i < 8; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 25)),
-      );
-      await tester.pump(const Duration(milliseconds: 80));
-    }
+    await pumpUntil(tester, () => find.text('Where it went').evaluate().isNotEmpty);
 
     final Finder list = find.byType(ListView).first;
     for (int i = 0; i < 15 && find.text('Food').evaluate().isEmpty; i++) {
       await tester.drag(list, const Offset(0, -260));
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
     }
     expect(find.text('Food'), findsWidgets,
         reason: 'the category row has to be reachable: ${drawnText(tester)}');
     await tester.tapAt(tester.getCenter(find.text('Food').first));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    for (int i = 0; i < 8; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 25)),
-      );
-      await tester.pump(const Duration(milliseconds: 80));
-    }
+    await pumpUntil(
+      tester,
+      () => drawnText(tester).any((String s) => s.contains('total across')),
+    );
 
     final String joined = drawnText(tester).join('\n');
     expect(
