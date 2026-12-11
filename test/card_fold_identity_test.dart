@@ -933,6 +933,48 @@ void main() {
           reason: 'two confirmations, nothing to tell them apart, both count');
       expect((card['outstanding'] as num).toDouble(), 8000.0);
     });
+
+    test('a confirmation is not folded into a payment filed under another statement',
+        () async {
+      // A confirmation and its debit are one movement because they pay the same
+      // statement, not merely because they are the same amount on the same card. A
+      // ₹6,000 payment made against November's bill and a ₹6,000 confirmation for
+      // December's are two movements, and folding them together would settle December's
+      // bill with November's money.
+      final String dir = Directory.systemTemp.createTempSync('w12_stmt_').path;
+      final Store s = await Store.open(path: '$dir/db.sqlite');
+      addTearDown(() async {
+        await s.close();
+        try {
+          Directory(dir).deleteSync(recursive: true);
+        } catch (_) {}
+      });
+      // November's statement, ₹9,000 due on 5 November.
+      await send(s, 'nov_bill', 'AD-ICICIB',
+          'Your ICICI Bank Credit Card XX5005 total amount due is Rs.9,000. '
+          'Due date 05-11-2026.', DateTime.utc(2026, 10, 20).millisecondsSinceEpoch);
+      // Paid ₹6,000 against it on 2 November.
+      await send(s, 'nov_pay', 'VM-ICICIB', bankPay('6,000.00', balance: '44,000'),
+          DateTime.utc(2026, 11, 2, 10).millisecondsSinceEpoch);
+      // December's statement, and a ₹6,000 confirmation for it.
+      await send(s, 'dec_bill', 'AD-ICICIB',
+          'Your ICICI Bank Credit Card XX5005 total amount due is Rs.20,000. '
+          'Due date 05-12-2026.', DateTime.utc(2026, 11, 20).millisecondsSinceEpoch);
+      await send(s, 'dec_confirm', 'AD-ICICIB', cardPay('6,000'),
+          DateTime.utc(2026, 12, 20, 10).millisecondsSinceEpoch);
+
+      final List<Map<String, Object?>> rows = await s.db.query('card_payments', orderBy: 'id');
+      // `cardCycles()` reports the newest bill per card, so December is the one in view.
+      final Map<String, Object?> dec = (await s.cardCycles()).single;
+      expect(rows, hasLength(2),
+          reason: 'November\'s payment and December\'s confirmation are two movements');
+      expect(rows.map((Map<String, Object?> r) => '${r['cycle_key']}').toSet(),
+          <String>{'2026-11', '2026-12'},
+          reason: 'each movement is filed under the statement it pays');
+      expect('${dec['cycle_key']}', '2026-12');
+      expect((dec['paid'] as num).toDouble(), 6000.0,
+          reason: 'December is settled by its own ₹6,000, not November\'s payment');
+    });
   });
 
   // ===========================================================================
