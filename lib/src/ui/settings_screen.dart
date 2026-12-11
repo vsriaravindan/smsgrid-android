@@ -12,6 +12,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import '../app_state.dart';
 import '../core/role_outcome.dart';
 import '../core/rules.dart' as core;
+import '../data/sms_bridge.dart';
 import 'design.dart';
 import 'format.dart';
 import 'backup_screen.dart';
@@ -92,9 +93,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _openBackup() async {
+    // The real transport is passed in here rather than reached for inside the
+    // screen: the screen stays constructible without a platform channel (its tests
+    // do exactly that, with fakes), and the one place that knows Settings has an
+    // AppState is the one place that supplies the bridge.
+    final SmsBridge bridge = widget.state.bridge;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (BuildContext _) => BackupScreen(state: widget.state),
+        builder: (BuildContext _) => BackupScreen(
+          state: widget.state,
+          writer: bridge.saveFile,
+          reader: bridge.openFile,
+        ),
       ),
     );
   }

@@ -35,6 +35,11 @@ class MainActivity : FlutterFragmentActivity() {
     private companion object {
         const val INBOX_URI = "content://sms/inbox"
         const val OUTBOX_URI = "content://sms/sent"
+        // Request codes for the Storage Access Framework round-trips. Distinct from
+        // any the role chain uses, so a picker answer is never mistaken for a role
+        // answer.
+        const val REQUEST_SAVE_BACKUP = 4101
+        const val REQUEST_OPEN_BACKUP = 4102
     }
 
     /// Recipient and body from a `sms:` / `smsto:` intent, consumed once by Dart.
@@ -48,6 +53,24 @@ class MainActivity : FlutterFragmentActivity() {
     /// appeared" from "it appeared and was dismissed", which are the two things
     /// worth reporting.
     private var awaitingRoleChoice = false
+
+    /// The `result` of one in-flight `saveFile` / `openFile` call, and which one.
+    ///
+    /// Kept as state because the Storage Access Framework answers through
+    /// `onActivityResult`, not through the call that started it: the person spends
+    /// as long as they like in their file manager, and the channel's `result` has to
+    /// survive that. One at a time is the right limit — two pickers cannot be on
+    /// screen at once, and a second call while this is set would otherwise leave the
+    /// first one hanging forever, so it is refused instead.
+    private var pendingFileResult: MethodChannel.Result? = null
+    private var pendingFileKind: String? = null
+
+    /// Bytes held between "the person picked where to save" and "write them".
+    ///
+    /// The picker has to run first and the write second, so the bytes wait here in
+    /// between. There is no way around it that does not involve guessing a path,
+    /// which is exactly what SAF exists to avoid.
+    private var pendingSaveBytes: ByteArray? = null
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,6 +96,122 @@ class MainActivity : FlutterFragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         captureComposeIntent(intent)
+    }
+
+    /**
+     * The Storage Access Framework's answer to `saveFile` / `openFile`.
+     *
+     * Every branch ends in exactly one call on the pending `result`, because a
+     * `result` that is never answered is indistinguishable from a hung screen — and
+     * a cancelled picker is not an error: the person changed their mind, and the
+     * screen says "Cancelled. Nothing was written." on a `null`, not on a failure.
+     */
+    @Deprecated("FlutterFragmentActivity routes the deprecated callback here")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            REQUEST_SAVE_BACKUP -> finishSave(resultCode, data)
+            REQUEST_OPEN_BACKUP -> finishOpen(resultCode, data)
+            else -> return
+        }
+    }
+
+    /// Write the bytes that were held while the picker was open.
+    private fun finishSave(resultCode: Int, data: Intent?) {
+        val result = pendingFileResult ?: return
+        val bytes = pendingSaveBytes
+        clearPendingFile()
+        pendingSaveBytes = null
+
+        val uri: Uri? = if (resultCode == RESULT_OK) data?.data else null
+        if (uri == null) {
+            // Cancelled, or the provider handed back nothing. Both mean the same
+            // thing to the owner and neither is a failure to report as one.
+            result.success(null)
+            return
+        }
+        if (bytes == null) {
+            result.error("no_bytes", "There was nothing to write", null)
+            return
+        }
+        try {
+            // "w" truncates. A provider that only offers "wt" is rare; the fallback
+            // is not worth a second code path, because a fresh document is empty by
+            // definition and ACTION_CREATE_DOCUMENT never returns an existing file
+            // the person did not choose to overwrite.
+            val out = contentResolver.openOutputStream(uri, "wt")
+                ?: contentResolver.openOutputStream(uri)
+            if (out == null) {
+                result.error(
+                    "not_writable",
+                    "That location does not accept files. Nothing was saved.",
+                    null,
+                )
+                return
+            }
+            // `use` closes the stream even when the write throws: a half-written
+            // backup that looks saved is the worst outcome this screen can produce,
+            // and a `.sgrid` cut off mid-tag would only fail later, on the phone that
+            // no longer has the original.
+            out.use { stream ->
+                stream.write(bytes)
+                stream.flush()
+            }
+            val picked = readDocumentInfo(contentResolver, uri, "backup.sgrid")
+            result.success(picked.name)
+        } catch (error: Exception) {
+            result.error(
+                "write_failed",
+                "The file could not be written. Nothing was saved.",
+                null,
+            )
+        }
+    }
+
+    /// Read the chosen file back, refusing anything too large to hold.
+    private fun finishOpen(resultCode: Int, data: Intent?) {
+        val result = pendingFileResult ?: return
+        clearPendingFile()
+
+        val uri: Uri? = if (resultCode == RESULT_OK) data?.data else null
+        if (uri == null) {
+            result.success(null)
+            return
+        }
+        try {
+            val picked = readDocumentInfo(contentResolver, uri, "backup.sgrid")
+            val tooLarge = BackupFiles.tooLargeReason(picked.size)
+            if (tooLarge != null) {
+                result.error("too_large", tooLarge, null)
+                return
+            }
+            val bytes = try {
+                readAllBytes(contentResolver, uri)
+            } catch (_: BackupTooLargeException) {
+                result.error("too_large", BackupFiles.tooLargeReason(BackupFiles.MAX_BYTES + 1), null)
+                return
+            }
+            result.success(
+                mapOf(
+                    "name" to picked.name,
+                    // Flutter hands a ByteArray to Dart as a typed list; naming it
+                    // here keeps the Dart side from having to guess.
+                    "bytes" to bytes,
+                ),
+            )
+        } catch (error: Exception) {
+            result.error(
+                "read_failed",
+                "That file could not be read. Nothing here was changed.",
+                null,
+            )
+        }
+    }
+
+    /// Drop the in-flight call, so a later one is not refused as busy.
+    private fun clearPendingFile() {
+        pendingFileResult = null
+        pendingFileKind = null
     }
 
     /// Turn a `smsto:+91...?body=...` intent into a compose request.
@@ -236,6 +375,81 @@ class MainActivity : FlutterFragmentActivity() {
                             result.error("no_permission", "SMS permission was not granted", null)
                         } catch (error: Exception) {
                             result.error("count_failed", error.message, null)
+                        }
+                    }
+
+                    // Anything already waiting when one of these arrives would
+                    // otherwise never be answered: a `result` that is dropped makes
+                    // the Dart side await forever, and a screen stuck on "Working…"
+                    // is worse than an error sentence.
+                    "saveFile" -> {
+                        val bytes = call.argument<ByteArray>("bytes")
+                        val suggested = call.argument<String>("suggestedName")
+                            ?: "smsgrid-backup.sgrid"
+                        if (bytes == null) {
+                            result.error("no_bytes", "There was nothing to write", null)
+                            return@setMethodCallHandler
+                        }
+                        if (pendingFileResult != null) {
+                            result.error(
+                                "picker_busy",
+                                "The file chooser is already open.",
+                                null,
+                            )
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            pendingSaveBytes = bytes
+                            pendingFileResult = result
+                            pendingFileKind = "saveFile"
+                            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = BackupFiles.MIME
+                                putExtra(Intent.EXTRA_TITLE, suggested)
+                            }
+                            startActivityForResult(intent, REQUEST_SAVE_BACKUP)
+                        } catch (error: Exception) {
+                            clearPendingFile()
+                            pendingSaveBytes = null
+                            result.error(
+                                "picker_unavailable",
+                                "This phone has no file chooser to save into.",
+                                null,
+                            )
+                        }
+                    }
+
+                    "openFile" -> {
+                        if (pendingFileResult != null) {
+                            result.error(
+                                "picker_busy",
+                                "The file chooser is already open.",
+                                null,
+                            )
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            pendingFileResult = result
+                            pendingFileKind = "openFile"
+                            // Two types, because a file that went through a share
+                            // sheet, an email attachment or a zip can come back with
+                            // a type no provider recognises as ours — and a `.sgrid`
+                            // the owner can see in their file manager must be
+                            // selectable, or the restore is unreachable for the one
+                            // person who needs it.
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(BackupFiles.MIME, "*/*"))
+                            }
+                            startActivityForResult(intent, REQUEST_OPEN_BACKUP)
+                        } catch (error: Exception) {
+                            clearPendingFile()
+                            result.error(
+                                "picker_unavailable",
+                                "This phone has no file chooser to open a file with.",
+                                null,
+                            )
                         }
                     }
 

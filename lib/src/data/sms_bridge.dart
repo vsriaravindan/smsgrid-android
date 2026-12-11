@@ -319,6 +319,63 @@ class SmsBridge {
     }
   }
 
+  /// Write [bytes] to a file the owner picks, and return the name they ended up
+  /// with — or null if they backed out of the chooser.
+  ///
+  /// Cancellation is a null, not a throw. The screen has a branch that says
+  /// "Cancelled. Nothing was written." and a person changing their mind is not an
+  /// error worth a red box.
+  ///
+  /// A real failure rethrows as [PlatformException] carrying the platform's own
+  /// sentence, because that is what the screen already knows how to show: the size
+  /// cap and a refused location both arrive with wording written for the owner, and
+  /// wrapping them in a private type would leave the screen printing a class name
+  /// instead. A build with no channel at all gets the same treatment with a message
+  /// that says the chooser is unreachable — "cancelled" there would be a lie.
+  Future<String?> saveFile(String suggestedName, Uint8List bytes) async {
+    try {
+      return await _channel.invokeMethod<String>(
+        'saveFile',
+        <String, dynamic>{'suggestedName': suggestedName, 'bytes': bytes},
+      );
+    } on MissingPluginException {
+      throw PlatformException(
+        code: 'no_picker',
+        message: 'This build has no file chooser. Nothing was written.',
+      );
+    }
+  }
+
+  /// Let the owner pick a file, and hand back its name and bytes — or null if they
+  /// backed out.
+  ///
+  /// The native side refuses anything over 64 MB before reading it, and the message
+  /// it sends says the limit in plain words: an out-of-memory kill on a phone that
+  /// is already lost is the worst possible answer to "restore my data".
+  Future<({String name, Uint8List bytes})?> openFile() async {
+    final Map<Object?, Object?>? raw;
+    try {
+      raw = await _channel.invokeMethod<Map<Object?, Object?>>('openFile');
+    } on MissingPluginException {
+      throw PlatformException(
+        code: 'no_picker',
+        message: 'This build has no file chooser. Nothing here was changed.',
+      );
+    }
+    if (raw == null) return null;
+    final Object? data = raw['bytes'];
+    if (data is! Uint8List) {
+      // Android hands a ByteArray across the channel as a Uint8List; anything else
+      // means the payload did not survive, and half a backup restored is worse
+      // than none.
+      throw PlatformException(
+        code: 'read_failed',
+        message: 'That file could not be read. Nothing here was changed.',
+      );
+    }
+    return (name: '${raw['name'] ?? 'backup.sgrid'}', bytes: data);
+  }
+
   List<DeviceSms> _decode(List<dynamic> rows) => rows
       .whereType<Map<dynamic, dynamic>>()
       .map(DeviceSms.fromMap)
