@@ -86,7 +86,7 @@ lib/
       sort.dart              rank tiers + rankSql + groupRunsBySender
       role_outcome.dart      default-SMS role: device checklist + user-facing wording (tested)
     data/
-      store.dart             SQLite: schema v8, migrations, every query (the biggest file)
+      store.dart             SQLite: schema v10, migrations, every query (the biggest file)
       sms_bridge.dart        MethodChannel to Android: read inbox, send, contacts, role report
       notifications.dart     bridge for alarms/notifications
     ui/

@@ -32,10 +32,11 @@ step "kotlin compile"
 if (cd android && ./gradlew :app:compileReleaseKotlin -q); then echo "ok"; else fail "kotlin compile"; fi
 
 # Scoped to :app: deliberately. An unscoped testDebugUnitTest also runs every
-# plugin's own tests, and local_auth_android's fail on this machine for reasons
-# that have nothing to do with this app (UnsupportedOperationException in its
-# Robolectric SDK provider). A gate that goes red for someone else's code is a
-# gate people learn to ignore.
+# plugin's own tests, and two of them fail on this machine for reasons that have
+# nothing to do with this app: local_auth_android and url_launcher_android both
+# throw UnsupportedOperationException from their Robolectric SDK provider. Fixing
+# one is not the end of it — there is a second. A gate that goes red for someone
+# else's code is a gate people learn to ignore.
 step "kotlin tests (:app: only)"
 if (cd android && ./gradlew :app:testDebugUnitTest -q); then echo "ok"; else fail "kotlin tests"; fi
 

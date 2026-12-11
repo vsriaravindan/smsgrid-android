@@ -251,6 +251,26 @@ BillNotice? billOf(String body, {required int nowMs}) {
   return BillNotice(card: card, dueAmount: amount, minimumDue: minimum, dueAt: dueAt, cycleKey: cycle);
 }
 
+/// What `recordCardPayment` did with a repayment announcement.
+///
+/// `ingest` writes a `transactions` row for every message before it knows whether
+/// the repayment is new, and `cash_net` sums that table — so the caller has to know
+/// *why* a payment was not written. Only a movement already counted by another
+/// live, cash-moving row may have its own cash zeroed: zeroing on any fold made the
+/// answer depend on which of the two SMS arrived first.
+enum CardPaymentOutcome {
+  /// A new row was inserted; this message's money moves cash.
+  recorded,
+
+  /// A row for this exact card, amount and day already exists — the other side of
+  /// the same movement, or the same alert re-sent.
+  duplicate,
+
+  /// A row for this card and amount exists on an earlier day printing the same
+  /// balance, with no credit landing in between: the same movement announced again.
+  restated,
+}
+
 /// A repayment being announced.
 class PaymentNotice {
   const PaymentNotice({

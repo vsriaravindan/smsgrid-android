@@ -423,5 +423,93 @@ void main() {
       );
       expect(((await s.ledgerSummary())['cash_net'] as num).toDouble(), -6500.0);
     });
+
+    // QA's N1: the answer must not depend on which of the two SMS arrived first.
+    // The card issuer's confirmation landing before the bank's debit used to fold the
+    // debit, zero its cash, and leave the month with 0 for a real 6,000 movement.
+    test('a two-sided payment nets out the same in either arrival order', () async {
+      const String bank = 'Rs 6,000.00 debited from A/c XX4321 towards ICICI Credit '
+          'Card payment. Avl Bal INR 44,000.';
+      const String card =
+          'Payment of Rs 6,000.00 received on your ICICI Credit Card XX5005. Thank you.';
+      const int at = 1790000000000;
+
+      Future<Map<String, Object?>> run(bool bankFirst) async {
+        final Store s = await Store.open(path: inMemoryDatabasePath);
+        addTearDown(s.close);
+        await s.ingest(
+          externalId: 'bill',
+          sender: 'AD-ICICIB',
+          body: 'Your ICICI Bank Credit Card XX5005 total amount due is Rs.20,000. '
+              'Due date 25-12-2026.',
+          receivedAt: at - 86400000,
+          engine: engine,
+        );
+        await s.ingest(
+          externalId: bankFirst ? 'one' : 'two',
+          sender: 'VM-ICICIB',
+          body: bank,
+          receivedAt: bankFirst ? at : at + 3600000,
+          engine: engine,
+        );
+        await s.ingest(
+          externalId: bankFirst ? 'two' : 'one',
+          sender: 'AD-ICICIB',
+          body: card,
+          receivedAt: bankFirst ? at + 3600000 : at,
+          engine: engine,
+        );
+        return s.ledgerSummary();
+      }
+
+      final Map<String, Object?> cardFirst = await run(false);
+      final Map<String, Object?> bankFirst = await run(true);
+
+      // Whatever the order, one 6,000 movement left the bank, and the tile under the
+      // hero says the same number the hero does.
+      expect((cardFirst['cash_net'] as num).toDouble(), -6000.0);
+      expect((bankFirst['cash_net'] as num).toDouble(), -6000.0);
+      expect((cardFirst['card_payments'] as num).toDouble(), 6000.0);
+      expect((bankFirst['card_payments'] as num).toDouble(), 6000.0);
+    });
+
+    // QA's N5: a salary or refund between two identical payments restores the
+    // balance, so the balance line alone cannot tell them apart — the intervening
+    // credit is what separates "the same debit twice" from "two real payments".
+    test('two real payments stay two when a credit lands between them', () async {
+      final Store s = await Store.open(path: inMemoryDatabasePath);
+      addTearDown(s.close);
+      const int at = 1790000000000;
+      await s.ingest(
+        externalId: 'bill',
+        sender: 'AD-ICICIB',
+        body: 'Your ICICI Bank Credit Card XX5005 total amount due is Rs.20,000. '
+            'Due date 25-12-2026.',
+        receivedAt: at - 86400000,
+        engine: engine,
+      );
+      for (final (String id, int day, String body) in <(String, int, String)>[
+        ('p1', 0,
+            'Rs 6,000.00 debited from A/c XX4321 towards ICICI Credit Card payment. '
+                'Avl Bal INR 44,000.'),
+        ('salary', 1,
+            'Rs 6,000.00 credited to A/c XX4321 by NEFT. Avl Bal INR 50,000.'),
+        ('p2', 2,
+            'Rs 6,000.00 debited from A/c XX4321 towards ICICI Credit Card payment. '
+                'Avl Bal INR 44,000.'),
+      ]) {
+        await s.ingest(
+          externalId: id,
+          sender: 'VM-ICICIB',
+          body: body,
+          receivedAt: at + day * 86400000,
+          engine: engine,
+        );
+      }
+      expect(await s.db.query('card_payments'), hasLength(2),
+          reason: 'a credit in between means these are two payments, not a repeat');
+      expect(((await s.ledgerSummary())['cash_net'] as num).toDouble(), -6000.0,
+          reason: '-6,000 -6,000 paid, +6,000 salary in');
+    });
   });
 }

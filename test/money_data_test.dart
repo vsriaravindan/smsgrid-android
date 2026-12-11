@@ -379,8 +379,12 @@ void main() {
 
       final Map<String, Object?> s = await store.ledgerSummary();
       expect((s['cash_net']! as num).toDouble(), -6000.0);
-      expect((s['card_payments']! as num).toDouble(), 12000.0,
-          reason: 'both rows are card payments to the breakdown');
+      // The breakdown must agree with the hero. This used to assert 12,000 with the
+      // reasoning "both rows are card payments to the breakdown" — but the tile is
+      // drawn directly under a hero saying 6,000, so the two numbers contradicted
+      // each other on screen. Only the row that moves cash counts.
+      expect((s['card_payments']! as num).toDouble(), 6000.0,
+          reason: 'the tile under the hero must agree with the hero');
 
       final List<Map<String, Object?>> rows = await store.db.query(
         'transactions',

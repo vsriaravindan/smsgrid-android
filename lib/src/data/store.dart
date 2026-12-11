@@ -1102,7 +1102,7 @@ class Store {
     // restate the bill.
     final PaymentNotice? paid = paymentOf(record.body, nowMs: record.receivedAt);
     if (paid != null) {
-      final bool recorded = await recordCardPayment(
+      final (CardPaymentOutcome outcome, int cardId) = await recordCardPayment(
         paid,
         paidAt: record.receivedAt,
         messageId: messageId,
@@ -1111,19 +1111,33 @@ class Store {
         balanceAfter: t?.balance,
         executor: txn,
       );
-      // A fold means this message announced a movement already recorded. Its
-      // `transactions` row was written a few lines above with `cash_flow = 1`, so
-      // without this the ledger counts the movement twice even though
-      // `card_payments` folded correctly: the passbook said "paid to cards 6,000"
-      // while the hero dropped 12,000. The row stays — the message exists and its
-      // money row is what the detail screen opens — it just stops moving cash.
-      if (!recorded && t != null && t.cashFlow) {
-        await txn.update(
-          'transactions',
-          <String, Object?>{'cash_flow': 0},
-          where: 'message_id = ?',
-          whereArgs: <Object?>[messageId],
+      // A folded payment must not also move cash, or the month counts it twice.
+      //
+      // But "folded" is not the same as "already counted". Two messages announce one
+      // movement, and which of them carries the cash depends on arrival order: if the
+      // issuer's confirmation lands first, the bank's debit is the one folded, and
+      // zeroing it unconditionally deleted the only row that had any money in it —
+      // cash_net went to 0 for a real ₹6,000 debit. So the question asked here is not
+      // "was this folded" but "is another live row already moving this money", and
+      // only then is this row's cash zeroed.
+      if (outcome != CardPaymentOutcome.recorded && t != null && t.cashFlow) {
+        final List<Map<String, Object?>> otherCashRow = await txn.rawQuery(
+          'SELECT t2.id FROM transactions t2 '
+          'JOIN messages m2 ON m2.id = t2.message_id '
+          'JOIN card_payments p2 ON p2.message_id = t2.message_id '
+          'WHERE p2.card_id = ? AND p2.amount = ? AND t2.id != ? AND t2.cash_flow = 1 '
+          '  AND m2.deleted = 0 AND m2.blocked = 0 '
+          'LIMIT 1',
+          <Object?>[cardId, paid.amount, messageId],
         );
+        if (otherCashRow.isNotEmpty) {
+          await txn.update(
+            'transactions',
+            <String, Object?>{'cash_flow': 0},
+            where: 'message_id = ?',
+            whereArgs: <Object?>[messageId],
+          );
+        }
       }
     } else {
       final BillNotice? bill = billOf(record.body, nowMs: record.receivedAt);
@@ -1881,14 +1895,23 @@ class Store {
         : 'WHERE $live';
     final List<Object?> args = sinceMs != null ? <Object?>[sinceMs] : <Object?>[];
     final List<Map<String, Object?>> rows = await _db.rawQuery('''
-      SELECT COALESCE(SUM(CASE WHEN t.direction = 'debit' AND t.kind = 'spend' THEN t.amount END), 0) AS debit,
+      SELECT             COALESCE(SUM(CASE WHEN t.direction = 'debit' AND t.kind = 'spend' THEN t.amount END), 0) AS debit,
              COALESCE(SUM(CASE WHEN t.direction = 'credit' THEN t.amount END), 0) AS credit,
-             COALESCE(SUM(CASE WHEN t.kind = 'card_payment' THEN t.amount END), 0) AS card_payments,
-             COALESCE(SUM(CASE WHEN t.kind = 'loan_payment' THEN t.amount END), 0) AS loan_payments,
-             COALESCE(SUM(CASE WHEN t.kind = 'withdrawal' THEN t.amount END), 0) AS withdrawals,
+             -- The breakdown is read straight off `card_payments` — the table that has
+             -- one row per movement — not off `transactions`, which carries a row for
+             -- every message. A payment seen from both sides leaves two transaction
+             -- rows and one payment row, so summing transactions printed 12,000 under
+             -- a hero saying 6,000. Hidden messages drop out, as they do everywhere.
+             COALESCE((SELECT SUM(p.amount) FROM card_payments p
+                        WHERE ${_Live.childIsLive('p')}), 0) AS card_payments,
+             COALESCE(SUM(CASE WHEN t.kind = 'loan_payment' AND t.cash_flow = 1 THEN t.amount END), 0) AS loan_payments,
+             COALESCE(SUM(CASE WHEN t.kind = 'withdrawal' AND t.cash_flow = 1 THEN t.amount END), 0) AS withdrawals,
              COALESCE(SUM(CASE WHEN t.cash_flow = 1 AND t.direction = 'credit' THEN t.amount
                                WHEN t.cash_flow = 1 THEN -t.amount
                                ELSE 0 END), 0) AS cash_net,
+             -- Deliberately every parsed row, not only cash-moving ones: the caption
+             -- reads "N movements parsed from bank SMS", and a card-side echo is a
+             -- movement that was parsed. The tiles below and the hero use cash_flow.
              COUNT(*) AS count
         FROM transactions t
         JOIN messages m ON m.id = t.message_id
@@ -2130,17 +2153,19 @@ class Store {
     return was != bill.dueAmount;
   }
 
-  /// Record a repayment. The bank's debit and the card's credit produce the same
-  /// dedupe key, so the second one is ignored and the balance drops once.
+  /// Record a repayment, reporting *why* it did or did not write a row.
   ///
   /// A restatement is folded by [balanceAfter], not by the day: two genuine payments
   /// of the same amount on different days leave a *different* account balance, while
   /// the same debit announced twice (a bank re-sending an alert, a daily digest)
-  /// repeats the same balance to the rupee. Keying on the day alone counted a
-  /// restated debit twice; keying on the amount alone would have collapsed two
-  /// genuine payments, which `store_test.dart` pins. The balance line is the one
-  /// field that separates the two cases, so it is what decides.
-  Future<bool> recordCardPayment(
+  /// repeats the same balance to the rupee.
+  ///
+  /// The return value is an outcome rather than a bool because `ingest` has already
+  /// written this message's `transactions` row and must know whether that row's
+  /// money is already counted. Treating every non-write the same way made the answer
+  /// depend on arrival order: the card issuer's confirmation landing before the
+  /// bank's debit folded the debit, zeroed its cash, and the month lost ₹6,000.
+  Future<(CardPaymentOutcome, int)> recordCardPayment(
     PaymentNotice payment, {
     required int paidAt,
     int? messageId,
@@ -2177,22 +2202,31 @@ class Store {
       whereArgs: <Object?>[cardId, key],
       limit: 1,
     );
-    if (already.isNotEmpty) return false;
+    if (already.isNotEmpty) return (CardPaymentOutcome.duplicate, cardId);
 
     // Same card, same amount, an earlier day, and the same account balance after
-    // it — that is one movement announced twice, not two movements. Only a balance
-    // we can actually read can settle the question; without one, the payment stands,
-    // because dropping a real payment is worse than counting a restatement.
+    // it — one movement announced twice, not two movements. The intervening-credit
+    // clause matters: a salary or refund landing between two real payments restores
+    // the balance, and without it the second real payment looked like a restatement
+    // and was dropped. Only a balance we can actually read can settle the question;
+    // without one the payment stands, because dropping a real payment is worse.
     if (balanceAfter != null) {
       final List<Map<String, Object?>> restated = await db.rawQuery(
         'SELECT p.id FROM card_payments p '
         'JOIN transactions t ON t.message_id = p.message_id '
+        'JOIN messages m ON m.id = t.message_id '
         'WHERE p.card_id = ? AND p.amount = ? AND p.paid_at < ? '
         '  AND t.balance IS NOT NULL AND t.balance = ? '
+        '  AND m.deleted = 0 AND m.blocked = 0 '
+        '  AND NOT EXISTS ('
+        '    SELECT 1 FROM transactions c JOIN messages mc ON mc.id = c.message_id '
+        '     WHERE c.account = t.account AND c.direction = ? '
+        '       AND c.occurred_at > p.paid_at AND c.occurred_at < ? '
+        '       AND mc.deleted = 0 AND mc.blocked = 0) '
         'LIMIT 1',
-        <Object?>[cardId, payment.amount, paidAt, balanceAfter],
+        <Object?>[cardId, payment.amount, paidAt, balanceAfter, 'credit', paidAt],
       );
-      if (restated.isNotEmpty) return false;
+      if (restated.isNotEmpty) return (CardPaymentOutcome.restated, cardId);
     }
 
     await db.insert('card_payments', <String, Object?>{
@@ -2204,7 +2238,7 @@ class Store {
       'dedupe_key': key,
       'message_id': messageId,
     });
-    return true;
+    return (CardPaymentOutcome.recorded, cardId);
   }
 
   /// Every card with its current cycle: what is owed, what has been paid, when.
