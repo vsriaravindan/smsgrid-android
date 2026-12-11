@@ -315,5 +315,113 @@ void main() {
       // worse error of the two.
       expect(await s.db.query('card_payments'), hasLength(2));
     });
+
+    // The fold and the ledger are two different tables. `card_payments` folding to
+    // one row does not stop `transactions` counting the second alert's money, and
+    // the Money hero sums `transactions.cash_flow`. QA was probing exactly this
+    // when its run was cut off; the answer was that it was broken.
+    test('a folded restatement moves cash once, not twice', () async {
+      final Store s = await Store.open(path: inMemoryDatabasePath);
+      addTearDown(s.close);
+      final int at = DateTime.utc(2026, 12, 1).millisecondsSinceEpoch;
+      await s.ingest(
+        externalId: 'bill',
+        sender: 'AD-ICICIB',
+        body: 'Your ICICI Bank Credit Card XX5005 total amount due is Rs.20,000. '
+            'Due date 25-12-2026.',
+        receivedAt: at - 86400000,
+        engine: engine,
+      );
+      for (final (String id, int day) in <(String, int)>[('a', 0), ('b', 2)]) {
+        await s.ingest(
+          externalId: 'fold_$id',
+          sender: 'VM-ICICIB',
+          body: 'Rs 6,000.00 debited from A/c XX4321 towards ICICI Credit Card '
+              'payment. Avl Bal INR 44,000.',
+          receivedAt: at + day * 86400000,
+          engine: engine,
+        );
+      }
+
+      expect(await s.db.query('card_payments'), hasLength(1));
+      // One movement announced twice is 6,000 out, not 12,000.
+      expect(((await s.ledgerSummary())['cash_net'] as num).toDouble(), -6000.0);
+      final List<Map<String, Object?>> flows = await s.db.query(
+        'transactions',
+        columns: <String>['id'],
+        where: 'cash_flow = 1',
+      );
+      expect(flows, hasLength(1),
+          reason: 'the folded alert keeps its row but stops moving cash');
+    });
+
+    test('the fold holds however many times the bank repeats it', () async {
+      final Store s = await Store.open(path: inMemoryDatabasePath);
+      addTearDown(s.close);
+      final int at = DateTime.utc(2026, 12, 1).millisecondsSinceEpoch;
+      await s.ingest(
+        externalId: 'bill',
+        sender: 'AD-ICICIB',
+        body: 'Your ICICI Bank Credit Card XX5005 total amount due is Rs.20,000. '
+            'Due date 25-12-2026.',
+        receivedAt: at - 86400000,
+        engine: engine,
+      );
+      for (final (String id, int day) in <(String, int)>[
+        ('a', 0),
+        ('b', 1),
+        ('c', 3),
+      ]) {
+        await s.ingest(
+          externalId: 'three_$id',
+          sender: 'VM-ICICIB',
+          body: 'Rs 6,000.00 debited from A/c XX4321 towards ICICI Credit Card '
+              'payment. Avl Bal INR 44,000.',
+          receivedAt: at + day * 86400000,
+          engine: engine,
+        );
+      }
+      expect(await s.db.query('card_payments'), hasLength(1));
+      expect(((await s.ledgerSummary())['cash_net'] as num).toDouble(), -6000.0);
+    });
+
+    test('a real payment between two restatements is not swallowed', () async {
+      final Store s = await Store.open(path: inMemoryDatabasePath);
+      addTearDown(s.close);
+      final int at = DateTime.utc(2026, 12, 1).millisecondsSinceEpoch;
+      await s.ingest(
+        externalId: 'bill',
+        sender: 'AD-ICICIB',
+        body: 'Your ICICI Bank Credit Card XX5005 total amount due is Rs.20,000. '
+            'Due date 25-12-2026.',
+        receivedAt: at - 86400000,
+        engine: engine,
+      );
+      // 6,000 announced; a genuine 500; the same 6,000 announced again with its
+      // original balance. Two payments, not one and not three.
+      for (final (String id, int hours, String amt, String bal)
+          in <(String, int, String, String)>[
+        ('a', 0, '6,000.00', '44,000'),
+        ('mid', 12, '500.00', '43,500'),
+        ('c', 72, '6,000.00', '44,000'),
+      ]) {
+        await s.ingest(
+          externalId: 'mixed_$id',
+          sender: 'VM-ICICIB',
+          body: 'Rs $amt debited from A/c XX4321 towards ICICI Credit Card '
+              'payment. Avl Bal INR $bal.',
+          receivedAt: at + hours * 3600000,
+          engine: engine,
+        );
+      }
+      final List<Map<String, Object?>> pays = await s.db.query('card_payments');
+      expect(pays, hasLength(2));
+      expect(
+        pays.fold<double>(
+            0, (double a, Map<String, Object?> r) => a + (r['amount'] as num).toDouble()),
+        6500.0,
+      );
+      expect(((await s.ledgerSummary())['cash_net'] as num).toDouble(), -6500.0);
+    });
   });
 }

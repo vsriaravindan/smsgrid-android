@@ -1102,7 +1102,7 @@ class Store {
     // restate the bill.
     final PaymentNotice? paid = paymentOf(record.body, nowMs: record.receivedAt);
     if (paid != null) {
-      await recordCardPayment(
+      final bool recorded = await recordCardPayment(
         paid,
         paidAt: record.receivedAt,
         messageId: messageId,
@@ -1111,6 +1111,20 @@ class Store {
         balanceAfter: t?.balance,
         executor: txn,
       );
+      // A fold means this message announced a movement already recorded. Its
+      // `transactions` row was written a few lines above with `cash_flow = 1`, so
+      // without this the ledger counts the movement twice even though
+      // `card_payments` folded correctly: the passbook said "paid to cards 6,000"
+      // while the hero dropped 12,000. The row stays — the message exists and its
+      // money row is what the detail screen opens — it just stops moving cash.
+      if (!recorded && t != null && t.cashFlow) {
+        await txn.update(
+          'transactions',
+          <String, Object?>{'cash_flow': 0},
+          where: 'message_id = ?',
+          whereArgs: <Object?>[messageId],
+        );
+      }
     } else {
       final BillNotice? bill = billOf(record.body, nowMs: record.receivedAt);
       if (bill != null) {
