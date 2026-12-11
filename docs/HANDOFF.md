@@ -37,7 +37,7 @@ Read `docs/DESIGN.md` §"cash flow" first; the money model changed shape, not ju
 - **The v11 backfill reads the movement's best evidence.** A row 1.6.x created from the issuer's
   confirmation pointed at a message with no balance, so the upgrade kept `balance = NULL` and lost
   the next real payment — the defect the migration exists to repair. It now parses candidate
-  sightings, inherits the balance and account from the best one inside the fold window, takes
+  sightings, inherits the balance and account from the best account-side sighting of that movement, takes
   `cash_at` from the account side only, and leaves `cash_message_id` NULL where no account-side
   sighting exists rather than naming a card-side message.
 - **A card payment's balance evidence lives on the payment row.** The bank debit and the issuer's
@@ -46,6 +46,15 @@ Read `docs/DESIGN.md` §"cash flow" first; the money model changed shape, not ju
   were booked as one for up to 24 hours. `card_payments` now stores its own `balance`, the instant
   the money moved (`cash_at`) and which message's row counts it, so arrival order no longer decides.
   The Money tile windows that same instant, so the tile and the hero agree at a window boundary.
+- **A movement's identity is its two sides, not the distance between them.** A confirmation carries
+  no balance, so it used to be folded by a 24-hour window: a bank that debited on Friday and whose
+  issuer confirmed on Monday left a permanent orphan, ₹6,000 left the account, the tile counted
+  12,000 and the card's due was ₹6,000 low. It now folds when the amount, the card and the bill are
+  the same and no credit of that size landed in between — a stopwatch decides nothing. The v11
+  backfill uses the same rule, so a 1.6.x row whose only sighting is a weekend away keeps its
+  balance. `_kPaymentOwnsCash` is the backstop: a row that owns no cash is a duplicate and never
+  reaches the tile, the drill-down list or the card's `paid` total, while a confirmation that is the
+  only sighting still settles its bill.
 - **The category and merchant drill-downs use the tile's own predicate.** One constant
   (`_kSpendOnly`) now feeds the tile, the list and the header, so a ₹200 refund can no longer make
   Food read "₹700 across 2 entries" two taps from a ₹500 tile.
