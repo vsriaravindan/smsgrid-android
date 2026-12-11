@@ -48,7 +48,7 @@ export ANDROID_HOME=$HOME/android-sdk
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 
 flutter analyze                 # must be clean
-flutter test                    # ~612 tests, must all pass
+flutter test                    # ~614 tests, must all pass
 
 # Screenshots (evidence, not tests — render_screens.dart is deliberately not *_test.dart
 # so `flutter test` does not run it):
