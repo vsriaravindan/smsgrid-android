@@ -152,9 +152,9 @@ void main() {
   });
 
   // ---------------------------------------------------------------------------
-  // 3. No balance anywhere: the documented 24-hour fallback.
+  // 3. No balance anywhere: two *bank* alerts, the documented 24-hour fallback.
   // ---------------------------------------------------------------------------
-  test('with no balance line, three and nine hours apart fold, 25 hours does not',
+  test('with no balance line, a re-sent bank alert folds inside 24 hours and not outside',
       () async {
     const int at = 1790000000000;
 
@@ -169,8 +169,8 @@ void main() {
       );
       await s.ingest(
         externalId: 'b',
-        sender: 'AD-ICICIB',
-        body: cardPay('6,000.00'),
+        sender: 'VM-ICICIB',
+        body: bankPay('6,000.00'),
         receivedAt: at + hours * 3600000,
         engine: engine,
       );
@@ -190,6 +190,52 @@ void main() {
     // Dropping one would be losing a payment, which is the worse of the two errors.
     expect(await rowsAfter(25), 2,
         reason: 'outside the fallback window with no balance: two payments');
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3b. The fallback is the last resort of two *bank* alerts. It is not the identity
+  //     rule: a confirmation and a debit are one movement at any distance, because
+  //     they are the two sides of it. The 24-hour cut booked a payment twice whenever
+  //     the bank posted a weekend late, so a ₹6,000 debit whose confirmation came 25
+  //     hours later read 12,000 paid and ₹8,000 due on a ₹20,000 bill.
+  // ---------------------------------------------------------------------------
+  test('a confirmation 25 or 60 hours after the debit is one payment, not two',
+      () async {
+    // Dated inside the December statement the fixture bills, so the card cycle the
+    // payment is filed under is the one `cardCycles()` reports.
+    const int at = 1796630400000;
+
+    Future<(int, double, double)> after(int hours) async {
+      final Store s = await fresh();
+      await s.ingest(
+        externalId: 'a',
+        sender: 'VM-ICICIB',
+        body: bankPay('6,000.00', balance: '44,000'),
+        receivedAt: at,
+        engine: engine,
+      );
+      await s.ingest(
+        externalId: 'b',
+        sender: 'AD-ICICIB',
+        body: cardPay('6,000.00'),
+        receivedAt: at + hours * 3600000,
+        engine: engine,
+      );
+      final Map<String, Object?> ledger = await s.ledgerSummary();
+      final Map<String, Object?> card = (await s.cardCycles()).single;
+      return (
+        (await s.db.query('card_payments')).length,
+        (ledger['card_payments'] as num).toDouble(),
+        (card['outstanding'] as num).toDouble(),
+      );
+    }
+
+    for (final int hours in <int>[6, 23, 24, 25, 60]) {
+      final (int rows, double tile, double due) = await after(hours);
+      expect(rows, 1, reason: 'gap ${hours}h: one movement, one row');
+      expect(tile, 6000.0, reason: 'gap ${hours}h: the card was paid once');
+      expect(due, 14000.0, reason: 'gap ${hours}h: ₹20,000 bill less ₹6,000 paid');
+    }
   });
 
   // ---------------------------------------------------------------------------

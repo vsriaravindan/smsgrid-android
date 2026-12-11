@@ -712,4 +712,422 @@ void main() {
           reason: 'with no account-side instant, the row\'s own time is the only one');
     });
   });
+  // ===========================================================================
+  // R7 — a movement's identity is its two sides, not the distance between them.
+  //
+  // Round six made the balance the sole identity, which gave a sighting with no
+  // balance no identity at all: it folded only if it arrived inside 24 hours of a
+  // row, so a bank that debited on Friday and whose issuer confirmed on Monday left
+  // a permanent orphan. The hero refused the orphan (it owns no cash) and the tile
+  // and the card's `paid` counted it, so ₹6,000 left one account and a ₹20,000 bill
+  // read ₹8,000 due. Two such payments read ₹18,000 paid and ₹2,000 due; three read
+  // a negative due — a card claiming the bank owes the owner money.
+  // ===========================================================================
+  group('R7 a late confirmation is the same movement', () {
+    /// One ₹6,000 debit at T and its confirmation `gap` hours later, as the four
+    /// numbers the owner can see.
+    Future<
+        ({
+          int rows,
+          double hero,
+          double tile,
+          double paid,
+          double due,
+          double outstanding,
+          int listRows,
+        })> lateConfirmation(int gap) async {
+      final Store s = await fresh();
+      await send(s, 'b1', 'VM-ICICIB', bankPay('6,000.00', balance: '44,000'), kMorning);
+      await send(s, 'c1', 'AD-ICICIB', cardPay('6,000'), kMorning + h(gap));
+      final Map<String, Object?> summary = await s.ledgerSummary();
+      final Map<String, Object?> card = (await s.cardCycles()).single;
+      return (
+        rows: (await s.db.query('card_payments')).length,
+        hero: (summary['cash_net'] as num).toDouble(),
+        tile: (summary['card_payments'] as num).toDouble(),
+        paid: (card['paid'] as num).toDouble(),
+        due: (card['due_amount'] as num).toDouble(),
+        outstanding: (card['outstanding'] as num).toDouble(),
+        listRows: (await s.transactionsOfKind('card_payment')).length,
+      );
+    }
+
+    test('a confirmation 24, 25 or 60 hours after the debit is one payment, not two',
+        () async {
+      // The exact 24-hour boundary measured on e353f18, where 23 hours folded and 24
+      // did not: a stopwatch deciding what happened at a bank over a weekend.
+      for (final int gap in <int>[1, 6, 23, 24, 25, 36, 60]) {
+        final ({
+          int rows,
+          double hero,
+          double tile,
+          double paid,
+          double due,
+          double outstanding,
+          int listRows,
+        }) b = await lateConfirmation(gap);
+        expect(b.rows, 1, reason: 'gap ${gap}h: one payment, one row');
+        expect(b.hero, -6000.0, reason: 'gap ${gap}h: 6000 left the account');
+        expect(b.tile, 6000.0, reason: 'gap ${gap}h: the tile states the hero number');
+        expect(b.listRows, 1, reason: 'gap ${gap}h: the list is the tile own rows');
+        expect(b.paid, 6000.0, reason: 'gap ${gap}h: the card was paid once');
+        expect(b.due, 20000.0, reason: 'gap ${gap}h: the bill is unchanged');
+        expect(b.outstanding, 14000.0,
+            reason: 'gap ${gap}h: a 20000 bill less 6000 actually paid');
+      }
+    });
+
+    test('a confirmation that arrives after the month turns over still folds', () async {
+      // The decisive case for evidence over a clock: a debit on the 30th and the
+      // issuer confirmation on the 2nd are 72 hours and one calendar month apart, and
+      // are still one payment. Any window narrow enough to be safe reopens the phantom
+      // on exactly this shape.
+      final Store s = await fresh();
+      final int dec30 = DateTime.utc(2026, 12, 30, 14).millisecondsSinceEpoch;
+      await send(s, 'b1', 'VM-ICICIB', bankPay('6,000.00', balance: '44,000'), dec30);
+      await send(s, 'c1', 'AD-ICICIB', cardPay('6,000'), dec30 + h(72));
+
+      final ({int rows, double hero, double tile, int listRows, double listSum,
+          int hdrCount, double hdrTotal}) b = await books(s);
+      expect(b.rows, 1, reason: 'one movement, however far apart the two sides print');
+      expect(b.hero, -6000.0);
+      expect(b.tile, 6000.0);
+      expect(b.listRows, 1);
+    });
+
+    test('two real payments confirmed 60 hours late are two, not three', () async {
+      // A2 exactly as measured: on e353f18 this read rows=3, tile=18000 and the card
+      // ₹2,000 due when ₹12,000 had been paid.
+      final Store s = await fresh();
+      await send(s, 'b1', 'VM-ICICIB', bankPay('6,000.00', balance: '44,000'), kMorning);
+      await send(s, 'c1', 'AD-ICICIB', cardPay('6,000'), kMorning + h(60));
+      await send(s, 'b2', 'VM-ICICIB', bankPay('6,000.00', balance: '38,000'), kMorning + d(10));
+      await send(s, 'c2', 'AD-ICICIB', cardPay('6,000'), kMorning + d(10) + h(60));
+
+      final Map<String, Object?> summary = await s.ledgerSummary();
+      final Map<String, Object?> card = (await s.cardCycles()).single;
+      expect((await s.db.query('card_payments')).length, 2, reason: 'two real payments');
+      expect((summary['cash_net'] as num).toDouble(), -12000.0);
+      expect((summary['card_payments'] as num).toDouble(), 12000.0);
+      expect((card['paid'] as num).toDouble(), 12000.0);
+      expect((card['outstanding'] as num).toDouble(), 8000.0,
+          reason: 'a 20000 bill less 12000 paid');
+    });
+
+    test('three real payments each confirmed 60 hours late are three, not six',
+        () async {
+      // A3: where e353f18 read outstanding −16,000, a card tile claiming the bank owed
+      // the owner money.
+      final Store s = await fresh();
+      for (final (String id, int day, String bal) in <(String, int, String)>[
+        ('b1', 0, '44,000'),
+        ('b2', 10, '38,000'),
+        ('b3', 20, '32,000'),
+      ]) {
+        await send(s, 'bank_$id', 'VM-ICICIB',
+            bankPay('6,000.00', balance: bal), kMorning + d(day));
+        await send(s, 'card_$id', 'AD-ICICIB', cardPay('6,000'),
+            kMorning + d(day) + h(60));
+      }
+
+      final Map<String, Object?> summary = await s.ledgerSummary();
+      final Map<String, Object?> card = (await s.cardCycles()).single;
+      expect((await s.db.query('card_payments')).length, 3);
+      expect((summary['cash_net'] as num).toDouble(), -18000.0);
+      expect((summary['card_payments'] as num).toDouble(), 18000.0);
+      expect((card['paid'] as num).toDouble(), 18000.0);
+      expect((card['outstanding'] as num).toDouble(), 2000.0,
+          reason: 'a 20000 bill less 18000 paid, never a negative due');
+    });
+
+    test('a lone confirmation with no debit anywhere still settles the bill', () async {
+      // The control that stops the invariant from swallowing real payments: the issuer
+      // confirmation may be the only sighting the owner ever gets, and
+      // `card_outstanding_test.dart` pins that it pays the bill down.
+      final Store s = await fresh();
+      await send(s, 'c1', 'AD-ICICIB', cardPay('6,000'), kMorning);
+
+      final Map<String, Object?> card = (await s.cardCycles()).single;
+      expect((card['paid'] as num).toDouble(), 6000.0);
+      expect((card['outstanding'] as num).toDouble(), 14000.0);
+      expect(((await s.ledgerSummary())['card_payments'] as num).toDouble(), 6000.0,
+          reason: 'the tile counts it: no account moved, but nothing marks it a phantom');
+    });
+
+    test('a credit of the payment size between the two sides separates them', () async {
+      // The evidence rule must not fold a confirmation onto a debit a refund of the
+      // same size already answered: 6000 out, 6000 back, then a second 6000 out is two
+      // movements even though the confirmation printed no balance.
+      final Store s = await fresh();
+      await send(s, 'b1', 'VM-ICICIB', bankPay('6,000.00', balance: '44,000'), kMorning);
+      await send(s, 'refund', 'VM-ICICIB',
+          'Rs 6,000.00 credited to your account as a merchant refund. Avl Bal INR 50,000.',
+          kMorning + h(2));
+      await send(s, 'b2', 'VM-ICICIB', bankPay('6,000.00', balance: '44,000'), kMorning + h(4));
+      await send(s, 'c2', 'AD-ICICIB', cardPay('6,000'), kMorning + h(64));
+
+      final Map<String, Object?> summary = await s.ledgerSummary();
+      expect((await s.db.query('card_payments')).length, 2,
+          reason: '6000 came back and went out again: two movements');
+      expect((summary['card_payments'] as num).toDouble(), 12000.0);
+    });
+  });
+
+  // ===========================================================================
+  // R7 — a row that owns no cash may not be counted, whatever the fold did. This is
+  // the invariant that keeps a future fold mistake off the card's due.
+  // ===========================================================================
+  group('R7 a row that owns no cash cannot reach a total', () {
+    test('a cash-less duplicate cannot reach the tile, the list or the paid total',
+        () async {
+      // Pinned by inserting the row the fold must never write: same amount, same card,
+      // same statement, no cash owner. This is what e353f18 wrote for a confirmation
+      // 25 hours late, and counting it is how the card due came out ₹6,000 low.
+      final Store s = await fresh();
+      await send(s, 'b1', 'VM-ICICIB', bankPay('6,000.00', balance: '44,000'), kMorning);
+      final Map<String, Object?> real =
+          (await s.db.query('card_payments', orderBy: 'id')).single;
+      await s.db.insert('card_payments', <String, Object?>{
+        'card_id': real['card_id'],
+        'cycle_key': real['cycle_key'],
+        'amount': 6000.0,
+        'paid_at': kMorning + h(30),
+        'source': real['source'],
+        'dedupe_key': 'orphan',
+        'message_id': real['message_id'],
+        'balance': null,
+        'balance_account': null,
+        'cash_at': kMorning + h(30),
+        'cash_message_id': null,
+      });
+
+      final Map<String, Object?> summary = await s.ledgerSummary();
+      final Map<String, Object?> card = (await s.cardCycles()).single;
+      final List<Map<String, Object?>> list = await s.transactionsOfKind('card_payment');
+      final ({int count, double total}) hdr = await s.movementTotals('card_payment');
+
+      expect((summary['card_payments'] as num).toDouble(), 6000.0,
+          reason: 'the tile counts cash, and that row owns none');
+      expect((summary['cash_net'] as num).toDouble(), -6000.0);
+      expect((card['paid'] as num).toDouble(), 6000.0,
+          reason: 'the card due is what the owner pays; it may not count a phantom');
+      expect((card['outstanding'] as num).toDouble(), 14000.0);
+      expect(list, hasLength(1), reason: 'the list behind the tile is the tile');
+      expect(list.single['amount'], 6000.0);
+      expect(hdr.count, 1, reason: 'and the header above the list agrees with both');
+      expect(hdr.total, 6000.0);
+    });
+
+    test('two confirmations at one amount with no debit are two sightings, not one',
+        () async {
+      // The other side of the invariant: with nothing owning the cash, neither row is a
+      // duplicate of the other, so both pay the bill. Losing a real payment is the
+      // worse error of the two, and this is the shape that would lose one.
+      final Store s = await fresh();
+      await send(s, 'c1', 'AD-ICICIB', cardPay('6,000'), kMorning);
+      await send(s, 'c2', 'AD-ICICIB', cardPay('6,000'), kMorning + d(3));
+
+      final Map<String, Object?> card = (await s.cardCycles()).single;
+      expect((await s.db.query('card_payments')).length, 2);
+      expect((card['paid'] as num).toDouble(), 12000.0,
+          reason: 'two confirmations, nothing to tell them apart, both count');
+      expect((card['outstanding'] as num).toDouble(), 8000.0);
+    });
+  });
+
+  // ===========================================================================
+  // R7 Defect B — the upgrade made the same 24-hour assumption, so a genuine 1.6.x
+  // row whose debit landed a weekend later came out with no balance and swallowed
+  // the next real payment.
+  // ===========================================================================
+  group('R7 the upgrade behind a weekend', () {
+    /// A genuine v10 database whose row was created by the confirmation and whose only
+    /// account-side sighting is [debitAt], three days later. QA built this shape by
+    /// hand (M4) precisely so the test cannot agree with the code by sharing a helper.
+    Future<String> v10Weekend() async {
+      final String dir = Directory.systemTemp.createTempSync('w12_v10w_').path;
+      final String path = '$dir/v10.db';
+      final Database legacy = await databaseFactory.openDatabase(
+        path,
+        options: OpenDatabaseOptions(
+          version: 10,
+          onCreate: (Database db, int version) async {
+            await Store.createV6Schema(db);
+            await db.execute(
+                'ALTER TABLE transactions ADD COLUMN cash_flow INTEGER NOT NULL DEFAULT 1');
+            await db.execute('ALTER TABLE user_rules ADD COLUMN source TEXT');
+          },
+        ),
+      );
+      final int debitAt = kMorning + d(3);
+      final int threadId = await legacy.insert('threads', <String, Object?>{
+        'address': 'VM-ICICIB',
+        'last_at': debitAt,
+        'category': 'transaction',
+        'created_at': kMorning,
+      });
+      Future<int> msg(String id, String sender, String body, int at) =>
+          legacy.insert('messages', <String, Object?>{
+            'external_id': id,
+            'thread_id': threadId,
+            'sender': sender,
+            'body': body,
+            'received_at': at,
+            'category': 'transaction',
+            'confidence': 0.9,
+            'created_at': at,
+          });
+      final int cId = await msg('c1', 'AD-ICICIB', cardPay('6,000'), kMorning);
+      final int bId = await msg(
+          'b1', 'VM-ICICIB', bankPay('6,000.00', balance: '44,000'), debitAt);
+      await legacy.insert('transactions', <String, Object?>{
+        'message_id': cId,
+        'direction': 'debit',
+        'kind': 'card_payment',
+        'amount': 6000.0,
+        'occurred_at': kMorning,
+        'cash_flow': 0,
+      });
+      await legacy.insert('transactions', <String, Object?>{
+        'message_id': bId,
+        'direction': 'debit',
+        'kind': 'card_payment',
+        'amount': 6000.0,
+        'account': 'XX4321',
+        'balance': 44000.0,
+        'occurred_at': debitAt,
+        'cash_flow': 1,
+      });
+      final int cardId = await legacy.insert('cards', <String, Object?>{
+        'issuer': 'icici',
+        'last4': '5005',
+        'label': 'ICICI 5005',
+        'created_at': kMorning,
+      });
+      await legacy.insert('card_payments', <String, Object?>{
+        'card_id': cardId,
+        'cycle_key': '2026-12',
+        'amount': 6000.0,
+        'paid_at': kMorning,
+        'source': 'sms',
+        'dedupe_key': 'k1',
+        'message_id': cId,
+      });
+      await legacy.close();
+      return path;
+    }
+
+    test('a v10 row whose only sighting is three days away keeps its balance',
+        () async {
+      // M4. The 3-day gap is ordinary: a debit the bank posted on Monday for a payment
+      // the card confirmed on Friday. On e353f18 this upgraded with balance NULL.
+      final Store s = await Store.open(path: await v10Weekend());
+      addTearDown(s.close);
+      final Map<String, Object?> row =
+          (await s.db.query('card_payments', orderBy: 'id')).first;
+      expect(row['balance'], 44000.0, reason: 'the debit printed it; the row keeps it');
+      expect(row['balance_account'], 'XX4321');
+      expect((row['cash_at']! as num).toInt(), kMorning + d(3),
+          reason: 'the cash instant is when the money left');
+      expect(row['cash_message_id'], isNotNull,
+          reason: 'the bank message owns the money, however late it printed');
+    });
+
+    test('the next real payment after that upgrade is counted, not folded away',
+        () async {
+      // M7: on e353f18 this read rows=1, hero=−12,000, tile=6,000 — ₹12,000 left two
+      // accounts and the screen said one ₹6,000 payment.
+      final Store s = await Store.open(path: await v10Weekend());
+      addTearDown(s.close);
+      await send(s, 'b2', 'VM-ICICIB', bankPay('6,000.00', balance: '38,000'),
+          kMorning + d(20));
+
+      final ({int rows, double hero, double tile, int listRows, double listSum,
+          int hdrCount, double hdrTotal}) b = await books(s);
+      expect(b.rows, 2, reason: 'two real 6000 payments');
+      expect(b.hero, -12000.0);
+      expect(b.tile, 12000.0);
+      expect(b.listRows, 2);
+      expect(b.listSum, 12000.0);
+    });
+  });
+
+  // ===========================================================================
+  // R7 R12 — "debit-first loses the payment at a window boundary". Measured, it is
+  // not an arrival-order defect: with the debit at the same instant both orders give
+  // identical books, and the only case that reads zero is the one where the debit
+  // itself is outside the window — which is the window doing its job, not losing a
+  // payment. Pinned both ways so neither claim can drift.
+  // ===========================================================================
+  group('R7 the window boundary', () {
+    /// The same two messages, the same instants, either arrival order.
+    Future<({double hero, double tile, int listRows, double listSum})> run({
+      required int cut,
+      required int debitAt,
+      required int confirmAt,
+      required bool confirmFirst,
+    }) async {
+      final Store s = await fresh();
+      if (confirmFirst) {
+        await send(s, 'c', 'AD-ICICIB', cardPay('6,000'), confirmAt);
+        await send(s, 'd', 'VM-ICICIB', bankPay('6,000.00', balance: '44,000'), debitAt);
+      } else {
+        await send(s, 'd', 'VM-ICICIB', bankPay('6,000.00', balance: '44,000'), debitAt);
+        await send(s, 'c', 'AD-ICICIB', cardPay('6,000'), confirmAt);
+      }
+      final Map<String, Object?> summary = await s.ledgerSummary(sinceMs: cut);
+      final List<Map<String, Object?>> list =
+          await s.transactionsOfKind('card_payment', sinceMs: cut);
+      return (
+        hero: (summary['cash_net'] as num).toDouble(),
+        tile: (summary['card_payments'] as num).toDouble(),
+        listRows: list.length,
+        listSum: list.fold<double>(
+            0, (double a, Map<String, Object?> r) => a + (r['amount']! as num).toDouble()),
+      );
+    }
+
+    test('the same two messages give the same books in either order', () async {
+      // The debit inside the window in both cases; only which SMS arrived first differs.
+      final int cut = DateTime.now().millisecondsSinceEpoch - 7 * kDay;
+      final int debitAt = cut + h(6);
+      final int confirmAt = cut + h(12);
+
+      final ({double hero, double tile, int listRows, double listSum}) confirmFirst =
+          await run(cut: cut, debitAt: debitAt, confirmAt: confirmAt, confirmFirst: true);
+      final ({double hero, double tile, int listRows, double listSum}) debitFirst =
+          await run(cut: cut, debitAt: debitAt, confirmAt: confirmAt, confirmFirst: false);
+
+      for (final (String order, ({double hero, double tile, int listRows, double listSum}) b)
+          in <(String, ({double hero, double tile, int listRows, double listSum}))>[
+        ('confirmation first', confirmFirst),
+        ('debit first', debitFirst),
+      ]) {
+        expect(b.hero, -6000.0, reason: '$order: one account moved, inside the window');
+        expect(b.tile, 6000.0, reason: '$order: the tile states the hero number');
+        expect(b.listRows, 1, reason: '$order: one payment behind the total');
+        expect(b.listSum, 6000.0, reason: '$order: and it totals the tile');
+      }
+    });
+
+    test('a movement whose debit is outside the window is out of both totals', () async {
+      // QA R12's "debit-first" half: the debit was dated before the cut in one order and
+      // after it in the other, so the two runs were two scenarios, not two orders. A
+      // payment that left the account before the window is outside it however its SMS
+      // are ordered — and the hero and the tile agree about that, which is the thing
+      // the round-six release note claimed.
+      final int cut = DateTime.now().millisecondsSinceEpoch - 7 * kDay;
+      for (final bool confirmFirst in <bool>[true, false]) {
+        final ({double hero, double tile, int listRows, double listSum}) b = await run(
+          cut: cut,
+          debitAt: cut - h(6),
+          confirmAt: cut + h(6),
+          confirmFirst: confirmFirst,
+        );
+        final String order = confirmFirst ? 'confirmation first' : 'debit first';
+        expect(b.hero, 0.0, reason: '$order: the debit is outside the window');
+        expect(b.tile, b.hero, reason: '$order: the two screens agree, at zero');
+      }
+    });
+  });
 }

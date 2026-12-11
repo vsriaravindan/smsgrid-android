@@ -195,11 +195,11 @@ void main() {
   // ---------------------------------------------------------------------------
   //
   // The debit is in (balance 44,000), so the card has a number for this amount. A
-  // confirmation arriving a day later prints none and, outside the fallback window,
-  // opens a row of its own. When the debit is announced again, the *nearest* row is
-  // that balance-less confirmation; the balance already on the card is what says the
-  // movement is the earlier one. Folding by proximity alone would attach the repeat
-  // to the wrong row and leave the earlier one looking like a separate payment.
+  // confirmation arriving a day later prints none and is the same movement — its
+  // amount, card and statement are the evidence, not the distance. When the debit is
+  // announced again, the *nearest* row is that confirmation, and the balance already on
+  // the card says the repeat is the earlier movement. Folding by proximity alone would
+  // attach the repeat to the wrong row.
   test('a repeat folds onto the row that printed the balance, not the nearest empty one',
       () async {
     final Store s = await fresh();
@@ -209,11 +209,11 @@ void main() {
         kMorning + h(31));
 
     final ({int rows, double hero, double tile, int listRows, double listSum}) b = await books(s);
-    expect(b.rows, 2, reason: 'one movement for the debit, one orphan confirmation');
+    expect(b.rows, 1,
+        reason: 'one debit and the issuer confirming it are one movement, whatever the gap');
     expect(b.hero, -6000.0, reason: 'the repeat did not move the money again');
-    expect(b.tile, 12000.0,
-        reason: 'the card was paid twice over on paper: the movement and the '
-            'confirmation that could not be matched to it');
+    expect(b.tile, 6000.0, reason: 'the card was paid once');
+    expect(b.listRows, 1);
   });
 
   // ---------------------------------------------------------------------------
@@ -225,7 +225,9 @@ void main() {
   // so the key is always free by then. Deleting unreachable code is only honest if
   // the collision cannot happen, and this is that proof. Two payments of the same
   // amount at the same millisecond with no balance to compare fold under the 24-hour
-  // fallback — one movement — so nothing ever inserts twice under one key.
+  // fallback — one movement — so nothing ever inserts twice under one key. A row
+  // recorded by hand owns its own cash, so an incoming manual row folds onto it rather
+  // than being treated as an echo.
   test('two payments at the same instant and amount fold, so no key can collide',
       () async {
     final Store s = await fresh();
@@ -326,21 +328,21 @@ void main() {
     expect(b.listRows, 1);
   });
 
-  test('outside the fallback with no balance, two rows and only the debit moves cash',
+  test('a confirmation and a debit with no balance either are one row, at any gap',
       () async {
     final Store s = await fresh();
     await send(s, 'confirm', 'AD-ICICIB', cardPay('6,000.00'), kMorning);
     await send(s, 'debit', 'VM-ICICIB', bankPay('6,000.00'), kMorning + h(25));
 
     final ({int rows, double hero, double tile, int listRows, double listSum}) b = await books(s);
-    expect(b.rows, 2,
-        reason: '25 hours apart with no balance: nothing says they are one movement');
-    // The confirmation reports the card's books, not an account, so it is not money
-    // that left the bank — the hero counts the debit only. The tile counts what was
-    // paid to the card. That difference is the model, not a disagreement: the hero is
-    // "money in minus money that left your bank", the tile is "Paid to cards".
+    expect(b.rows, 1,
+        reason: '25 hours apart with no balance: the two sides of one movement, not two');
+    // The confirmation reports the card's books; the debit is the money that left. One
+    // movement, so the hero and the tile state the same number — they used to disagree
+    // here, the hero counting the debit and the tile counting both rows.
     expect(b.hero, -6000.0, reason: 'one account moved');
-    expect(b.tile, 12000.0, reason: 'both rows are the card being paid');
+    expect(b.tile, 6000.0, reason: 'one payment, not two');
+    expect(b.listRows, 1);
   });
 
   // ---------------------------------------------------------------------------
