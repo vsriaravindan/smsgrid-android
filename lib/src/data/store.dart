@@ -2213,14 +2213,24 @@ class Store {
              COALESCE(SUM(CASE WHEN t.cash_flow = 1 AND t.direction = 'credit' THEN t.amount
                                WHEN t.cash_flow = 1 THEN -t.amount
                                ELSE 0 END), 0) AS cash_net,
-             -- Deliberately every parsed row, not only cash-moving ones: the caption
-             -- reads "N movements parsed from bank SMS", and a card-side echo is a
-             -- movement that was parsed. The tiles below and the hero use cash_flow.
-             COUNT(*) AS count
+             -- The caption reads "N movements parsed from bank SMS", so it counts what
+             -- the Movements list draws: every non-payment row, plus one row per card
+             -- payment that owns its cash (the list reads those from `card_payments`,
+             -- where one movement is one row). Counting `transactions` alone printed
+             -- "2 movements" over a list of one and a hero of one — three numbers for
+             -- one payment on one screen.
+             SUM(CASE WHEN t.kind <> 'card_payment' THEN 1 ELSE 0 END) AS count,
+             -- `card_payments` rows are the other half of the same list. Counted here
+             -- with the same live and cash-ownership predicate the tile and the list
+             -- use, so the caption is the sum of the two halves and cannot drift.
+             (SELECT COUNT(*) FROM card_payments p
+               WHERE ${_Live.childIsLive('p')}
+                 AND ${_kPaymentOwnsCash('p')}
+                 AND p.cash_at >= COALESCE(?, 0)) AS card_payment_count
         FROM transactions t
         JOIN messages m ON m.id = t.message_id
        $where
-    ''', <Object?>[...args, sinceMs]);
+    ''', <Object?>[...args, sinceMs, sinceMs]);
     final Map<String, Object?> row = rows.first;
     final double debit = (row['debit'] as num?)?.toDouble() ?? 0;
     final double credit = (row['credit'] as num?)?.toDouble() ?? 0;
@@ -2232,7 +2242,8 @@ class Store {
       'withdrawals': (row['withdrawals'] as num?)?.toDouble() ?? 0,
       'net': credit - debit,
       'cash_net': (row['cash_net'] as num?)?.toDouble() ?? 0,
-      'count': (row['count'] as int?) ?? 0,
+      'count': ((row['count'] as num?)?.toInt() ?? 0) +
+          ((row['card_payment_count'] as num?)?.toInt() ?? 0),
     };
   }
 
@@ -3385,7 +3396,8 @@ class Store {
     ''', args);
   }
 
-  /// The rows behind one slice of "Where it went" or "Top merchants".
+  /// The rows behind one slice of "Where it went" or "Top merchants", or the Movements
+  /// list.
   ///
   /// The predicate is [$kSpendOnly] — the same one [spendByCategory] and
   /// [merchantSpend] build their tiles from, and the same one [filteredTotals] uses
@@ -3395,6 +3407,20 @@ class Store {
   /// problem the header was introduced to fix. When [category] or [merchant] is
   /// given the list is a drill-down and takes that predicate; with neither it is
   /// the Movements list, which shows every parsed movement.
+  ///
+  /// **Card payments are read from `card_payments`, not from `transactions`.** One
+  /// movement seen from both sides leaves two transaction rows and one payment row, and
+  /// the Movements list drew the two: a ₹6,000 payment confirmed 25 hours late read
+  /// "2 parsed", two −₹6,000 rows, under a hero saying −₹6,000 and a card saying
+  /// ₹14,000 due. The `transactions` table cannot answer "is this the same movement?"
+  /// — the fold keeps that answer in `card_payments`, and the echo's own message has no
+  /// row there to point at — so this delegates to the same query the drill-down uses
+  /// ([_cardPaymentMovements]), which carries the message id, sender and body the row
+  /// needs to open its SMS. One shape for the money on screen, as the drill-downs were
+  /// built to be.
+  ///
+  /// The message rows themselves are untouched: the inbox, the SMS and the tap-through
+  /// are exactly as they were.
   Future<List<Map<String, Object?>>> transactions({
     int? sinceMs,
     int limit = 200,
@@ -3419,21 +3445,55 @@ class Store {
       conditions.add("COALESCE(t.merchant, 'Unknown') = ?");
       args.add(merchant);
     }
-    if (drillDown) conditions.add(_kSpendOnly);
+    if (drillDown) {
+      conditions.add(_kSpendOnly);
+    } else {
+      // The Movements list draws card payments from the other table, below.
+      conditions.add("t.kind <> 'card_payment'");
+    }
     conditions.add(_Live.whereOn('m'));
     final String where = 'WHERE ${conditions.join(' AND ')}';
-    args.add(limit);
-    // The joined columns let any transaction row open the message it came from —
-    // and the join is what makes a hidden message's money disappear from the
-    // movements list, the same way it disappears from the totals.
-    return _db.rawQuery(
+
+    if (drillDown) {
+      args.add(limit);
+      // The joined columns let any transaction row open the message it came from — and
+      // the join is what makes a hidden message's money disappear from the movements
+      // list, the same way it disappears from the totals.
+      return _db.rawQuery(
+        'SELECT t.*, m.id AS message_id_ref, m.sender AS sender, m.body AS body,'
+        '       m.received_at AS received_at, m.category AS message_category,'
+        '       m.starred AS starred, m.thread_id AS thread_id'
+        '  FROM transactions t JOIN messages m ON m.id = t.message_id'
+        ' $where ORDER BY t.occurred_at DESC, t.id DESC LIMIT ?',
+        args,
+      );
+    }
+
+    // The Movements list: every non-payment row above, and the card payments from
+    // `card_payments` where one movement is one row. Merged and ordered here because
+    // the two tables have no common sort, and re-capped so a busy month still opens
+    // promptly — the list is a preview, and the caption says how many there are.
+    final List<Map<String, Object?>> others =
+        await _db.rawQuery(
       'SELECT t.*, m.id AS message_id_ref, m.sender AS sender, m.body AS body,'
       '       m.received_at AS received_at, m.category AS message_category,'
       '       m.starred AS starred, m.thread_id AS thread_id'
       '  FROM transactions t JOIN messages m ON m.id = t.message_id'
       ' $where ORDER BY t.occurred_at DESC, t.id DESC LIMIT ?',
-      args,
+      <Object?>[...args, limit],
     );
+    final List<Map<String, Object?>> payments =
+        await _cardPaymentMovements(sinceMs: sinceMs, limit: limit);
+    final List<Map<String, Object?>> merged = <Map<String, Object?>>[
+      ...others,
+      ...payments,
+    ]..sort((Map<String, Object?> a, Map<String, Object?> b) {
+        final int atA = ((a['occurred_at'] as num?) ?? 0).toInt();
+        final int atB = ((b['occurred_at'] as num?) ?? 0).toInt();
+        if (atA != atB) return atB.compareTo(atA);
+        return ((b['id'] as num?) ?? 0).toInt().compareTo(((a['id'] as num?) ?? 0).toInt());
+      });
+    return merged.length > limit ? merged.sublist(0, limit) : merged;
   }
 
   /// How many movements of [kind] there are in the window, and what they total.

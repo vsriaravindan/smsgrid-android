@@ -1095,6 +1095,159 @@ void main() {
   });
 
   // ===========================================================================
+  // R7 the screen — one payment is one row on the Movements list too.
+  //
+  // The list was fed by `transactions()`, which has a row per *message*, so a payment
+  // seen from both sides drew twice: "2 parsed", two −₹6,000 rows, above a hero of
+  // −₹6,000 and a card of ₹14,000 due. The tile, the drill-down and the card all read
+  // `card_payments`; the list did not. The list now reads that table for card payments,
+  // and these tests hold the two queries to the same answer so they cannot diverge
+  // again.
+  // ===========================================================================
+  group('R7 the Movements list states the tile total', () {
+    /// What the list draws, what the drill-down draws, and the caption above both.
+    Future<
+        ({
+          int listRows,
+          double listSum,
+          int drillRows,
+          double drillSum,
+          int caption,
+          double hero,
+          double tile,
+        })> onScreen(Store s, {int? sinceMs}) async {
+      final List<Map<String, Object?>> list = await s.transactions(sinceMs: sinceMs);
+      final List<Map<String, Object?>> drill =
+          await s.transactionsOfKind('card_payment', sinceMs: sinceMs);
+      double sum(List<Map<String, Object?>> rows) => rows.fold<double>(
+          0, (double a, Map<String, Object?> r) => a + (r['amount']! as num).toDouble());
+      final Map<String, Object?> summary = await s.ledgerSummary(sinceMs: sinceMs);
+      return (
+        listRows: list.length,
+        listSum: sum(list),
+        drillRows: drill.length,
+        drillSum: sum(drill),
+        caption: (summary['count'] as num).toInt(),
+        hero: (summary['cash_net'] as num).toDouble(),
+        tile: (summary['card_payments'] as num).toDouble(),
+      );
+    }
+
+    test('one payment confirmed 25 or 60 hours late draws one row', () async {
+      for (final int gap in <int>[6, 24, 25, 60]) {
+        final Store s = await fresh();
+        await send(s, 'b1', 'VM-ICICIB', bankPay('6,000.00', balance: '44,000'), kMorning);
+        await send(s, 'c1', 'AD-ICICIB', cardPay('6,000'), kMorning + h(gap));
+
+        final b = await onScreen(s);
+        expect(b.listRows, 1, reason: 'gap ${gap}h: the list draws one movement');
+        expect(b.listSum, 6000.0, reason: 'gap ${gap}h: and totals 6,000, not 12,000');
+        expect(b.drillRows, b.listRows,
+            reason: 'gap ${gap}h: the drill-down and the list are one question');
+        expect(b.drillSum, b.listSum, reason: 'gap ${gap}h: and the same answer');
+        expect(b.caption, b.listRows,
+            reason: 'gap ${gap}h: the caption counts the rows it captions');
+        expect(b.hero, -6000.0, reason: 'gap ${gap}h: one debit left the bank');
+        expect(b.tile, 6000.0, reason: 'gap ${gap}h: one movement was paid to the card');
+      }
+    });
+
+    test('two and three late-confirmed payments draw two and three rows', () async {
+      final Store two = await fresh();
+      for (final (String id, int day, String bal) in <(String, int, String)>[
+        ('b1', 0, '44,000'),
+        ('b2', 10, '38,000'),
+      ]) {
+        await send(two, 'bank_$id', 'VM-ICICIB',
+            bankPay('6,000.00', balance: bal), kMorning + d(day));
+        await send(two, 'card_$id', 'AD-ICICIB', cardPay('6,000'),
+            kMorning + d(day) + h(60));
+      }
+      final b2 = await onScreen(two);
+      expect(b2.listRows, 2);
+      expect(b2.listSum, 12000.0);
+      expect(b2.drillRows, 2);
+      expect(b2.drillSum, 12000.0);
+      expect(b2.caption, 2);
+      expect(b2.hero, -12000.0);
+      expect(b2.tile, 12000.0);
+
+      final Store three = await fresh();
+      for (final (String id, int day, String bal) in <(String, int, String)>[
+        ('b1', 0, '44,000'),
+        ('b2', 10, '38,000'),
+        ('b3', 20, '32,000'),
+      ]) {
+        await send(three, 'bank_$id', 'VM-ICICIB',
+            bankPay('6,000.00', balance: bal), kMorning + d(day));
+        await send(three, 'card_$id', 'AD-ICICIB', cardPay('6,000'),
+            kMorning + d(day) + h(60));
+      }
+      final b3 = await onScreen(three);
+      expect(b3.listRows, 3);
+      expect(b3.listSum, 18000.0);
+      expect(b3.drillRows, 3);
+      expect(b3.drillSum, 18000.0);
+      expect(b3.caption, 3);
+      expect(b3.hero, -18000.0);
+      expect(b3.tile, 18000.0);
+    });
+
+    test('a spend beside the payment is still drawn, and the caption counts both',
+        () async {
+      // The list is not only card payments. A coffee must keep its row, and the caption
+      // must count the coffee and the payment without counting the confirmation echo.
+      final Store s = await fresh();
+      await send(s, 'b1', 'VM-ICICIB', bankPay('6,000.00', balance: '44,000'), kMorning);
+      await send(s, 'c1', 'AD-ICICIB', cardPay('6,000'), kMorning + h(60));
+      await send(s, 'coffee', 'VM-ICICIB',
+          'Rs 500.00 debited from A/c XX4321 at CAFE. Avl Bal INR 43,500.', kMorning + h(2));
+
+      final b = await onScreen(s);
+      expect(b.listRows, 2, reason: 'the payment and the coffee');
+      expect(b.listSum, 6500.0, reason: '6,000 paid + 500 spent, and the echo not counted');
+      expect(b.caption, 2, reason: 'the caption counts exactly the rows it captions');
+      expect(b.drillRows, 1, reason: 'the card drill-down is payments only');
+      expect(b.drillSum, 6000.0);
+      expect(b.hero, -6500.0);
+      expect(b.tile, 6000.0);
+
+      final List<Map<String, Object?>> rows = await s.transactions();
+      expect(
+        rows.where((Map<String, Object?> r) => r['kind'] == 'card_payment'),
+        hasLength(1),
+        reason: 'one card movement, not the debit and its confirmation',
+      );
+      expect(rows.any((Map<String, Object?> r) => r['kind'] == 'spend'), isTrue,
+          reason: 'the coffee keeps its row');
+    });
+
+    test('the confirmation\'s message still opens, and the inbox still has it',
+        () async {
+      // Hiding the echo is a read-time decision about the *movement* list. The message
+      // must stay in the inbox, and the row that is drawn must open its own SMS.
+      final Store s = await fresh();
+      await send(s, 'b1', 'VM-ICICIB', bankPay('6,000.00', balance: '44,000'), kMorning);
+      await send(s, 'c1', 'AD-ICICIB', cardPay('6,000'), kMorning + h(60));
+
+      final List<Map<String, Object?>> inbox = await s.messages(limit: 50, offset: 0);
+      expect(
+        inbox.any((Map<String, Object?> m) => '${m['body']}'.contains('Payment of Rs 6,000')),
+        isTrue,
+        reason: 'the issuer\'s confirmation is still a message in the inbox',
+      );
+
+      final List<Map<String, Object?>> rows = await s.transactions();
+      final Map<String, Object?> payment = rows.firstWhere(
+          (Map<String, Object?> r) => r['kind'] == 'card_payment');
+      expect(payment['message_id_ref'], isNotNull,
+          reason: 'a drawn movement can open the SMS it came from');
+      expect(payment['body'], isNotNull);
+      expect(payment['sender'], isNotNull);
+    });
+  });
+
+  // ===========================================================================
   // R7 R12 — "debit-first loses the payment at a window boundary". Measured, it is
   // not an arrival-order defect: with the debit at the same instant both orders give
   // identical books, and the only case that reads zero is the one where the debit
