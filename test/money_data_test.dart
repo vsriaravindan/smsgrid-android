@@ -546,7 +546,18 @@ void main() {
     test('two spends in one local day are one bucket; the next day is another',
         () async {
       final Store store = await freshStore();
-      final int day1 = DateTime.now().millisecondsSinceEpoch - 2 * kDay;
+      // Anchored to a local midnight, not to "now minus two days". The old anchor
+      // was the wall clock, so an hour after 23:00 local the +1h spend crossed into
+      // the next day and the test failed on the clock rather than on the code — it
+      // only ever passed on a machine running it before 23:00 in its own zone.
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      final DateTime today = DateTime.fromMillisecondsSinceEpoch(now);
+      final int midnight = today.millisecondsSinceEpoch -
+          (today.hour * 3600000 +
+              today.minute * 60000 +
+              today.second * 1000 +
+              today.millisecond);
+      final int day1 = midnight - 2 * kDay;
       await ingestSms(store, kBankSpend, at: day1);
       await ingestSms(store, kBankSpend, at: day1 + 3600000);
       await ingestSms(store, kBankSpend, at: day1 + 2 * kDay);

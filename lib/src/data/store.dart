@@ -58,19 +58,6 @@ const int _kPaymentFallbackWindowMs = 24 * 60 * 60 * 1000;
 /// tested it, and a predicate that is "tile plus a bit" is how the two drifted apart.
 const String _kSpendOnly = "t.kind = 'spend'";
 
-/// Is this `transactions` row a sighting of a card payment?
-///
-/// Two shapes reach the v11 backfill. A row this build wrote carries
-/// `kind = 'card_payment'`. A row 1.6.x wrote before the payment path set `kind`
-/// carries the default `'spend'`, and what identifies it is being the only
-/// transaction its message produced — a payment alert names one movement and
-/// nothing else. Checking both is what lets one backfill repair a database from
-/// either era without inventing evidence from an ordinary spend that merely shares
-/// the amount, and without depending on which column a given build happened to
-/// fill in.
-const String _kIsCardSighting = "(tp.kind = 'card_payment'"
-    " OR (SELECT COUNT(*) FROM transactions t3 WHERE t3.message_id = tp.message_id) = 1)";
-
 /// How soon an unused code has to expire before it is worth a notification.
 ///
 /// Ten minutes is the shortest lifetime an Indian bank OTP is issued with, so a
@@ -958,7 +945,9 @@ class Store {
       await db.execute('ALTER TABLE card_payments ADD COLUMN cash_message_id INTEGER');
     }
 
-    // Backfill from the rows an older build wrote.
+    // The backfill spans several statements and needs the message text to decide
+    // whether a sighting is a card payment at all, so it runs in Dart rather than as
+    // one UPDATE with a guess in it.
     //
     // A row's own message is not necessarily the sighting that carries the evidence.
     // 1.6.x created the row from whichever side arrived first, and the ordinary
@@ -975,91 +964,7 @@ class Store {
     // The window is the fold's own documented fallback ([_kPaymentFallbackWindowMs]):
     // a sighting further away than that cannot be the same movement by any rule this
     // app applies, and borrowing its balance would invent evidence.
-    await db.execute('''
-      UPDATE card_payments
-         SET balance = (
-               SELECT tp.balance FROM transactions tp
-                 JOIN messages tm ON tm.id = tp.message_id
-                WHERE $_kIsCardSighting
-                  AND ABS(tp.amount - card_payments.amount) < 0.005
-                  AND tp.balance IS NOT NULL
-                  AND ABS(tp.occurred_at - card_payments.paid_at) <= $_kPaymentFallbackWindowMs
-                ORDER BY (tp.message_id = card_payments.message_id) DESC,
-                         ABS(tp.occurred_at - card_payments.paid_at) ASC,
-                         tp.id ASC
-                LIMIT 1)
-       WHERE balance IS NULL
-    ''');
-    await db.execute('''
-      UPDATE card_payments
-         SET balance_account = (
-               SELECT tp.account FROM transactions tp
-                 JOIN messages tm ON tm.id = tp.message_id
-                WHERE $_kIsCardSighting
-                  AND ABS(tp.amount - card_payments.amount) < 0.005
-                  AND tp.balance IS NOT NULL
-                  AND tp.account IS NOT NULL
-                  AND ABS(tp.occurred_at - card_payments.paid_at) <= $_kPaymentFallbackWindowMs
-                ORDER BY (tp.message_id = card_payments.message_id) DESC,
-                         ABS(tp.occurred_at - card_payments.paid_at) ASC,
-                         tp.id ASC
-                LIMIT 1)
-       WHERE balance_account IS NULL
-    ''');
-    // The cash instant is when the money left an account, so it comes from a
-    // sighting whose own message moved cash — never from a card-side echo, whose
-    // `cash_flow` is 0 precisely because no account moved. A row with no such
-    // sighting keeps `paid_at`: that is the only time the app knows, and naming a
-    // card-side message as the owner of the account's money is how the tile and the
-    // hero ended up windowing different instants.
-    await db.execute('''
-      UPDATE card_payments
-         SET cash_at = COALESCE(
-               (SELECT tp.occurred_at FROM transactions tp
-                 WHERE $_kIsCardSighting
-                   AND ABS(tp.amount - card_payments.amount) < 0.005
-                   AND tp.cash_flow = 1
-                   AND ABS(tp.occurred_at - card_payments.paid_at) <= $_kPaymentFallbackWindowMs
-                   AND NOT EXISTS (
-                         SELECT 1 FROM card_payments claimed
-                          WHERE claimed.cash_message_id = tp.message_id
-                            AND claimed.id <> card_payments.id)
-                 ORDER BY (tp.message_id = card_payments.message_id) DESC,
-                          ABS(tp.occurred_at - card_payments.paid_at) ASC,
-                          tp.id ASC
-                 LIMIT 1),
-               paid_at)
-       WHERE cash_at IS NULL
-    ''');
-    // The message whose row the cash belongs to. Exactly one message may move one
-    // movement's money, and this is the column that says which — so `ingest` can
-    // zero every other sighting of it without guessing from arrival order.
-    //
-    // Only a sighting that actually moved cash is a candidate. A card-side
-    // confirmation reports the card's books and no account moved, so naming it here
-    // is how a migrated row came to claim the owner's money with a message that never
-    // touched it — and how the tile and the hero ended up windowing different
-    // instants. Where no account-side sighting exists the column stays NULL, which
-    // reads as "no message owns this": the row keeps `paid_at` and its balance stays
-    // NULL rather than borrowing a card-side number.
-    await db.execute('''
-      UPDATE card_payments
-         SET cash_message_id = (
-               SELECT tp.message_id FROM transactions tp
-                WHERE $_kIsCardSighting
-                  AND ABS(tp.amount - card_payments.amount) < 0.005
-                  AND ABS(tp.occurred_at - card_payments.paid_at) <= $_kPaymentFallbackWindowMs
-                  AND tp.cash_flow = 1
-                  AND NOT EXISTS (
-                        SELECT 1 FROM card_payments claimed
-                         WHERE claimed.cash_message_id = tp.message_id
-                           AND claimed.id <> card_payments.id)
-                ORDER BY (tp.message_id = card_payments.message_id) DESC,
-                         ABS(tp.occurred_at - card_payments.paid_at) ASC,
-                         tp.id ASC
-                LIMIT 1)
-       WHERE cash_message_id IS NULL
-    ''');
+    await _backfillPaymentEvidence(db);
     // The card-side sighting must not also move the money now that one message owns
     // it, and `cash_flow` is the only copy of that answer. No re-zeroing is needed
     // here: an older build already wrote `cash_flow` from `isCashFlow`, which is
@@ -1068,6 +973,143 @@ class Store {
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_card_payments_cash ON card_payments(card_id, cash_at)',
     );
+  }
+
+  /// Give every pre-existing `card_payments` row the evidence its movement actually
+  /// left in the database.
+  ///
+  /// A row 1.6.x wrote points at whichever message created it. The ordinary morning
+  /// order is the issuer's confirmation at 08:00 and the bank's debit in the
+  /// afternoon, so the row's own message often prints no balance and names no
+  /// account, while the ₹44,000 sits on a different message in the same database.
+  /// Reading only the row's own message is how the upgrade kept exactly the defect it
+  /// was written to repair.
+  ///
+  /// A sighting is a transaction row whose message *is* a card payment at this
+  /// amount. That is decided by parsing the message, not by trusting `kind` — a row
+  /// written before the payment path set `kind` carries `'spend'`, and "the only
+  /// transaction its message produced" is not enough to tell a payment from an
+  /// ordinary ₹6,000 spend at the same shop.
+  static Future<void> _backfillPaymentEvidence(sql.Database db) async {
+    final List<Map<String, Object?>> rows = await db.rawQuery('''
+      SELECT p.id AS id, p.amount AS amount, p.paid_at AS paid_at,
+             p.message_id AS message_id
+        FROM card_payments p
+       WHERE p.balance IS NULL OR p.cash_at IS NULL OR p.cash_message_id IS NULL
+    ''');
+    if (rows.isEmpty) return;
+
+    final List<Map<String, Object?>> sightings = await db.rawQuery('''
+      SELECT t.id AS id, t.message_id AS message_id, t.amount AS amount,
+             t.account AS account, t.balance AS balance,
+             t.occurred_at AS occurred_at, t.cash_flow AS cash_flow,
+             t.kind AS kind, m.body AS body
+        FROM transactions t
+        JOIN messages m ON m.id = t.message_id
+       ORDER BY t.occurred_at ASC, t.id ASC
+    ''');
+
+    // Parse each message once, not once per candidate row.
+    final Map<String, bool> isPaymentBody = <String, bool>{};
+    bool sightingIsPayment(Map<String, Object?> t) {
+      if (t['kind'] == 'card_payment') return true;
+      final String? body = t['body'] as String?;
+      if (body == null) return false;
+      return isPaymentBody.putIfAbsent(
+          body, () => paymentOf(body, nowMs: (t['occurred_at'] as num?)?.toInt() ?? 0) != null);
+    }
+
+    // The first account-side sighting of a movement owns its cash, and only one row
+    // may name any one message. Tracked across rows so two rows at one amount cannot
+    // both claim the same debit.
+    final Set<int> claimedMessages = <int>{};
+
+    for (final Map<String, Object?> row in rows) {
+      final int rowId = (row['id']! as num).toInt();
+      final double amount = (row['amount']! as num).toDouble();
+      final int paidAt = (row['paid_at']! as num).toInt();
+
+      final List<Map<String, Object?>> matches = sightings
+          .where((Map<String, Object?> t) {
+            final double? value = (t['amount'] as num?)?.toDouble();
+            return value != null && (value - amount).abs() < 0.005;
+          })
+          .where(sightingIsPayment)
+          .toList();
+      if (matches.isEmpty) {
+        // A payment the owner added by hand has no message and no sighting anywhere.
+        // Its own `paid_at` is the only time the app knows, and it must not be left
+        // with a NULL `cash_at`: every reader windows on that column.
+        await db.update(
+          'card_payments',
+          <String, Object?>{'cash_at': paidAt},
+          where: 'id = ? AND cash_at IS NULL',
+          whereArgs: <Object?>[rowId],
+        );
+        continue;
+      }
+
+      // The row's own message first, then the nearest sighting, and a sighting that
+      // printed a balance ahead of one that did not.
+      matches.sort((Map<String, Object?> a, Map<String, Object?> b) {
+        final int aOwn = a['message_id'] == row['message_id'] ? 1 : 0;
+        final int bOwn = b['message_id'] == row['message_id'] ? 1 : 0;
+        if (aOwn != bOwn) return bOwn - aOwn;
+        final int aHas = a['balance'] != null ? 1 : 0;
+        final int bHas = b['balance'] != null ? 1 : 0;
+        if (aHas != bHas) return bHas - aHas;
+        final int aGap = (((a['occurred_at'] as num?)?.toInt() ?? 0) - paidAt).abs();
+        final int bGap = (((b['occurred_at'] as num?)?.toInt() ?? 0) - paidAt).abs();
+        return aGap.compareTo(bGap);
+      });
+
+      // The balance and the account it belongs to come from the best sighting that
+      // printed one, within the fold's own window.
+      Map<String, Object?>? withBalance;
+      for (final Map<String, Object?> t in matches) {
+        final int at = (t['occurred_at'] as num?)?.toInt() ?? 0;
+        if ((at - paidAt).abs() > _kPaymentFallbackWindowMs) continue;
+        if (t['balance'] == null) continue;
+        withBalance = t;
+        break;
+      }
+
+      // The cash instant is when the money left an account, so it comes from a
+      // sighting that moved cash — never from a card-side echo, whose `cash_flow` is 0
+      // because no account moved. A row with no such sighting keeps `paid_at`: that is
+      // the only time the app knows.
+      Map<String, Object?>? accountSided;
+      for (final Map<String, Object?> t in matches) {
+        final int at = (t['occurred_at'] as num?)?.toInt() ?? 0;
+        if ((at - paidAt).abs() > _kPaymentFallbackWindowMs) continue;
+        if ((t['cash_flow'] as num?) != 1) continue;
+        final int messageId = (t['message_id']! as num).toInt();
+        if (claimedMessages.contains(messageId)) continue;
+        accountSided = t;
+        break;
+      }
+
+      final Map<String, Object?> values = <String, Object?>{};
+      if (withBalance != null) {
+        values['balance'] = withBalance['balance'];
+        if (withBalance['account'] != null) {
+          values['balance_account'] = withBalance['account'];
+        }
+      }
+      values['cash_at'] = accountSided != null
+          ? (accountSided['occurred_at'] as num).toInt()
+          : paidAt;
+      // Where nothing on the account side saw this movement, no message may claim its
+      // money: the column stays NULL, which reads as "no message owns this".
+      values['cash_message_id'] = accountSided != null
+          ? (accountSided['message_id']! as num).toInt()
+          : null;
+      if (accountSided != null) {
+        claimedMessages.add((accountSided['message_id']! as num).toInt());
+      }
+      await db.update('card_payments', values,
+          where: 'id = ?', whereArgs: <Object?>[rowId]);
+    }
   }
 
   static Future<void> _migrate(sql.Database db, int from, int to) async {

@@ -554,6 +554,93 @@ void main() {
       expect(b.listRows, 1);
     });
 
+    test('an ordinary spend at the same amount is not adopted as evidence', () async {
+      // The upgrade looks for a sighting of *this payment*, not for any transaction
+      // whose amount matches. A ₹6,000 debit at a shop is a spend, not a card payment,
+      // and borrowing its balance would judge the next real payment against a number
+      // from the wrong movement.
+      final String dir = Directory.systemTemp.createTempSync('w12_v10s_').path;
+      final String path = '$dir/v10.db';
+      final Database legacy = await databaseFactory.openDatabase(
+        path,
+        options: OpenDatabaseOptions(
+          version: 10,
+          onCreate: (Database db, int version) async {
+            await Store.createV6Schema(db);
+            await db.execute(
+                'ALTER TABLE transactions ADD COLUMN cash_flow INTEGER NOT NULL DEFAULT 1');
+            await db.execute('ALTER TABLE user_rules ADD COLUMN source TEXT');
+          },
+        ),
+      );
+      final int threadId = await legacy.insert('threads', <String, Object?>{
+        'address': 'AD-ICICIB',
+        'last_at': kMorning,
+        'category': 'transaction',
+        'created_at': kMorning,
+      });
+      Future<int> msg(String id, String sender, String body, int at) =>
+          legacy.insert('messages', <String, Object?>{
+            'external_id': id,
+            'thread_id': threadId,
+            'sender': sender,
+            'body': body,
+            'received_at': at,
+            'category': 'transaction',
+            'confidence': 0.9,
+            'created_at': at,
+          });
+      final int cId = await msg('c1', 'AD-ICICIB', cardPay('6,000'), kMorning);
+      // An unrelated ₹6,000 spend two hours later, which prints 70,000.
+      final int shopId = await msg('shop', 'VM-HDFCBK',
+          'Rs 6,000.00 debited from A/c XX1111 at CROMA. Avl Bal INR 70,000.',
+          kMorning + h(2));
+      await legacy.insert('transactions', <String, Object?>{
+        'message_id': cId,
+        'direction': 'debit',
+        'kind': 'card_payment',
+        'amount': 6000.0,
+        'occurred_at': kMorning,
+        'cash_flow': 0,
+      });
+      await legacy.insert('transactions', <String, Object?>{
+        'message_id': shopId,
+        'direction': 'debit',
+        'kind': 'spend',
+        'amount': 6000.0,
+        'account': 'XX1111',
+        'balance': 70000.0,
+        'occurred_at': kMorning + h(2),
+        'cash_flow': 1,
+      });
+      final int cardId = await legacy.insert('cards', <String, Object?>{
+        'issuer': 'icici',
+        'last4': '5005',
+        'label': 'ICICI 5005',
+        'created_at': kMorning,
+      });
+      await legacy.insert('card_payments', <String, Object?>{
+        'card_id': cardId,
+        'cycle_key': '2026-12',
+        'amount': 6000.0,
+        'paid_at': kMorning,
+        'source': 'sms',
+        'dedupe_key': 'k1',
+        'message_id': cId,
+      });
+      await legacy.close();
+
+      final Store s = await Store.open(path: path);
+      addTearDown(s.close);
+      final Map<String, Object?> row =
+          (await s.db.query('card_payments', orderBy: 'id')).first;
+      expect(row['balance'], isNull,
+          reason: 'the shop\'s ₹70,000 belongs to a different movement');
+      expect(row['balance_account'], isNull);
+      expect(row['cash_message_id'], isNull,
+          reason: 'no card-side message owns an account\'s money');
+    });
+
     test('a row with no account-side sighting keeps no borrowed balance', () async {
       // The other direction: when the only sighting is the card's, there is nothing to
       // inherit. Guessing a number here would judge the next real payment against one
