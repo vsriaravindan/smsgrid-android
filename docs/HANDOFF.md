@@ -55,6 +55,14 @@ Read `docs/DESIGN.md` §"cash flow" first; the money model changed shape, not ju
   balance. `_kPaymentOwnsCash` is the backstop: a row that owns no cash is a duplicate and never
   reaches the tile, the drill-down list or the card's `paid` total, while a confirmation that is the
   only sighting still settles its bill.
+- **The Movements list reads one row per movement, like every total above it.** The list was
+  fed by `transactions()`, which has a row per *message*, so a payment seen from both sides drew
+  twice — "2 parsed", two −₹6,000 rows — under a hero of −₹6,000 and a card of ₹14,000 due. It
+  now reads card payments from `card_payments` (the table the tile, the drill-down and the card
+  already use) and merges them with the other rows, and the "N movements" caption counts that
+  same list. The message itself is untouched: the inbox row, the SMS and the tap-through are
+  exactly as they were, and a confirmation that is the only sighting of its movement is still
+  drawn.
 - **The category and merchant drill-downs use the tile's own predicate.** One constant
   (`_kSpendOnly`) now feeds the tile, the list and the header, so a ₹200 refund can no longer make
   Food read "₹700 across 2 entries" two taps from a ₹500 tile.
