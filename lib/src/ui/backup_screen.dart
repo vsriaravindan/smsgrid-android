@@ -15,6 +15,14 @@
 ///  * **It never stores the passphrase.** There is no reset, no hint and no key
 ///    escrow; a forgotten passphrase means the file is gone. The screen says so in
 ///    one sentence before the field is typed into, not after.
+///
+/// And one thing it does that the owner must understand before they tap:
+///
+///  * **A restore REPLACES this phone's data with the file's.** The passbook and
+///    reminders here are rebuilt from the file, which is the only way to recover a
+///    lost phone without folding a stranger's history into a live inbox. The
+///    counts and the warning come *before* the confirm tap, because a restore is
+///    the one action on this screen that can lose data the owner still has.
 library;
 
 // ignore_for_file: deprecated_member_use
@@ -22,6 +30,7 @@ library;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 import '../app_state.dart';
 import '../data/backup_codec.dart';
@@ -33,9 +42,9 @@ import 'shell.dart';
 ///
 /// Deliberately a single function each: the SAF round-trip is the one part of
 /// backup that cannot be tested on a machine with no device, so it is quarantined
-/// behind a named seam that the release notes can point at. In this build the
-/// picker is not wired yet, so both throw [UnsupportedError] and the screen says
-/// so plainly rather than pretending to have saved something.
+/// behind a named seam. The platform layer supplies the real pair; when it does
+/// not (a widget test, or a build whose bridge has not landed) the screen says so
+/// plainly rather than pretending to have saved something.
 typedef BackupWriter = Future<String?> Function(String suggestedName, Uint8List bytes);
 typedef BackupReader = Future<({String name, Uint8List bytes})?> Function();
 
@@ -49,8 +58,8 @@ class BackupScreen extends StatefulWidget {
 
   final AppState state;
 
-  /// Supplied by the platform layer once the SAF bridge exists; injected so this
-  /// screen is testable without a device.
+  /// Supplied by the platform layer; injected so this screen is testable
+  /// without a device.
   final BackupWriter? writer;
   final BackupReader? reader;
 
@@ -67,8 +76,10 @@ class _BackupScreenState extends State<BackupScreen> {
   String? _error;
   String? _done;
 
-  /// The decrypted file waiting for the owner to confirm the restore.
+  /// The decrypted file, its counts, and the name it was picked under, waiting
+  /// for the owner to confirm the replace.
   BackupPreview? _preview;
+  String? _previewName;
 
   @override
   void dispose() {
@@ -85,7 +96,7 @@ class _BackupScreenState extends State<BackupScreen> {
     if (writer == null) {
       setState(() {
         _error = 'Saving a file needs the system file picker, which this build does '
-            'not have yet. The encrypted container and its tests are in place.';
+            'not have. Nothing was written.';
       });
       return;
     }
@@ -109,20 +120,35 @@ class _BackupScreenState extends State<BackupScreen> {
         _pass.clear();
         _confirm.clear();
       });
-    } catch (e) {
+    } on PlatformException catch (e) {
+      // The transport phrases every refusal for the owner — "Nothing was
+      // written", the 64 MB limit, "this build has no file chooser" — so its
+      // message is passed through rather than replaced. A code with no message
+      // still gets a sentence, because a class name is not an answer.
       if (!mounted) return;
-      setState(() => _error = 'Could not write the backup: $e');
+      final String? message = e.message;
+      setState(() => _error = (message != null && message.trim().isNotEmpty)
+          ? message
+          : 'Could not write the file. Nothing was saved.');
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _error = 'Could not write the file. Nothing was saved.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
+  /// Pick a file, check the passphrase and show what a restore would put here.
+  ///
+  /// Nothing is written in this step: [Store.inspectBackup] decrypts into memory,
+  /// which is what makes it safe to show counts and ask. The owner sees the file
+  /// contents next to the warning that they replace what is on this phone.
   Future<void> _chooseFile() async {
     final BackupReader? reader = widget.reader;
     if (reader == null) {
       setState(() {
         _error = 'Opening a file needs the system file picker, which this build does '
-            'not have yet.';
+            'not have. Nothing was changed.';
       });
       return;
     }
@@ -132,35 +158,65 @@ class _BackupScreenState extends State<BackupScreen> {
       _error = null;
       _done = null;
       _preview = null;
+      _previewName = null;
     });
     try {
       final ({String name, Uint8List bytes})? picked = await reader();
-      if (picked == null) return;
+      if (!mounted) return;
+      if (picked == null) {
+        setState(() {
+          _busy = false;
+          _done = 'Cancelled. Nothing was read.';
+        });
+        return;
+      }
       _busyLabel = 'Checking the passphrase…';
       setState(() {});
       final BackupPreview preview =
           await widget.state.store.inspectBackup(picked.bytes, _pass.text);
       if (!mounted) return;
-      setState(() => _preview = preview);
+      setState(() {
+        _preview = preview;
+        _previewName = picked.name;
+      });
     } on BackupBadPassphrase {
+      // The owner is standing at the one moment they are already worried about
+      // losing their data. "BackupBadPassphrase" or a GCM tag error would be both
+      // alarming and useless; this is what actually happened.
       if (!mounted) return;
-      setState(() => _error = 'That is not the passphrase this file was made with. '
-          'Nothing was changed.');
+      setState(() => _error = 'That passphrase does not open this file. '
+          'Nothing here was changed.');
     } on BackupFormatTooNew {
       if (!mounted) return;
       setState(() => _error = 'This file was made by a newer version of SMSGrid. '
           'Update the app to restore it.');
-    } on BackupCorrupt catch (e) {
+    } on BackupCorrupt {
       if (!mounted) return;
-      setState(() => _error = 'This file is damaged and cannot be restored ($e).');
-    } catch (e) {
+      setState(() => _error = 'This file is damaged and cannot be restored. '
+          'Nothing here was changed.');
+    } on PlatformException catch (e) {
+      // The picker's own refusals (a file over the size cap, a provider that
+      // would not hand over the bytes) already carry a sentence for the owner.
       if (!mounted) return;
-      setState(() => _error = 'Could not read that file: $e');
+      final String? message = e.message;
+      setState(() => _error = (message != null && message.trim().isNotEmpty)
+          ? message
+          : 'Could not open that file. Nothing here was changed.');
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _error = 'Could not open that file. Nothing here was changed.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
+  /// Replace this phone's data with the inspected file.
+  ///
+  /// [Store.applyBackup] is called with `replaceAll: true` on purpose. A merge
+  /// would leave rows from before the restore beside the file's, so a phone
+  /// recovered from a backup would show messages the file never held and totals
+  /// the file cannot explain. Restoring the whole file is the honest meaning of
+  /// "restore", and the confirm step above is what makes it safe to do.
   Future<void> _apply() async {
     final BackupPreview? preview = _preview;
     if (preview == null) return;
@@ -170,20 +226,33 @@ class _BackupScreenState extends State<BackupScreen> {
       _error = null;
     });
     try {
-      final Map<String, int> added = await widget.state.store.applyBackup(preview.payload);
+      final Map<String, int> added =
+          await widget.state.store.applyBackup(preview.payload, replaceAll: true);
       if (!mounted) return;
+      final int messages = added['messages'] ?? 0;
       setState(() {
         _preview = null;
+        _previewName = null;
         _pass.clear();
         _confirm.clear();
-        _done = added['messages'] == 0
-            ? 'Nothing to add — this file is already in this app.'
-            : 'Restored ${added['messages']} messages, ${added['transactions'] ?? 0} '
-                'payments and ${added['reminders'] ?? 0} reminders.';
+        _done = 'Restored $messages ${messages == 1 ? 'message' : 'messages'}, '
+            '${added['transactions'] ?? 0} '
+            '${(added['transactions'] ?? 0) == 1 ? 'payment' : 'payments'} and '
+            '${added['reminders'] ?? 0} '
+            '${(added['reminders'] ?? 0) == 1 ? 'reminder' : 'reminders'} from this '
+            'file.';
       });
-    } catch (e) {
+      // The shell's counters (Inbox badge, Money hero) still describe the data
+      // that was just replaced; a stale count here reads as a failed restore.
+      try {
+        await widget.state.refreshCounts();
+      } catch (_) {
+        // A counter refresh is cosmetic. The data is already restored, and a
+        // failure here must not be reported as one.
+      }
+    } catch (_) {
       if (!mounted) return;
-      setState(() => _error = 'Could not restore: $e');
+      setState(() => _error = 'Could not restore this file. Nothing here was changed.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -194,6 +263,8 @@ class _BackupScreenState extends State<BackupScreen> {
     if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
+
+  static String _count(int n, String one, String many) => '$n ${n == 1 ? one : many}';
 
   @override
   Widget build(BuildContext context) {
@@ -232,6 +303,15 @@ class _BackupScreenState extends State<BackupScreen> {
                       'One file holds your messages, passbook, reminders and the rules '
                       'you taught the app. It is encrypted with a passphrase you choose.',
                       style: Typo.body(skin.textDim, size: 12, height: 1.5),
+                    ),
+                    const SizedBox(height: 8),
+                    // The single most important sentence on the screen: there is no
+                    // server, no account and no cloud backup behind this file, so a
+                    // file nobody kept is data nobody has.
+                    Text(
+                      'That file is the only copy — lose this phone without the file '
+                      'somewhere you can reach and all of it is gone.',
+                      style: Typo.body(skin.textFaint, size: 11.5, height: 1.5),
                     ),
                     const SizedBox(height: 14),
                     Glass(
@@ -338,8 +418,8 @@ class _BackupScreenState extends State<BackupScreen> {
                                 size: 13.5,
                                 weight: FontWeight.w500)),
                         subtitle: Text(
-                          'Adds what is missing. Nothing already here is changed or '
-                          'deleted. Needs the passphrase above.',
+                          'Replaces everything on this phone with the file. Shows you '
+                          'what it holds before anything is written.',
                           style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
                         ),
                         trailing: Icon(Icons.chevron_right_rounded,
@@ -387,29 +467,62 @@ class _BackupScreenState extends State<BackupScreen> {
                     ],
                     if (_preview != null) ...<Widget>[
                       const SizedBox(height: 18),
-                      const SectionHeader(title: 'Ready to restore'),
+                      const SectionHeader(title: 'Ready to replace this phone'),
                       const SizedBox(height: 8),
                       Glass(
                         padding: const EdgeInsets.all(14),
+                        borderColor: Colors.orangeAccent.withValues(alpha: 0.35),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
+                            if (_previewName != null && _previewName!.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: Text(
+                                  _previewName!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Typo.body(skin.textDim, size: 11.5),
+                                ),
+                              ),
                             Text(
                               _previewSummary(_preview!),
                               style: Typo.body(skin.text, size: 12.5, height: 1.5),
                             ),
+                            const SizedBox(height: 8),
+                            Text(
+                              _preview!.messagesInFile == 0
+                                  ? 'This file holds no messages, so there is nothing '
+                                      'to put here. Pick another file.'
+                                  : 'Restoring replaces everything on this phone. '
+                                      'Anything here that the file does not hold will be '
+                                      'gone.',
+                              style: Typo.body(
+                                  _preview!.messagesInFile == 0
+                                      ? skin.textFaint
+                                      : const Color(0xFFE8A33D),
+                                  size: 11.5,
+                                  height: 1.45),
+                            ),
                             const SizedBox(height: 12),
                             Row(
                               children: <Widget>[
-                                FilledButton.tonal(
-                                  onPressed: _apply,
-                                  child: Text(_preview!.messagesToAdd == 0
-                                      ? 'Add nothing'
-                                      : 'Add ${_preview!.messagesToAdd} messages'),
-                                ),
-                                const SizedBox(width: 10),
+                                // "Replace everything", not "replace 3 messages":
+                                // the restore takes the whole file, payments and
+                                // reminders included, and a button that names only
+                                // messages would understate what the tap does.
+                                if (_preview!.messagesInFile > 0)
+                                  FilledButton.tonal(
+                                    onPressed: _busy ? null : _apply,
+                                    child: const Text('Replace everything'),
+                                  ),
+                                if (_preview!.messagesInFile > 0)
+                                  const SizedBox(width: 10),
                                 TextButton(
-                                  onPressed: () => setState(() => _preview = null),
+                                  onPressed: () => setState(() {
+                                    _preview = null;
+                                    _previewName = null;
+                                  }),
                                   child: const Text('Cancel'),
                                 ),
                               ],
@@ -428,6 +541,11 @@ class _BackupScreenState extends State<BackupScreen> {
     );
   }
 
+  /// What the file holds, in the owner's terms.
+  ///
+  /// Deliberately the file's own counts rather than [BackupPreview.messagesToAdd]:
+  /// a restore replaces instead of merging, so "new to this phone" is no longer
+  /// the number that describes what the confirm tap will do.
   String _previewSummary(BackupPreview p) {
     final String when = p.exportedAt == null
         ? 'an unknown date'
@@ -436,7 +554,8 @@ class _BackupScreenState extends State<BackupScreen> {
         ? 'an earlier build'
         : 'version ${p.appVersion}';
     return 'Made $when by $version.\n'
-        'Holds ${p.messagesInFile} messages and ${p.transactionsInFile} payments.\n'
-        '${p.messagesToAdd == 0 ? 'All of it is already here.' : '${p.messagesToAdd} of them are new to this phone.'}';
+        'Holds ${_count(p.messagesInFile, 'message', 'messages')}, '
+        '${_count(p.transactionsInFile, 'payment', 'payments')} and '
+        '${_count(p.remindersInFile, 'reminder', 'reminders')}.';
   }
 }
