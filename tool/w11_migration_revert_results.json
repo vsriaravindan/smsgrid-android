@@ -1,0 +1,26 @@
+[
+ {
+  "revert": "baseline (no revert)",
+  "exit": 0,
+  "passed": 1,
+  "failed": 0
+ },
+ {
+  "revert": "the v11 backfill no longer copies the balance onto the movement",
+  "exit": 1,
+  "passed": 0,
+  "failed": 1
+ },
+ {
+  "revert": "the v11 backfill leaves cash_at null (falls back to nothing)",
+  "exit": 1,
+  "passed": 0,
+  "failed": 1
+ },
+ {
+  "revert": "the v11 backfill names no owning message for the cash",
+  "exit": 1,
+  "passed": 0,
+  "failed": 1
+ }
+]

@@ -323,6 +323,123 @@ void main() {
       expect(await store.userRules(), hasLength(1));
     });
 
+    test('a version 10 database gains the payment\'s balance evidence on upgrade',
+        () async {
+      final Directory dir = await Directory.systemTemp.createTemp('smsgrid_v11');
+      addTearDown(() => dir.delete(recursive: true));
+      final String path = '${dir.path}/v10.db';
+
+      // A genuine v10 database: the v6 shape plus the v9 `cash_flow` column and the
+      // v10 `user_rules.source` column. Built here rather than by opening an older
+      // build, because the migration's job is to read what that shape actually holds.
+      final Database legacy = await databaseFactory.openDatabase(
+        path,
+        options: OpenDatabaseOptions(
+          version: 10,
+          onCreate: (Database db, int version) async {
+            await Store.createV6Schema(db);
+            await db.execute(
+              'ALTER TABLE transactions ADD COLUMN cash_flow INTEGER NOT NULL DEFAULT 1',
+            );
+            await db.execute('ALTER TABLE user_rules ADD COLUMN source TEXT');
+          },
+        ),
+      );
+      const int paidAt = 1796630400000; // 08:00, the issuer's confirmation
+      const int cashAt = paidAt + 6 * 3600000; // 14:00, the bank's debit
+      final int threadId = await legacy.insert('threads', <String, Object?>{
+        'address': 'VM-ICICIB',
+        'last_at': paidAt,
+        'category': 'transaction',
+        'created_at': paidAt,
+      });
+      // One message carrying both sightings: the printed balance and the instant the
+      // money left. That is exactly the evidence the fold has to keep after upgrade.
+      final int messageId = await legacy.insert('messages', <String, Object?>{
+        'external_id': 'debit_v10',
+        'thread_id': threadId,
+        'sender': 'VM-ICICIB',
+        'body': 'Rs 6,000.00 debited from A/c XX4321 towards ICICI Credit Card payment.'
+            ' Avl Bal INR 44,000.',
+        'received_at': cashAt,
+        'category': 'transaction',
+        'confidence': 0.9,
+        'created_at': paidAt,
+      });
+      await legacy.insert('transactions', <String, Object?>{
+        'message_id': messageId,
+        'direction': 'debit',
+        'amount': 6000.0,
+        'account': 'XX4321',
+        'balance': 44000.0,
+        'occurred_at': cashAt,
+        'cash_flow': 1,
+      });
+      final int cardId = await legacy.insert('cards', <String, Object?>{
+        'issuer': 'icici',
+        'last4': '5005',
+        'label': 'ICICI 5005',
+        'created_at': paidAt,
+      });
+      final int backedId = await legacy.insert('card_payments', <String, Object?>{
+        'card_id': cardId,
+        'cycle_key': '2026-12',
+        'amount': 6000.0,
+        'paid_at': paidAt,
+        'source': 'sms',
+        'dedupe_key': 'k1',
+        'message_id': messageId,
+      });
+      // A payment the owner added by hand has no message behind it, so it has no
+      // balance and no separate cash instant. It must keep working after the upgrade:
+      // `cash_at` falls back to `paid_at`, which is the only time it knows.
+      final int handId = await legacy.insert('card_payments', <String, Object?>{
+        'card_id': cardId,
+        'cycle_key': '2026-12',
+        'amount': 1500.0,
+        'paid_at': paidAt + 86400000,
+        'source': 'manual',
+        'dedupe_key': 'k2',
+        'message_id': null,
+      });
+      await legacy.close();
+
+      final Store store = await Store.open(path: path);
+      addTearDown(store.close);
+
+      final List<Map<String, Object?>> rows = await store.db.query(
+        'card_payments',
+        orderBy: 'id',
+      );
+      expect(rows, hasLength(2), reason: 'the migration must not drop payments');
+      final Map<String, Object?> backed = rows.first;
+      expect((backed['id']! as num).toInt(), backedId);
+      expect(backed['amount'], 6000.0, reason: 'money already recorded is untouched');
+      expect(backed['balance'], 44000.0,
+          reason: 'the balance that decided the fold now lives on the movement, so a '
+              'later arrival can still read it');
+      expect(backed['balance_account'], 'XX4321');
+      expect((backed['cash_at']! as num).toInt(), cashAt,
+          reason: 'the cash instant is when the money left, not when the card was told');
+      expect((backed['cash_message_id']! as num).toInt(), messageId,
+          reason: 'one message owns this movement\'s cash, so ingest can zero the other');
+
+      final Map<String, Object?> hand = rows.last;
+      expect((hand['id']! as num).toInt(), handId);
+      expect(hand['balance'], isNull, reason: 'no message, so no balance to inherit');
+      expect((hand['cash_at']! as num).toInt(), paidAt + 86400000,
+          reason: 'a hand-added payment falls back to the time the owner gave it');
+      expect(hand['cash_message_id'], isNull,
+          reason: 'null message means no message may claim the cash');
+
+      final List<Map<String, Object?>> indexes = await store.db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'index' "
+        "AND name = 'idx_card_payments_cash'",
+      );
+      expect(indexes, hasLength(1),
+          reason: 'the window reads card_payments by (card_id, cash_at)');
+    });
+
     test('a version 1 database upgrades without losing rows', () async {
       final Directory dir = await Directory.systemTemp.createTemp('smsgrid_migration');
       addTearDown(() => dir.delete(recursive: true));
