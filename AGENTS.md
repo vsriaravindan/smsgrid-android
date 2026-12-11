@@ -48,7 +48,7 @@ export ANDROID_HOME=$HOME/android-sdk
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 
 flutter analyze                 # must be clean
-flutter test                    # ~614 tests, must all pass
+flutter test                    # ~620 tests, must all pass
 
 # Screenshots (evidence, not tests — render_screens.dart is deliberately not *_test.dart
 # so `flutter test` does not run it):
@@ -154,6 +154,14 @@ reopening through `Store.open(path: ...)`.
 
 ## Traps that have already bitten
 
+- **A test that cannot fail is worse than no test.** `inMemoryDatabasePath` is ONE shared database
+  per process, not one per `open()`. A test that opened it twice to compare two arrival orders
+  inherited the first run's rows, every second-world insert was a duplicate that changed nothing,
+  and it passed with the bug deliberately restored. Prove a regression test by reverting the fix and
+  watching it fail; if it still passes, the test is the defect.
+- **Timestamps decide folds, not calendar days.** Keying a payment fold on card+amount+day split one
+  movement in two when the bank's debit landed at 23:50 and the issuer's confirmation at 00:10. Use a
+  time window, and let a differing printed balance prove two genuine payments.
 - **A folded row in one table is not a folded movement in the other.** `recordCardPayment`
   returning false means `card_payments` already had that movement, but `ingest` had already written
   the message's `transactions` row with `cash_flow = 1`. The passbook showed one ₹6,000 payment while
