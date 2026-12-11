@@ -6,7 +6,7 @@ do when the owner reports something.
 
 ## Where the repo stands
 
-- **Version**: `1.7.0+16` — **not tagged, not released.** The last release is `v1.6.0`.
+- **Version**: `1.7.0+17` — **not tagged, not released.** The last release is `v1.6.0`.
 - **Schema**: version 11 (`cash_flow` on transactions at v9; `user_rules.source` at v10; the
   payment's own balance evidence, `cash_at` and `cash_message_id` on `card_payments` at v11).
 - **Tests**: 674 passing, `flutter analyze` clean, both `TZ=UTC` and `TZ=Asia/Kolkata`.
