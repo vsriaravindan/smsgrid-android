@@ -42,6 +42,35 @@ const int kSchemaVersion = 11;
 /// reached by a message with no balance line to read.
 const int _kPaymentFallbackWindowMs = 24 * 60 * 60 * 1000;
 
+/// What a spend total counts: a row whose `kind` is spending, on a live message.
+///
+/// One constant, used by the category tile, the merchant tile, the drill-down list
+/// and the drill-down header. Each of those four used to spell the predicate out for
+/// itself, and three of them drifted: the header omitted `kind` entirely and counted
+/// credits, so a ₹200 refund turned a ₹500 slice into "₹700 across 2 entries" — and
+/// the list under it drew the refund as a payment. A tile, the rows behind it and the
+/// total above them are one definition of one number, and the only way to keep them
+/// one is to write the predicate once.
+///
+/// `kind` is the tile's own test and it is the only one needed: a refund is
+/// `kind = 'refund'`, a card payment is `kind = 'card_payment'`, and a credit alert
+/// is `kind = 'income'`. `direction` is deliberately not part of it — the tile never
+/// tested it, and a predicate that is "tile plus a bit" is how the two drifted apart.
+const String _kSpendOnly = "t.kind = 'spend'";
+
+/// Is this `transactions` row a sighting of a card payment?
+///
+/// Two shapes reach the v11 backfill. A row this build wrote carries
+/// `kind = 'card_payment'`. A row 1.6.x wrote before the payment path set `kind`
+/// carries the default `'spend'`, and what identifies it is being the only
+/// transaction its message produced — a payment alert names one movement and
+/// nothing else. Checking both is what lets one backfill repair a database from
+/// either era without inventing evidence from an ordinary spend that merely shares
+/// the amount, and without depending on which column a given build happened to
+/// fill in.
+const String _kIsCardSighting = "(tp.kind = 'card_payment'"
+    " OR (SELECT COUNT(*) FROM transactions t3 WHERE t3.message_id = tp.message_id) = 1)";
+
 /// How soon an unused code has to expire before it is worth a notification.
 ///
 /// Ten minutes is the shortest lifetime an Indian bank OTP is issued with, so a
@@ -885,6 +914,21 @@ class Store {
     bool has(String name) =>
         columns.any((Map<String, Object?> c) => c['name'] == name);
 
+    // This migration reads `transactions.cash_flow` to tell the bank's debit from the
+    // issuer's confirmation, so the column has to exist before it is read. v9 added
+    // it, and any database old enough to reach here through v9 has it — but a
+    // migration that depends on another migration's column is the kind of assumption
+    // that breaks on a database restored from a partial backup, and the cost of
+    // checking is one PRAGMA. A row whose flag cannot be read is treated as bank-side,
+    // which is what v9 decided for an unattributable row.
+    final List<Map<String, Object?>> txnColumns =
+        await db.rawQuery('PRAGMA table_info(transactions)');
+    if (!txnColumns.any((Map<String, Object?> c) => c['name'] == 'cash_flow')) {
+      await db.execute(
+        'ALTER TABLE transactions ADD COLUMN cash_flow INTEGER NOT NULL DEFAULT 1',
+      );
+    }
+
     // The bank's printed balance travels with the *movement*, not with the message
     // that happened to arrive first.
     //
@@ -914,41 +958,113 @@ class Store {
       await db.execute('ALTER TABLE card_payments ADD COLUMN cash_message_id INTEGER');
     }
 
-    // Backfill from the rows an older build wrote. A message-backed payment takes
-    // its message's balance and cash time. Whether it counts as cash is not stored
-    // here: `transactions.cash_flow` already answers that, and one copy of a flag is
-    // one answer.
+    // Backfill from the rows an older build wrote.
+    //
+    // A row's own message is not necessarily the sighting that carries the evidence.
+    // 1.6.x created the row from whichever side arrived first, and the ordinary
+    // morning order is the issuer's confirmation at 08:00 and the bank's debit in the
+    // afternoon — so the row points at a message that prints no balance and no
+    // account, while the ₹44,000 sits on a *different* message in the same database.
+    // Reading only the row's own message left `balance = NULL`, and the next real
+    // ₹6,000 of the same amount then folded into it: the upgrade kept exactly the bug
+    // it was written to repair. So: take the best evidence for this movement from any
+    // sighting of it at this amount within the fold window, preferring the row's own
+    // message and a sighting that actually printed a balance, and take the cash
+    // instant from the account side only.
+    //
+    // The window is the fold's own documented fallback ([_kPaymentFallbackWindowMs]):
+    // a sighting further away than that cannot be the same movement by any rule this
+    // app applies, and borrowing its balance would invent evidence.
     await db.execute('''
       UPDATE card_payments
          SET balance = (
                SELECT tp.balance FROM transactions tp
-                WHERE tp.message_id = card_payments.message_id
+                 JOIN messages tm ON tm.id = tp.message_id
+                WHERE $_kIsCardSighting
+                  AND ABS(tp.amount - card_payments.amount) < 0.005
                   AND tp.balance IS NOT NULL
-                ORDER BY tp.id LIMIT 1),
-             balance_account = (
-               SELECT tp.account FROM transactions tp
-                WHERE tp.message_id = card_payments.message_id
-                  AND tp.balance IS NOT NULL
-                ORDER BY tp.id LIMIT 1)
-       WHERE balance IS NULL AND message_id IS NOT NULL
+                  AND ABS(tp.occurred_at - card_payments.paid_at) <= $_kPaymentFallbackWindowMs
+                ORDER BY (tp.message_id = card_payments.message_id) DESC,
+                         ABS(tp.occurred_at - card_payments.paid_at) ASC,
+                         tp.id ASC
+                LIMIT 1)
+       WHERE balance IS NULL
     ''');
+    await db.execute('''
+      UPDATE card_payments
+         SET balance_account = (
+               SELECT tp.account FROM transactions tp
+                 JOIN messages tm ON tm.id = tp.message_id
+                WHERE $_kIsCardSighting
+                  AND ABS(tp.amount - card_payments.amount) < 0.005
+                  AND tp.balance IS NOT NULL
+                  AND tp.account IS NOT NULL
+                  AND ABS(tp.occurred_at - card_payments.paid_at) <= $_kPaymentFallbackWindowMs
+                ORDER BY (tp.message_id = card_payments.message_id) DESC,
+                         ABS(tp.occurred_at - card_payments.paid_at) ASC,
+                         tp.id ASC
+                LIMIT 1)
+       WHERE balance_account IS NULL
+    ''');
+    // The cash instant is when the money left an account, so it comes from a
+    // sighting whose own message moved cash — never from a card-side echo, whose
+    // `cash_flow` is 0 precisely because no account moved. A row with no such
+    // sighting keeps `paid_at`: that is the only time the app knows, and naming a
+    // card-side message as the owner of the account's money is how the tile and the
+    // hero ended up windowing different instants.
     await db.execute('''
       UPDATE card_payments
          SET cash_at = COALESCE(
                (SELECT tp.occurred_at FROM transactions tp
-                 WHERE tp.message_id = card_payments.message_id
-                 ORDER BY tp.id LIMIT 1),
+                 WHERE $_kIsCardSighting
+                   AND ABS(tp.amount - card_payments.amount) < 0.005
+                   AND tp.cash_flow = 1
+                   AND ABS(tp.occurred_at - card_payments.paid_at) <= $_kPaymentFallbackWindowMs
+                   AND NOT EXISTS (
+                         SELECT 1 FROM card_payments claimed
+                          WHERE claimed.cash_message_id = tp.message_id
+                            AND claimed.id <> card_payments.id)
+                 ORDER BY (tp.message_id = card_payments.message_id) DESC,
+                          ABS(tp.occurred_at - card_payments.paid_at) ASC,
+                          tp.id ASC
+                 LIMIT 1),
                paid_at)
        WHERE cash_at IS NULL
     ''');
     // The message whose row the cash belongs to. Exactly one message may move one
     // movement's money, and this is the column that says which — so `ingest` can
     // zero every other sighting of it without guessing from arrival order.
+    //
+    // Only a sighting that actually moved cash is a candidate. A card-side
+    // confirmation reports the card's books and no account moved, so naming it here
+    // is how a migrated row came to claim the owner's money with a message that never
+    // touched it — and how the tile and the hero ended up windowing different
+    // instants. Where no account-side sighting exists the column stays NULL, which
+    // reads as "no message owns this": the row keeps `paid_at` and its balance stays
+    // NULL rather than borrowing a card-side number.
     await db.execute('''
       UPDATE card_payments
-         SET cash_message_id = message_id
+         SET cash_message_id = (
+               SELECT tp.message_id FROM transactions tp
+                WHERE $_kIsCardSighting
+                  AND ABS(tp.amount - card_payments.amount) < 0.005
+                  AND ABS(tp.occurred_at - card_payments.paid_at) <= $_kPaymentFallbackWindowMs
+                  AND tp.cash_flow = 1
+                  AND NOT EXISTS (
+                        SELECT 1 FROM card_payments claimed
+                         WHERE claimed.cash_message_id = tp.message_id
+                           AND claimed.id <> card_payments.id)
+                ORDER BY (tp.message_id = card_payments.message_id) DESC,
+                         ABS(tp.occurred_at - card_payments.paid_at) ASC,
+                         tp.id ASC
+                LIMIT 1)
        WHERE cash_message_id IS NULL
     ''');
+    // The card-side sighting must not also move the money now that one message owns
+    // it, and `cash_flow` is the only copy of that answer. No re-zeroing is needed
+    // here: an older build already wrote `cash_flow` from `isCashFlow`, which is
+    // false for a card-side confirmation by construction, so the flag and
+    // `cash_message_id` agree once the owner above is chosen from the account side.
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_card_payments_cash ON card_payments(card_id, cash_at)',
     );
@@ -2376,6 +2492,13 @@ class Store {
     // whether the other side of the movement is already counted.
     final bool accountSide = movesCash ?? (balanceAfter != null);
 
+    // An echo cannot name an account. The bank's debit names "A/c XX4321"; the
+    // issuer's confirmation names the *card* — and a digest that repeats the account's
+    // running balance still attributes it to "ICICI Credit Card XX5005". Treating that
+    // tail as an account number makes one movement look like two positions, which is
+    // how a bank's own re-send of a ₹6,000 payment became a second ₹6,000 on the hero.
+    final String? balanceAccountName = accountSide ? balanceAccount : null;
+
     // One movement, seen twice, is recognised by the running balance, not by a
     // clock.
     //
@@ -2395,7 +2518,8 @@ class Store {
     final List<Map<String, Object?>> candidates = await db.rawQuery(
       'SELECT p.id AS id, p.paid_at AS paid_at,'
       '       COALESCE(p.balance, t.balance) AS printed_balance,'
-      '       t.account AS account'
+      '       COALESCE(p.balance_account, t.account) AS account,'
+      '       t.cash_flow AS message_cash'
       '  FROM card_payments p'
       '  LEFT JOIN transactions t ON t.message_id = p.message_id'
       ' WHERE p.card_id = ? AND ABS(p.amount - ?) < 0.005'
@@ -2403,85 +2527,69 @@ class Store {
       <Object?>[cardId, payment.amount, paidAt],
     );
 
-    // Which row is this message a sighting of?
+    // Which movement is this message a sighting of?
     //
-    // The nearest row in time is the movement it belongs to, and that row carries
-    // the best balance ever printed for the movement — see [_absorbPaymentEvidence]
-    // below: a balance seen on *either* side is stored on the row, so it no longer
-    // matters which of the two messages arrived first.
+    // A payment's identity is the **account and the balance together**, never the
+    // balance alone. Two accounts can print the same round number after a payment —
+    // a salary account and a savings account both reading 44,000 is ordinary — and
+    // treating that as one position folded two real payments into one row: 12,000
+    // left the owner's banks and the screen said 6,000. One account repeating a
+    // position is one movement; two accounts are two, whatever they read.
     //
-    // That is the whole fix. Comparing the incoming balance against the candidate's
-    // own message meant a confirmation arriving first — the ordinary morning order,
-    // the issuer's batch at 08:00 and the bank's debit in the afternoon — left the
-    // row with no balance, and every later debit of the same amount then folded into
-    // it for 24 hours whatever balance it printed. Two real ₹6,000 payments became
-    // one, and the month lost ₹6,000 on a normal day.
-    // The rule is "the best evidence on this card for this amount decides", not "the
-    // two rows I happen to be comparing decide".
+    // The second half is that a matching position on *any* row at this amount is a
+    // sighting of that row, not only on the nearest one. A bank that re-sends an
+    // alert after another payment of the same amount is announcing the earlier
+    // movement again; comparing only against the nearest row counted a phantom
+    // third payment and inflated both the hero and the tile.
     //
-    // The row this message is a sighting of is the nearest one in time at this
-    // amount, and it carries the best balance ever printed for that movement —
-    // [_absorbPaymentEvidence] stores it there, so the evidence outlives whichever
-    // message arrived first. A confirmation prints no bank balance at all; when it
-    // created the row, the bank's own number still lands on that row when the debit
-    // arrives, and the next debit is judged against it.
-    //
-    // Looking at every row instead of the nearest one would be worse, not better: a
-    // 25-hour pair produces a fresh confirmation row with no balance, and an older,
-    // unrelated payment at the same amount would then declare it a second payment
-    // and orphan the confirmation. Nearest first, then the same balance anywhere.
+    // Everything below reads `printed_balance`, which is the best number ever
+    // printed for that row on either side ([_absorbPaymentEvidence] stores it), so a
+    // confirmation arriving first no longer hides the debit's evidence from the next
+    // arrival.
+    final double eps = 0.005;
+    bool sameMoney(double a, double b) => (a - b).abs() <= eps;
+
+    // The account a sighting names. Only a message that moved cash names a *bank*
+    // account; a card-side message carries the card's tail ("XX5005") in the same
+    // column, so reading it as an account is what split one movement in two.
+    String? sampleAccount(Map<String, Object?> row) =>
+        (row['message_cash'] as num?) == 1 ? row['account'] as String? : null;
+
+    // Two sides that both name an account and differ are two positions, always.
+    // When either side is silent (a card-side echo, or an alert that prints no
+    // account) the balance has to decide, which is the pre-existing case.
+    bool sameAccountAs(Map<String, Object?> row) {
+      final String? rowAccount = sampleAccount(row);
+      if (rowAccount == null || balanceAccountName == null) return true;
+      return rowAccount == balanceAccountName;
+    }
+
     final Map<String, Object?>? nearest = candidates.isEmpty ? null : candidates.first;
-    final double? nearestBalance = (nearest?['printed_balance'] as num?)?.toDouble();
 
-    Map<String, Object?>? sameBalance;
-    for (final Map<String, Object?> row in candidates) {
-      if (identical(row, nearest)) continue;
-      final double? was = (row['printed_balance'] as num?)?.toDouble();
-      if (was == null || balanceAfter == null) continue;
-      if ((was - balanceAfter).abs() <= 0.005) {
-        sameBalance = row;
-        break;
-      }
-    }
-
-    Map<String, Object?>? foldInto;
-    bool twoPayments = false;
-    if (balanceAfter != null && nearestBalance != null) {
-      // Both sides print the balance, so it decides — no window, no credit test. The
-      // same number to the rupee is the same account position, i.e. one movement; a
-      // different number after the same amount means the account really moved in
-      // between, so 44,000 then 38,000 is two payments and both count.
-      if ((nearestBalance - balanceAfter).abs() <= 0.005) {
-        foldInto = nearest;
-      } else {
-        twoPayments = true;
-      }
-    } else if (balanceAfter != null && nearestBalance == null) {
-      // The nearest row is a sighting that printed no balance — an issuer's
-      // confirmation. If the card already has a number for this amount that matches,
-      // that is the movement and this message belongs to it. Otherwise the
-      // confirmation is the movement's only sighting so far: this message folds into
-      // it and leaves its balance behind for the next one to be judged against.
-      foldInto = sameBalance ?? nearest;
-    }
-
-    if (foldInto != null) {
-      // A credit of at least the payment's own amount landing between the two is
-      // money that restored the balance, and the repeat then proves nothing — a ₹50
-      // refund does not qualify, which is what keeps this from splitting one payment
-      // into two.
-      final bool restored = await _creditRestoredBalance(
-        db,
-        from: (foldInto['paid_at']! as num).toInt(),
-        to: paidAt,
-        atLeast: payment.amount,
-        account: foldInto['account'] as String?,
-        currentAccount: balanceAccount,
-      );
-      if (!restored) {
+    // 1. The same position on the same account: this message is that movement said
+    //    again — unless money came back in between, which makes the repeat prove
+    //    nothing and the movement real a second time.
+    if (balanceAfter != null) {
+      for (final Map<String, Object?> row in candidates) {
+        final double? was = (row['printed_balance'] as num?)?.toDouble();
+        if (was == null || !sameMoney(was, balanceAfter)) continue;
+        if (!sameAccountAs(row)) continue;
+        // A credit of at least the payment's own amount landing between the two is
+        // money that restored the balance, and the repeat then proves nothing — a
+        // ₹50 refund does not qualify, which is what keeps this from splitting one
+        // payment into two.
+        final bool restored = await _creditRestoredBalance(
+          db,
+          from: (row['paid_at']! as num).toInt(),
+          to: paidAt,
+          atLeast: payment.amount,
+          account: sampleAccount(row),
+          currentAccount: balanceAccountName,
+        );
+        if (restored) continue;
         return _absorbPaymentEvidence(
           db,
-          rowId: (foldInto['id']! as num).toInt(),
+          rowId: (row['id']! as num).toInt(),
           cardId: cardId,
           outcome: CardPaymentOutcome.duplicate,
           balance: balanceAfter,
@@ -2491,15 +2599,61 @@ class Store {
           messageId: messageId,
         );
       }
-      // ₹6,000 came back before it went out again: a second real movement.
-      twoPayments = true;
+
+      // 2. A *different* position that the movements in between fully explain is
+      //    still the same movement. A ₹500 coffee between a ₹6,000 debit and the
+      //    bank's digest of it moves the balance to 43,500; the digest is that
+      //    payment, not a second one.
+      //
+      //    The arithmetic is done once, as a prefix sum over the account's own
+      //    movements, and every candidate is answered by two lookups. Asking the
+      //    database per candidate made an ordinary month quadratic: 450 payments at
+      //    one amount meant 200,000 queries inside a sweep and the app's own test
+      //    timed out. Card payments are left out of the sum entirely — they are
+      //    sightings of the movements being judged, and counting one would let a
+      //    second real payment explain its own ₹6,000 away.
+      final _AccountWalk? walk = await _accountWalk(db, candidates, to: paidAt);
+      if (walk != null) {
+        for (final Map<String, Object?> row in candidates) {
+          final double? was = (row['printed_balance'] as num?)?.toDouble();
+          if (was == null) continue;
+          if (!sameAccountAs(row)) continue;
+          final double? expected = walk.balanceAt(
+              from: (row['paid_at']! as num).toInt(), to: paidAt, was: was);
+          if (expected == null || !sameMoney(expected, balanceAfter)) continue;
+          // ₹6,000 that came back is ₹6,000 that went out again, whether or not the
+          // refund named the account it landed in — "credited to your account" names
+          // none. Without this the replay concludes nothing else moved and folds a
+          // second real payment into the first.
+          final bool restored = await _creditRestoredBalance(
+            db,
+            from: (row['paid_at']! as num).toInt(),
+            to: paidAt,
+            atLeast: payment.amount,
+            account: sampleAccount(row),
+            currentAccount: balanceAccountName,
+          );
+          if (restored) continue;
+          return _absorbPaymentEvidence(
+            db,
+            rowId: (row['id']! as num).toInt(),
+            cardId: cardId,
+            outcome: CardPaymentOutcome.duplicate,
+            balance: balanceAfter,
+            balanceAccount: balanceAccount,
+            accountSide: accountSide,
+            paidAt: paidAt,
+            messageId: messageId,
+          );
+        }
+      }
     }
 
-    if (!twoPayments) {
-      // Nothing printed a balance that could decide, so the guess is all there is:
-      // same card and amount within 24 hours is treated as one movement, which is
-      // the documented fallback. Say so here rather than pretending the window is
-      // knowledge — see [_kPaymentFallbackWindowMs].
+    if (balanceAfter == null) {
+      // 3. A card-side echo prints no balance at all, so no position can be
+      //    compared. Inside the documented fallback it belongs to a movement of this
+      //    amount already on the card; outside it, it is its own row (the 25-hour
+      //    pair, where a confirmation is all the app ever saw of the second side).
       for (final Map<String, Object?> row in candidates) {
         final int otherAt = (row['paid_at']! as num).toInt();
         if (otherAt > paidAt
@@ -2516,8 +2670,8 @@ class Store {
           from: otherAt,
           to: paidAt,
           atLeast: 0,
-          account: row['account'] as String?,
-          currentAccount: balanceAccount,
+          account: sampleAccount(row),
+          currentAccount: balanceAccountName,
         );
         if (restored) continue;
         return _absorbPaymentEvidence(
@@ -2532,7 +2686,29 @@ class Store {
           messageId: messageId,
         );
       }
+    } else if (candidates.isNotEmpty &&
+        candidates.every(
+            (Map<String, Object?> r) => r['printed_balance'] == null)) {
+      // 4. Every sighting so far is an echo with no number — the issuer's batch
+      //    landed first. This debit is that movement's first account-side sighting,
+      //    so it folds in and leaves its balance behind for the next one to be
+      //    judged against. This is the ordinary morning order and the reason the
+      //    evidence lives on the row rather than on the message that arrived first.
+      return _absorbPaymentEvidence(
+        db,
+        rowId: (nearest!['id']! as num).toInt(),
+        cardId: cardId,
+        outcome: CardPaymentOutcome.duplicate,
+        balance: balanceAfter,
+        balanceAccount: balanceAccount,
+        accountSide: accountSide,
+        paidAt: paidAt,
+        messageId: messageId,
+      );
     }
+
+    // Nothing matched: a balance that this account did not hold, or one no sighting
+    // could explain. That is a real second movement.
 
     final int rowId = await db.insert('card_payments', <String, Object?>{
       'card_id': cardId,
@@ -2579,11 +2755,20 @@ class Store {
     final Map<String, Object?> values = <String, Object?>{};
     if (balance != null) {
       // The row's own number is what decides every later message at this amount, so
-      // the first balance ever printed for the movement is the one the row keeps. A
-      // confirmation never has one, which is why the row, not the message, has to
-      // carry it.
-      values['balance'] = balance;
-      if (balanceAccount != null) values['balance_account'] = balanceAccount;
+      // the *account-side* balance is the one the row keeps. A card-side echo that
+      // repeats a running total (a digest quoting "Avl Bal 43,500" under the card's
+      // name) must not overwrite the number the money actually left with, or the next
+      // real payment is judged against a figure no account ever held.
+      //
+      // A row created by an echo has no number yet, so the echo's is better than
+      // nothing and is stored; the account's own sighting replaces it when it lands.
+      final bool keepOwnerNumber = accountSide;
+      if (keepOwnerNumber || !(await _hasAccountSidedBalance(db, rowId: rowId))) {
+        values['balance'] = balance;
+        if (balanceAccount != null && accountSide) {
+          values['balance_account'] = balanceAccount;
+        }
+      }
     }
     if (values.isNotEmpty) {
       await db.update(
@@ -2601,6 +2786,25 @@ class Store {
       accountSide: accountSide,
     );
     return (outcome, cardId);
+  }
+
+  /// Does this row already carry a balance that came from the account side?
+  ///
+  /// An echo's number is a hypothesis; the account's own is evidence. Once the
+  /// evidence is in, a later echo repeating a running total must not overwrite it.
+  Future<bool> _hasAccountSidedBalance(
+    sql.DatabaseExecutor db, {
+    required int rowId,
+  }) async {
+    final List<Map<String, Object?>> rows = await db.rawQuery(
+      'SELECT p.balance AS balance, p.balance_account AS balance_account, '
+      '       p.cash_message_id AS cash_message_id '
+      '  FROM card_payments p WHERE p.id = ? LIMIT 1',
+      <Object?>[rowId],
+    );
+    if (rows.isEmpty) return false;
+    final Map<String, Object?> row = rows.first;
+    return row['balance'] != null && row['balance_account'] != null;
   }
 
   /// Record one movement's cash on exactly one message's `transactions` row.
@@ -2693,6 +2897,58 @@ class Store {
       where: 'message_id = ? AND kind = ?',
       whereArgs: <Object?>[messageId, 'card_payment'],
     );
+  }
+
+  /// The account's own movements over a window, as a running total per instant.
+  ///
+  /// [balanceAt] answers "what should this account read at time T, given it read
+  /// [was] at some earlier instant", by adding the movements in between. It is one
+  /// query and two binary searches, not a query per candidate: asking the database
+  /// per candidate made an ordinary month quadratic — 450 payments at one amount
+  /// meant 200,000 queries inside a sweep and the app's own test timed out.
+  ///
+  /// Card payments are excluded. They are sightings of the movements being judged,
+  /// and counting one would let a second real payment explain its own ₹6,000 away
+  /// and collapse two movements into one.
+  Future<_AccountWalk?> _accountWalk(
+    sql.DatabaseExecutor db,
+    List<Map<String, Object?>> candidates, {
+    required int to,
+  }) async {
+    String? account;
+    int lo = to;
+    for (final Map<String, Object?> row in candidates) {
+      final int at = (row['paid_at']! as num).toInt();
+      if (at < lo) lo = at;
+      if (account == null && (row['message_cash'] as num?) == 1) {
+        account = row['account'] as String?;
+      }
+    }
+    if (account == null) return null;
+
+    final List<Map<String, Object?>> rows = await db.rawQuery(
+      'SELECT t.occurred_at AS at, t.direction AS direction, t.amount AS amount '
+      '  FROM transactions t JOIN messages m ON m.id = t.message_id '
+      ' WHERE t.account = ? AND t.occurred_at >= ? AND t.occurred_at <= ? '
+      '   AND t.kind <> ? AND ${_Live.whereOn('m')} '
+      ' ORDER BY t.occurred_at ASC, t.id ASC',
+      <Object?>[
+        account,
+        lo - _kPaymentFallbackWindowMs,
+        to + _kPaymentFallbackWindowMs,
+        'card_payment',
+      ],
+    );
+    final List<int> at = <int>[];
+    final List<double> running = <double>[];
+    double total = 0;
+    for (final Map<String, Object?> row in rows) {
+      final double amount = (row['amount'] as num?)?.toDouble() ?? 0;
+      total += row['direction'] == 'credit' ? amount : -amount;
+      at.add((row['at']! as num).toInt());
+      running.add(total);
+    }
+    return _AccountWalk(at, running);
   }
 
   /// Did a credit land between two payment messages, large enough to have put the
@@ -2862,7 +3118,7 @@ class Store {
              COUNT(*) AS count
         FROM transactions t
         JOIN messages m ON m.id = t.message_id
-       WHERE t.kind = 'spend' $where
+       WHERE $_kSpendOnly $where
          AND ${_Live.whereOn('m')}
        GROUP BY name
        HAVING SUM(t.amount) > 0
@@ -2879,7 +3135,7 @@ class Store {
              COUNT(*) AS count
         FROM transactions t
         JOIN messages m ON m.id = t.message_id
-       WHERE t.kind = 'spend' $where
+       WHERE $_kSpendOnly $where
          AND ${_Live.whereOn('m')}
        GROUP BY name
        HAVING SUM(t.amount) > 0
@@ -2888,6 +3144,16 @@ class Store {
     ''', args);
   }
 
+  /// The rows behind one slice of "Where it went" or "Top merchants".
+  ///
+  /// The predicate is [$kSpendOnly] — the same one [spendByCategory] and
+  /// [merchantSpend] build their tiles from, and the same one [filteredTotals] uses
+  /// for the header. A drill-down that lists a different set from the tile above it
+  /// puts a refund in a spend total ("₹700 across 2 entries" under a ₹500 tile) and
+  /// makes the header's own number wrong, which is worse than the capped-list
+  /// problem the header was introduced to fix. When [category] or [merchant] is
+  /// given the list is a drill-down and takes that predicate; with neither it is
+  /// the Movements list, which shows every parsed movement.
   Future<List<Map<String, Object?>>> transactions({
     int? sinceMs,
     int limit = 200,
@@ -2897,6 +3163,7 @@ class Store {
     // The drill-downs behind "Where it went" and "Top merchants" are the same
     // rows as Movements, filtered: one query shape means a row can always open
     // the SMS it came from, wherever it is drawn.
+    final bool drillDown = category != null || merchant != null;
     final List<String> conditions = <String>[];
     final List<Object?> args = <Object?>[];
     if (sinceMs != null) {
@@ -2911,9 +3178,9 @@ class Store {
       conditions.add("COALESCE(t.merchant, 'Unknown') = ?");
       args.add(merchant);
     }
-    final String where =
-        conditions.isEmpty ? 'WHERE m.deleted = 0 AND m.blocked = 0'
-            : 'WHERE ${conditions.join(' AND ')} AND m.deleted = 0 AND m.blocked = 0';
+    if (drillDown) conditions.add(_kSpendOnly);
+    conditions.add(_Live.whereOn('m'));
+    final String where = 'WHERE ${conditions.join(' AND ')}';
     args.add(limit);
     // The joined columns let any transaction row open the message it came from —
     // and the join is what makes a hidden message's money disappear from the
@@ -2973,8 +3240,15 @@ class Store {
   /// [transactions] caps at 200 rows so the screen opens promptly, and the header above
   /// it used to total what it had drawn — the same "subset dressed as the whole" the
   /// card-payment list was fixed for. A merchant with 300 payments read a total that
-  /// was only the newest 200. Same window and same live-message test as [transactions],
-  /// so the number in the header describes the same rows the tile that opened it counted.
+  /// was only the newest 200.
+  ///
+  /// The predicate is exactly the one [transactions] uses for the list below it
+  /// ([$kSpendOnly] plus the same window and live-message test), and that is in turn
+  /// the predicate the tile that opened this screen used. Re-deriving it here is how
+  /// the header came to state a different set from the tile: it omitted `kind` and
+  /// counted credits, so one ₹500 spend with a ₹200 refund read "₹700 total across 2
+  /// entries" two taps from a ₹500 tile. One WHERE for the tile, the list and the
+  /// header, or the header is a second definition of the same number.
   Future<({int count, double total})> filteredTotals({
     int? sinceMs,
     String? category,
@@ -2994,9 +3268,9 @@ class Store {
       conditions.add("COALESCE(t.merchant, 'Unknown') = ?");
       args.add(merchant);
     }
-    final String where = conditions.isEmpty
-        ? 'WHERE m.deleted = 0 AND m.blocked = 0'
-        : 'WHERE ${conditions.join(' AND ')} AND m.deleted = 0 AND m.blocked = 0';
+    conditions.add(_kSpendOnly);
+    conditions.add(_Live.whereOn('m'));
+    final String where = 'WHERE ${conditions.join(' AND ')}';
     final List<Map<String, Object?>> rows = await _db.rawQuery(
       'SELECT COUNT(*) AS n, COALESCE(SUM(t.amount), 0) AS total'
       '  FROM transactions t JOIN messages m ON m.id = t.message_id'
@@ -3982,6 +4256,50 @@ class SmsRecord {
 /// without a join, and [join] + [where] when the message is joined.
 /// `message_id = 0` rows (a manually added reminder) have no message at all and
 /// are always live.
+/// One account's own movements inside a fold window, as a running total per instant.
+///
+/// A balance printed by the bank is a position at an instant. Two sightings are one
+/// position when the second is what the first would read after only the account's
+/// own movements — not merely when the two numbers match. A bank re-sending its
+/// alert after a coffee repeats the payment and prints the coffee-adjusted number;
+/// a second real payment of the same amount prints a different one. The number alone
+/// cannot tell those apart, so the movements between the two instants are replayed.
+class _AccountWalk {
+  _AccountWalk(this.at, this.running);
+
+  /// Instants of the account's own movements, strictly ascending.
+  final List<int> at;
+
+  /// The cumulative net movement at each entry of [at].
+  final List<double> running;
+
+  /// What the account should read at [to], given it read [was] at [from].
+  ///
+  /// Null when no movement sits between the two instants: then nothing explains a
+  /// difference, and the caller must not treat the sighting as the same position.
+  double? balanceAt({required int from, required int to, required double was}) {
+    final int lo = _countAtOrBefore(from);
+    final int hi = _countAtOrBefore(to);
+    if (lo == hi) return null;
+    return was + (running[hi - 1] - (lo == 0 ? 0 : running[lo - 1]));
+  }
+
+  /// How many entries are at or before [t].
+  int _countAtOrBefore(int t) {
+    int lo = 0;
+    int hi = at.length;
+    while (lo < hi) {
+      final int mid = (lo + hi) >> 1;
+      if (at[mid] <= t) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+}
+
 class _Live {
   const _Live._();
 
