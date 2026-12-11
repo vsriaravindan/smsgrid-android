@@ -293,7 +293,9 @@ class _MoneyScreenState extends State<MoneyScreen> {
             title: 'Money',
             caption: count == 0
                 ? 'No bank messages parsed yet'
-                : '$count movements parsed from bank SMS',
+                : count == 1
+                    ? '1 movement parsed from bank SMS'
+                    : '$count movements parsed from bank SMS',
             actions: <Widget>[
               // One tap hides every figure; it is the difference between showing
               // someone a message and showing them your spending.
