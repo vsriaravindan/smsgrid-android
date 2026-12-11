@@ -9,7 +9,10 @@ do when the owner reports something.
 - **Version**: `1.7.0+16` — **not tagged, not released.** The last release is `v1.6.0`.
 - **Schema**: version 11 (`cash_flow` on transactions at v9; `user_rules.source` at v10; the
   payment's own balance evidence, `cash_at` and `cash_message_id` on `card_payments` at v11).
-- **Tests**: 600+ passing, `flutter analyze` clean.
+- **Tests**: 667 passing, `flutter analyze` clean, both `TZ=UTC` and `TZ=Asia/Kolkata`.
+  The W9 payment-fold fixes are pinned in `test/card_fold_order_test.dart` and
+  `test/card_payment_list_test.dart`; every one was proved to fail without its fix
+  (`tool/w9_revert_harness.py`, results in `tool/w9_revert_results.json`).
 - **Verified how**: unit/widget tests against real SQLite, golden screenshots, a release APK whose
   merged manifest was audited with `aapt2`, and `apksigner verify`. **Not** verified by running it,
   because this machine has no device and no emulator.
@@ -18,6 +21,15 @@ do when the owner reports something.
 
 Read `docs/DESIGN.md` §"cash flow" first; the money model changed shape, not just behaviour.
 
+- **A card payment's balance evidence lives on the payment row.** The bank debit and the issuer's
+  confirmation are two sightings of one movement; the printed balance used to be read off whichever
+  message arrived first, so a morning confirmation erased the evidence and two real ₹6,000 debits
+  were booked as one for up to 24 hours. `card_payments` now stores its own `balance`, the instant
+  the money moved (`cash_at`) and which message's row counts it, so arrival order no longer decides.
+  The Money tile windows that same instant, so the tile and the hero agree at a window boundary.
+- **The "Paid to cards" drill-down states its real total.** The list is still capped at 400 rows so
+  the screen opens promptly; the header now reads its count and total from the same aggregate the
+  tile uses and says "showing the newest 400" rather than presenting the page as the whole.
 - **Cash flow is a stored column**, not a formula: `transactions.cash_flow` says whether money
   actually left or entered a bank account. `cash_net` is the headline on Money, and card spending
   counts when the bill is paid. Every previous formula was wrong on at least one real card bill.

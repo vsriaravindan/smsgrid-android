@@ -160,6 +160,11 @@ class _MoneyScreenState extends State<MoneyScreen> {
           caption: 'Every payment in this category. Tap one to read the SMS.',
           loader: () => widget.state.store
               .transactions(category: name, sinceMs: _sinceMs()),
+          // Same window, same category filter as the loader above, but counted
+          // over every row: the list is capped at 200, so the header has to ask
+          // rather than add up the page it happened to draw.
+          totals: () => widget.state.store
+              .filteredTotals(category: name, sinceMs: _sinceMs()),
         ),
       ),
     );
@@ -175,6 +180,12 @@ class _MoneyScreenState extends State<MoneyScreen> {
           caption: 'Every payment to this merchant. Tap one to read the SMS.',
           loader: () => widget.state.store
               .transactions(merchant: name, sinceMs: _sinceMs()),
+          // `name` is the stored merchant value (the parser's title case, e.g.
+          // "Swiggy") and is passed through untouched: `filteredTotals` matches
+          // the same `COALESCE(t.merchant, 'Unknown')` the loader does, so a
+          // re-cased or re-trimmed name here would silently total a different set.
+          totals: () => widget.state.store
+              .filteredTotals(merchant: name, sinceMs: _sinceMs()),
         ),
       ),
     );
