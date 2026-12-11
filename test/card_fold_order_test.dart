@@ -217,6 +217,33 @@ void main() {
   });
 
   // ---------------------------------------------------------------------------
+  // 2d. Two hand-recorded payments at the same instant cannot collide on the key.
+  // ---------------------------------------------------------------------------
+  //
+  // W9 deleted `_unusedPaymentKey`, the code that appended `#n` to a taken dedupe
+  // key, because QA could not make it reachable: the fold decides before the insert,
+  // so the key is always free by then. Deleting unreachable code is only honest if
+  // the collision cannot happen, and this is that proof. Two payments of the same
+  // amount at the same millisecond with no balance to compare fold under the 24-hour
+  // fallback — one movement — so nothing ever inserts twice under one key.
+  test('two payments at the same instant and amount fold, so no key can collide',
+      () async {
+    final Store s = await fresh();
+    const PaymentNotice card = PaymentNotice(
+      card: CardId(issuer: 'icici', last4: '5005'),
+      amount: 2500,
+      source: 'card',
+    );
+    await s.recordCardPayment(card, paidAt: kMorning);
+    // The same key would be built for this one: no message, same card, same amount,
+    // same instant. It must fold, not throw on UNIQUE(card_id, dedupe_key).
+    await s.recordCardPayment(card, paidAt: kMorning);
+
+    expect(await s.db.query('card_payments'), hasLength(1),
+        reason: 'the fold absorbed it; the key was never asked to hold two rows');
+  });
+
+  // ---------------------------------------------------------------------------
   // 3. One payment, confirmation and debit, both orders: one row, one movement.
   // ---------------------------------------------------------------------------
   //
