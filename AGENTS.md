@@ -154,6 +154,11 @@ reopening through `Store.open(path: ...)`.
 
 ## Traps that have already bitten
 
+- **A folded row in one table is not a folded movement in the other.** `recordCardPayment`
+  returning false means `card_payments` already had that movement, but `ingest` had already written
+  the message's `transactions` row with `cash_flow = 1`. The passbook showed one ₹6,000 payment while
+  the Money hero dropped ₹12,000. Whenever a write is deduped in one table, check whether a second
+  table already counted it.
 - **`COALESCE(a - b, 0)` turns "no b" into "a is zero".** `cardCycles` computed outstanding as
   `COALESCE(due_amount - paid, 0)`; with no repayment row, `due - NULL` is NULL and the coalesce
   reported an unpaid ₹60,000 bill as fully settled. Coalesce each side separately. Any aggregate
