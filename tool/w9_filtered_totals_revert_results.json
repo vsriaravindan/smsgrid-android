@@ -1,0 +1,20 @@
+[
+ {
+  "revert": "baseline (no revert)",
+  "exit": 0,
+  "passed": 3,
+  "failed": 0
+ },
+ {
+  "revert": "the aggregate drops the live-message test (a hidden row still counts)",
+  "exit": 1,
+  "passed": 2,
+  "failed": 1
+ },
+ {
+  "revert": "the aggregate ignores the merchant filter (every merchant reads as one)",
+  "exit": 1,
+  "passed": 2,
+  "failed": 1
+ }
+]

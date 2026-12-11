@@ -2968,6 +2968,47 @@ class Store {
     );
   }
 
+  /// How many rows a category or merchant drill-down really has, and what they total.
+  ///
+  /// [transactions] caps at 200 rows so the screen opens promptly, and the header above
+  /// it used to total what it had drawn — the same "subset dressed as the whole" the
+  /// card-payment list was fixed for. A merchant with 300 payments read a total that
+  /// was only the newest 200. Same window and same live-message test as [transactions],
+  /// so the number in the header describes the same rows the tile that opened it counted.
+  Future<({int count, double total})> filteredTotals({
+    int? sinceMs,
+    String? category,
+    String? merchant,
+  }) async {
+    final List<String> conditions = <String>[];
+    final List<Object?> args = <Object?>[];
+    if (sinceMs != null) {
+      conditions.add('t.occurred_at >= ?');
+      args.add(sinceMs);
+    }
+    if (category != null) {
+      conditions.add("COALESCE(t.category, 'other') = ?");
+      args.add(category);
+    }
+    if (merchant != null) {
+      conditions.add("COALESCE(t.merchant, 'Unknown') = ?");
+      args.add(merchant);
+    }
+    final String where = conditions.isEmpty
+        ? 'WHERE m.deleted = 0 AND m.blocked = 0'
+        : 'WHERE ${conditions.join(' AND ')} AND m.deleted = 0 AND m.blocked = 0';
+    final List<Map<String, Object?>> rows = await _db.rawQuery(
+      'SELECT COUNT(*) AS n, COALESCE(SUM(t.amount), 0) AS total'
+      '  FROM transactions t JOIN messages m ON m.id = t.message_id'
+      ' $where',
+      args,
+    );
+    return (
+      count: (rows.first['n'] as num?)?.toInt() ?? 0,
+      total: (rows.first['total'] as num?)?.toDouble() ?? 0,
+    );
+  }
+
   /// Every money movement of one kind, for the drill-down behind a total.
   ///
   /// "Paid to cards ₹4,02,280" is a number you cannot argue with until you can see
