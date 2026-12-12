@@ -136,14 +136,33 @@ After all three: **6 cards, every one with a number, total ₹69,748.55.** The d
 
 What still does not hold, stated plainly:
 
-- **The `unaccounted` flag is gone.** Nothing sets it now, and `cardIsUnaccounted` /
-  `kUnattributed` / `unaccountedExplanation` remain but are unreachable. The honest answer to
-  "this row's bill and payments are not one card" turned out to be *do not draw the row*, not
-  *draw it differently*. They should be deleted once nothing imports them.
-- **A repayment nobody can place is not shown anywhere.** `slice|null` keeps ₹60,473.69 of
-  slice repayments and no bill. They are still in `card_payments` and still open from their
-  statements, but no tile counts them — so the slice card's outstanding may read higher than
-  the owner actually owes.
+- **₹1,48,861.88 of repayments are recorded but no tile carries them.** Measured on the
+  owner's backup: 174 `card_payments` rows (slice 169 / ₹1,40,408.88, icici 4 / ₹8,000.00,
+  rbl 1 / ₹453.00) sit on card rows with no number, so `cardCycles` draws nothing for them.
+  **0 of them duplicate a payment on a drawn card** — none of the ₹1,48,861.88 is
+  double-counted, all of it is counted by nothing. The Cards list now states the count and
+  the total in one sentence (`unattributedPaymentsLine`), which is the fix; *placing* them
+  is not, and cannot honestly be: **0 of the 178** undrawn repayments name a card number in
+  their own body. They read "Repayment of Rs.200 received for the slice credit card", full
+  stop. Any rule that moves them is inventing evidence.
+- **The brief's placement rule would have made it worse.** "Fold onto the issuer's single
+  drawn card" fires for *no* issuer here — icici and slice both have two drawn cards — and
+  where it would have fired it would have been wrong: the numberless slice row's November
+  repayments are ₹86,732.63 against `8877`'s ₹7,059.25 bill, so folding them there prints
+  **−₹79,673.38**, the exact bug three migrations removed.
+- **A tile shows one cycle, so earlier repayments are on no tile by design.** The honest
+  accounting is a decomposition, not a sum: ₹1,09,806.90 on current tiles + ₹1,94,863.51 on
+  drawn cards in earlier cycles + ₹1,48,861.88 stated = **₹4,53,532.29**, every row. The
+  real-backup test asserts this exact identity.
+- **Six identical ₹200 slice SMS within 38 seconds are treated as six repayments.** Measured
+  from the backup's own `external_id`s (`sms_11964`–`sms_11969`, 01:57 to 02:57 UTC on
+  13-Nov): six separate messages, not one message arriving six times. They look like a
+  duplicate blast, but nothing in the data says so, and deleting real repayments is worse
+  than counting them.
+- **`unaccounted`, `cardIsUnaccounted`, `kUnattributed` and `unaccountedExplanation` are
+  deleted.** The flag could never be set, so the sentence it guarded was unreachable while
+  the case it described happened 174 times. `unattributedPaymentsLine` + `unattributedPayments()`
+  replace them with a figure that actually prints.
 - **D2 changes 5 of 900 card messages**, and 2 of those are ambiguous: "Rs 1,005.40 sent from
   a/c xx1547 to ICICI Bank Credit Card Bill" now reads as an ICICI card movement (it is), but
   the debit left a *slice* account, so `cardPaymentsFor` will not find it under slice.

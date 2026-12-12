@@ -4014,8 +4014,7 @@ class Store {
       SELECT c.id, c.issuer, c.last4, c.label, c.cycle_day,
              b.cycle_key, b.due_amount, b.minimum_due, b.due_at,
              COALESCE(p.paid, 0) AS paid,
-             COALESCE(b.due_amount, 0) - COALESCE(p.paid, 0) AS outstanding,
-             0 AS unaccounted
+             COALESCE(b.due_amount, 0) - COALESCE(p.paid, 0) AS outstanding
         FROM cards c
         LEFT JOIN card_bills b
                ON b.card_id = c.id
@@ -4054,6 +4053,35 @@ class Store {
       'ORDER BY b.cycle_key DESC',
       <Object?>[cardId],
     );
+  }
+
+  /// What the Cards list states about repayments no tile can carry.
+  ///
+  /// A repayment is invisible when the card row it landed on has no number the app
+  /// can show — `slice|null`, `icici|null`, `rbl|null` in the owner's backup. Measured
+  /// there before this method existed: 174 repayments worth ₹1,48,861.88 sat on rows
+  /// `cardCycles` does not draw, and a screen that omits money does not read as
+  /// *incomplete*, it reads as **owing more than you do**. `slice 0098` is the
+  /// clearest case — it showed ₹14,706.90 paid while its issuer's other repayments sat
+  /// on a row nothing drew.
+  ///
+  /// Returns null when there is nothing to say, so the caller prints no sentence at
+  /// all rather than "0 repayments".
+  ///
+  /// Deliberately one statement for the whole list and not a per-tile number: `rbl`
+  /// has money but no drawn card, so a per-tile line would drop it — the same silence
+  /// in a smaller place.
+  Future<({int count, double total})?> unattributedPayments() async {
+    final List<Map<String, Object?>> rows = await _db.rawQuery('''
+      SELECT COUNT(*) AS n, COALESCE(SUM(p.amount), 0) AS total
+        FROM card_payments p JOIN cards c ON c.id = p.card_id
+       WHERE COALESCE(c.last4, '') = ''
+         AND ${_Live.childIsLive('p')}
+         AND ${_kPaymentOwnsCash('p')}
+    ''');
+    final int n = (rows.first['n'] as num?)?.toInt() ?? 0;
+    if (n == 0) return null;
+    return (count: n, total: (rows.first['total'] as num?)?.toDouble() ?? 0);
   }
 
   /// Repayments for one cycle, for the card detail screen.

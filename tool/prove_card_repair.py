@@ -116,30 +116,31 @@ PROOFS = [
         RESTORE,
         "a restore runs the repair, not just the version bump",
     ),
-    (
-        SCREEN,
-        "a negative outstanding is never printed",
-        "bool cardIsUnaccounted(Map<String, Object?> row) =>\n"
-        "    ((row['unaccounted'] as num?) ?? 0) != 0;\n",
-        "bool cardIsUnaccounted(Map<String, Object?> row) => false;\n",
-        UNIT,
-        'the screen says unattributed instead of "the bank owes me"',
-    ),
-    (
-        SCREEN,
-        "the detail page explains instead of printing a figure",
-        "String unaccountedExplanation(double due, double paid, {bool hidden = false}) =>\n"
-        "    'Statements and repayments for this card arrived without a card number, and '\n"
-        "    'they do not add up to one card. ${moneyMaybe(paid, hidden: hidden)} of '\n"
-        "    'repayments and ${moneyMaybe(due, hidden: hidden)} of statement are recorded, '\n"
-        "    'so no single amount due is shown. Open the statements below to see which card '\n"
-        "    'each belongs to.';\n",
-        "String unaccountedExplanation(double due, double paid, {bool hidden = false}) =>\n"
-        "    moneyMaybe(due - paid, hidden: hidden);\n",
-        UNIT,
-        "the detail page explains instead of printing a figure",
-    ),
 
+    (
+        STORE,
+        "a repayment nobody can place is stated, not silently dropped",
+        "    final int n = (rows.first['n'] as num?)?.toInt() ?? 0;\n"
+        "    if (n == 0) return null;\n"
+        "    return (count: n, total: (rows.first['total'] as num?)?.toDouble() ?? 0);\n",
+        "    final int n = (rows.first['n'] as num?)?.toInt() ?? 0;\n"
+        "    if (n >= 0) return null;\n"
+        "    return (count: n, total: (rows.first['total'] as num?)?.toDouble() ?? 0);\n",
+        DEBT,
+        "draws no debt twice and no card without a number",
+    ),
+    (
+        SCREEN,
+        "the screen says the unmatched money in words",
+        "  final String amount = moneyMaybe(total, hidden: hidden);\n"
+        "  final String noun = count == 1 ? 'repayment' : 'repayments';\n"
+        "  return '$count $noun worth $amount could not be matched to a card: the message '\n",
+        "  final String amount = moneyMaybe(total, hidden: hidden);\n"
+        "  final String noun = count == 1 ? 'repayment' : 'repayments';\n"
+        "  return '$count $noun were matched: the message '\n",
+        UNIT,
+        "a repayment the tiles cannot carry is stated, with its figure",
+    ),
 ]
 
 

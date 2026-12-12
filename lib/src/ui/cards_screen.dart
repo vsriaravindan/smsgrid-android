@@ -31,26 +31,24 @@ import 'shell.dart';
 /// been announced. One constant so the list and the detail page cannot drift.
 const String kAwaitsNextCycle = 'New cycle — statement awaited';
 
-/// What a card says when its bill and its payments cannot be the same card's.
+/// What the Cards list says about repayments no tile above it can carry.
 ///
-/// This only arises for a card the app cannot name: a numberless alert whose
-/// bills and repayments came from more than one real card. The alternative was
-/// printing `due − paid`, which went below zero and read "the bank owes me".
-const String kUnattributed = 'Unattributed — see statements';
-
-/// The one sentence a detail page says instead of a figure it cannot stand behind.
+/// A repayment lands on a card *row*, and a row with no number is not drawn as a
+/// card (see `cardCycles`). That leaves money in the database that no tile shows, and
+/// a screen which omits money does not read as incomplete — it reads as **owing
+/// more than you do**. The owner's backup had 174 such repayments worth ₹1,48,861.88.
 ///
-/// It names both numbers it was given, because they are the owner's real data and
-/// hiding them is how the row stayed wrong: ₹97,818.62 of repayments against a
-/// ₹32,975.40 bill reads as "the bank owes me ₹64,843.22" whenever the two are
-/// subtracted. Saying what arrived and what is left is honest; subtracting them is
-/// not, because they belong to different cards.
-String unaccountedExplanation(double due, double paid, {bool hidden = false}) =>
-    'Statements and repayments for this card arrived without a card number, and '
-    'they do not add up to one card. ${moneyMaybe(paid, hidden: hidden)} of '
-    'repayments and ${moneyMaybe(due, hidden: hidden)} of statement are recorded, '
-    'so no single amount due is shown. Open the statements below to see which card '
-    'each belongs to.';
+/// One sentence for the whole list rather than a number on each tile: `rbl` has
+/// repayments and no drawn card at all, so a per-tile line would drop exactly the case
+/// it was added for. The figure and the count both come from the store, which counts
+/// the same live, cash-owning rows the tiles do, so the two cannot drift.
+String unattributedPaymentsLine(int count, double total, {bool hidden = false}) {
+  final String amount = moneyMaybe(total, hidden: hidden);
+  final String noun = count == 1 ? 'repayment' : 'repayments';
+  return '$count $noun worth $amount could not be matched to a card: the message '
+      'that announced it named no card number, and more than one card at that bank '
+      'fits. They are recorded and open from the statements below.';
+}
 
 /// The card's full name: "ICICI · 5005 · Amazon Pay".
 ///
@@ -129,14 +127,7 @@ String cardHeadline(
   int nowMs, {
   bool hidden = false,
 }) {
-  if (!cardHasBill(row)) {
-    // A name we cannot put to a bill is not "no bill yet": it is money we cannot
-    // attribute. The other order printed "No bill yet" over ₹97,818.62 of
-    // repayments nobody could place.
-    if (cardIsUnaccounted(row)) return kUnattributed;
-    return 'No bill yet';
-  }
-  if (cardIsUnaccounted(row)) return kUnattributed;
+  if (!cardHasBill(row)) return 'No bill yet';
   if (cardAwaitsNextCycle(row, nowMs)) return kAwaitsNextCycle;
   final double outstanding = outstandingOf(row);
   if (outstanding > 0.005) {
@@ -244,6 +235,7 @@ class CardsScreen extends StatefulWidget {
 
 class _CardsScreenState extends State<CardsScreen> {
   List<Map<String, Object?>> _cards = <Map<String, Object?>>[];
+  ({int count, double total})? _unattributed;
   bool _loading = true;
 
   @override
@@ -255,9 +247,12 @@ class _CardsScreenState extends State<CardsScreen> {
   Future<void> _load() async {
     final List<Map<String, Object?>> rows = await widget.state.store
         .cardCycles();
+    final ({int count, double total})? unmatched =
+        await widget.state.store.unattributedPayments();
     if (!mounted) return;
     setState(() {
       _cards = rows;
+      _unattributed = unmatched;
       _loading = false;
     });
   }
@@ -314,10 +309,32 @@ class _CardsScreenState extends State<CardsScreen> {
                     ? _EmptyState(skin: skin)
                     : ListView.separated(
                         padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
-                        itemCount: _cards.length,
+                        // One extra entry for the unmatched-repayment statement, so it
+                        // sits under the last tile rather than over the first — it is a
+                        // footnote about money the tiles above it cannot carry, not a
+                        // card.
+                        itemCount: _cards.length + (_unattributed == null ? 0 : 1),
                         separatorBuilder: (BuildContext _, int _) =>
                             const SizedBox(height: 12),
                         itemBuilder: (BuildContext context, int i) {
+                          if (i == _cards.length) {
+                            final ({int count, double total}) u = _unattributed!;
+                            return Padding(
+                              padding: const EdgeInsets.fromLTRB(2, 6, 2, 0),
+                              child: Text(
+                                unattributedPaymentsLine(
+                                  u.count,
+                                  u.total,
+                                  hidden: widget.state.numbersHidden,
+                                ),
+                                style: Typo.body(
+                                  skin.textFaint,
+                                  size: 11.5,
+                                  height: 1.45,
+                                ),
+                              ),
+                            );
+                          }
                           return _CardCycleTile(
                             row: _cards[i],
                             state: widget.state,
@@ -680,7 +697,6 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
     final double due = ((r['due_amount'] as num?) ?? 0).toDouble();
     final double paid = ((r['paid'] as num?) ?? 0).toDouble();
     final double outstanding = outstandingOf(r);
-    final bool unaccounted = cardIsUnaccounted(r);
     final double? minimum = (r['minimum_due'] as num?)?.toDouble();
     final int? dueAt = (r['due_at'] as num?)?.toInt();
     final int? cycleDay = (r['cycle_day'] as num?)?.toInt();
@@ -727,9 +743,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                           Text(
                             awaits
                                 ? 'STATUS'
-                                : (unaccounted
-                                      ? 'STATEMENTS'
-                                      : (hasBill ? 'OUTSTANDING' : 'NO STATEMENT')),
+                                : (hasBill ? 'OUTSTANDING' : 'NO STATEMENT'),
                             style: Typo.label(skin.textFaint),
                           ),
                           const SizedBox(height: 4),
@@ -742,11 +756,6 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                             Text(
                               'No bill yet',
                               style: Typo.hero(skin.textDim, size: 30),
-                            )
-                          else if (unaccounted)
-                            Text(
-                              kUnattributed,
-                              style: Typo.title(skin.accent, size: 20),
                             )
                           else
                             Text(
@@ -787,16 +796,6 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                               ),
                             )
                           else ...<Widget>[
-                            if (unaccounted)
-                              Text(
-                                unaccountedExplanation(due, paid, hidden: hidden),
-                                style: Typo.body(
-                                  skin.textFaint,
-                                  size: 11.5,
-                                  height: 1.45,
-                                ),
-                              )
-                            else ...<Widget>[
                             if (due > 0) ...<Widget>[
                               ClipRRect(
                                 borderRadius: BorderRadius.circular(6),
@@ -839,7 +838,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                                   value: moneyMaybe(due, hidden: hidden),
                                   skin: skin,
                                 ),
-                                if (settled && !unaccounted)
+                                if (settled)
                                   _Meta(
                                     label: 'status',
                                     value: 'settled',
@@ -848,7 +847,6 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                                   ),
                               ],
                             ),
-                            ],
                           ],
                         ],
                       ),

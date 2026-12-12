@@ -27,6 +27,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:smsgrid/src/core/cards.dart';
+import 'package:smsgrid/src/core/rules.dart';
 import 'package:smsgrid/src/data/store.dart';
 import 'package:smsgrid/src/ui/cards_screen.dart';
 
@@ -36,6 +37,7 @@ const String kCorpusPath = String.fromEnvironment(
 );
 
 int _seq = 0;
+late RulesEngine engine;
 
 Future<Store> freshStore() async {
   final String path =
@@ -52,11 +54,33 @@ Future<Store> freshStore() async {
 
 const int kOct15 = 1792000000000;
 const int kNov01 = 1793461800000;
+const int kNov02 = 1793548200000;
+const int kNov30 = 1795967400000;
+
+/// Ingest one message the way the phone does, so the write path — not a hand-built
+/// row — is what the test exercises.
+Future<void> add(
+  Store store,
+  String sender,
+  String body,
+  int at, {
+  String? id,
+}) async {
+  await store.ingest(
+    externalId: id ?? 'd_${body.hashCode}_$at',
+    sender: sender,
+    body: body,
+    receivedAt: at,
+    engine: engine,
+  );
+}
 
 void main() {
   setUpAll(() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
+    engine = RulesEngine.fromJsonString(
+        File('assets/rules.json').readAsStringSync());
   });
 
   group('D2: the issuer named in the body outranks a relayer', () {
@@ -231,6 +255,76 @@ void main() {
     });
   });
 
+
+  // A repayment that cannot be shown is money the owner thinks they still owe.
+  // Measured on their backup before this rule existed: 174 repayments worth
+  // ₹1,48,861.88 sat on rows no tile draws, and 0 of them duplicated a counted row.
+  group('a repayment goes where the evidence puts it', () {
+    test('no repayment is moved on a guess, and none is lost', () async {
+      // MEASURED, and the reason this group has no "moves onto" test: across the
+      // owner's 178 undrawn repayments, **zero** name a card number in their own
+      // body. Every one reads "Repayment of Rs.200 received for the slice credit
+      // card" or "ICICI Credit card bill payment of Rs. 2,000 was successful" — no
+      // tail. So any rule that moves them is inventing evidence, and a code path
+      // that only fires on invented evidence is the `unaccounted` flag again.
+      //
+      // What must hold instead: the money stays exactly once, and the cards the
+      // owner can see never read as a debt larger than their bill.
+      final Store store = await freshStore();
+      await add(store, 'JM-ICICIT-S',
+          'Hi SRI, ICICI Credit card bill ready for credit card 5005. Total due '
+          'Rs. 95,818.62 by 30-11-2026.', kNov01);
+      await add(store, 'JD-KOTAKD-S',
+          'Hi SRI, ICICI Credit card bill ready for credit card 2000. Total due '
+          'Rs. 32,975.40 by 20-11-2026.', kNov01);
+      await add(store, 'JD-KOTAKD-S',
+          'Hi SRI, ICICI Credit card bill payment of Rs. 2,000 was successful! '
+          'Thank you.', kNov02);
+
+      await store.repairNumberlessCards();
+
+      final List<Map<String, Object?>> all = await store.db.rawQuery(
+          'SELECT COALESCE(SUM(amount), 0) AS t, COUNT(*) AS n FROM card_payments');
+      expect((all.first['t']! as num).toDouble(), 2000.0,
+          reason: 'one movement, recorded once');
+      expect((all.first['n']! as num).toInt(), 1);
+
+      for (final Map<String, Object?> r in await store.cardCycles()) {
+        expect(outstandingOf(r), greaterThanOrEqualTo(-0.005),
+            reason: 'no tile may read as the bank owing money');
+      }
+    });
+
+    test('a tail with no card row is no evidence either: no card is invented', () async {
+      // `cards` is UNIQUE on (issuer, last4), so "two rows share a tail" cannot
+      // happen — the ambiguity that does happen is a repayment naming a tail the app
+      // has never seen a bill for. Minting a card from a repayment would put a debt
+      // tile on screen with no statement behind it, so the money stays stated.
+      final Store store = await freshStore();
+      await add(store, 'JM-ICICIT-S',
+          'Hi SRI, ICICI Credit card bill ready for credit card 5005. Total due '
+          'Rs. 1,000.00 by 30-11-2026.', kNov01);
+      await add(store, 'JD-KOTAKD-S',
+          'Hi SRI, ICICI Credit card bill payment of Rs. 2,000 was successful!',
+          kNov02);
+      final int before = (await store.db.query('cards')).length;
+      await store.repairNumberlessCards();
+      expect((await store.db.query('cards')).length, lessThanOrEqualTo(before),
+          reason: 'a repayment never mints a card');
+      // `ensureCard` folds a numberless "towards ICICI Credit Card payment" onto the
+      // one ICICI card the owner has, which is the right answer here and is why
+      // nothing is left over to state. Either way the money is on a card the screen
+      // draws, and it is counted once.
+      final ({int count, double total})? stated =
+          await store.unattributedPayments();
+      final List<Map<String, Object?>> total = await store.db.rawQuery(
+          'SELECT COALESCE(SUM(amount), 0) AS t FROM card_payments');
+      expect((total.first['t']! as num).toDouble(), 2000.0);
+      expect((stated?.total ?? 0), lessThanOrEqualTo(2000.0),
+          reason: 'stated is a subset, never a duplicate');
+    });
+  });
+
   // The brief's own requirement: one run against the real backup, asserting the
   // total and that no two rows share (issuer, cycle, amount).
   group('the owner\'s real backup', () {
@@ -275,6 +369,66 @@ void main() {
         HAVING COUNT(*) > 1
       ''');
       expect(bills, isEmpty, reason: 'one statement stored twice: $bills');
+
+      // The invariant the whole change exists for: no repayment is invisible.
+      //
+      // It cannot be "drawn tiles' paid == sum(card_payments)". A tile shows *one*
+      // cycle, so a card's earlier repayments are legitimately on no tile — measured
+      // on this backup, 83 repayments worth ₹1,94,863.51 sit on drawn cards in earlier
+      // cycles. The honest statement is a decomposition, and it must be exact:
+      //
+      //   current-cycle paid on drawn tiles
+      // + earlier-cycle repayments on drawn cards
+      // + repayments no tile can carry (stated in words on the screen)
+      // = every row in card_payments
+      final List<Map<String, Object?>> all = await store.db.rawQuery(
+          'SELECT SUM(amount) AS t, COUNT(*) AS n FROM card_payments');
+      final double allTotal = (all.first['t']! as num).toDouble();
+      final int allCount = (all.first['n']! as num).toInt();
+
+      final Set<int> drawnIds = <int>{
+        for (final Map<String, Object?> r in cycles) (r['id']! as num).toInt(),
+      };
+      final Map<int, String> drawnCycle = <int, String>{
+        for (final Map<String, Object?> r in cycles)
+          (r['id']! as num).toInt(): '${r['cycle_key']}',
+      };
+      double onTileNow = 0;
+      double drawnEarlier = 0;
+      for (final Map<String, Object?> r in await store.db
+          .rawQuery('SELECT p.amount AS amount, p.cycle_key AS cycle, '
+              'p.card_id AS card FROM card_payments p')) {
+        final int card = (r['card']! as num).toInt();
+        if (!drawnIds.contains(card)) continue;
+        final double amt = (r['amount']! as num).toDouble();
+        if ('${r['cycle']}' == drawnCycle[card]) {
+          onTileNow += amt;
+        } else {
+          drawnEarlier += amt;
+        }
+      }
+      final ({int count, double total})? stated =
+          await store.unattributedPayments();
+      final double statedTotal = stated?.total ?? 0;
+      final int statedCount = stated?.count ?? 0;
+
+      expect(onTileNow + drawnEarlier + statedTotal, closeTo(allTotal, 0.01),
+          reason: 'every repayment is on a tile or stated: '
+              '${onTileNow.toStringAsFixed(2)} + '
+              '${drawnEarlier.toStringAsFixed(2)} + '
+              '${statedTotal.toStringAsFixed(2)} != ${allTotal.toStringAsFixed(2)}');
+      // The count and the total describe the same rows: whatever is not on a drawn
+      // card at all is the set the sentence counts.
+      final List<Map<String, Object?>> drawnPay = await store.db.rawQuery(
+          'SELECT COUNT(*) AS n FROM card_payments p '
+          'WHERE p.card_id IN (${drawnIds.join(",")})');
+      final int drawnPayCount = (drawnPay.first['n']! as num).toInt();
+      expect(statedCount, allCount - drawnPayCount,
+          reason: 'the stated count is exactly the rows on undrawn cards');
+
+      // The money that used to be invisible, now stated.
+      expect(statedTotal, closeTo(148861.88, 0.05));
+      expect(statedCount, 174);
 
       // The figures the owner is shown, after the repair.
       final double total = cycles.fold<double>(

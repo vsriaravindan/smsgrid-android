@@ -307,9 +307,12 @@ void main() {
   });
 
   group('a card row never reports a negative outstanding', () {
-    test('the screen says unattributed instead of "the bank owes me"', () async {
+    test('the figure is clamped, and the row is not drawn at all', () async {
       // Built by hand on purpose: this is the state the shipped 1.8.0 produced, and
-      // the guard must hold even if a future ingest path writes it again.
+      // the clamp must hold even if a future ingest path writes it again. What is no
+      // longer true is that such a row gets a *label* — a debt that cannot exist is
+      // proof the row is not one card, and a card with no number is not a card the
+      // owner holds, so `cardCycles` does not draw it.
       final Map<String, Object?> row = <String, Object?>{
         'id': 8,
         'issuer': 'icici',
@@ -318,26 +321,34 @@ void main() {
         'due_amount': 32975.40,
         'paid': 97818.62,
         'outstanding': -64843.22,
-        'unaccounted': 1,
       };
       expect(outstandingOf(row), 0.0, reason: 'a debt cannot be negative');
-      expect(cardIsUnaccounted(row), isTrue);
-      expect(cardHeadline(row, kNov30), kUnattributed);
       expect(cardHeadline(row, kNov30), isNot(contains('−')));
     });
 
-    test('the detail page explains instead of printing a figure', () async {
-      // The clamped ₹0 is not the debt either. A page that shows "₹0" over
-      // ₹97,818.62 of repayments is the same lie in the other direction, so both
-      // real numbers are named and no figure is subtracted.
-      final String text = unaccountedExplanation(32975.40, 97818.62);
-      expect(text, contains('97,818.62'));
-      expect(text, contains('32,975.40'));
-      expect(text, isNot(contains('64,843')));
-      expect(text, isNot(contains('−')));
+    test('a repayment the tiles cannot carry is stated, with its figure', () {
+      // The flag this replaced could never be set — nothing set it, so the sentence it
+      // guarded was unreachable while the case it described happened 174 times. This
+      // is the sentence that actually prints, and it names the money.
+      final String one = unattributedPaymentsLine(1, 453.00);
+      expect(one, contains('1 repayment'));
+      expect(one, contains('₹453'),
+          reason: 'whole rupees print without a trailing .00, as everywhere else');
+      expect(one, contains('could not be matched to a card'));
+
+      final String many = unattributedPaymentsLine(169, 140408.88);
+      expect(many, contains('169 repayments'));
+      expect(many, contains('1,40,408.88'),
+          reason: 'the owner reads lakhs, in their own grouping');
+      expect(many, isNot(contains('−')),
+          reason: 'money recorded, never subtracted from a bill');
     });
 
-    test('the shipped query flags such a row', () async {
+    test('the statement counts exactly what the tiles leave out', () async {
+      // The invariant, at the store: every repayment is on a drawn tile's `paid` or in
+      // the stated unmatched total, and nothing is counted twice. A tile only shows
+      // its current cycle, so earlier cycles are excluded from the tile side on
+      // purpose — see the real-backup test in card_debt_test.dart.
       final Store store = await freshStore();
       await add(store, 'JM-ICICIT-S',
           'Hi SRI, ICICI Credit card bill ready for credit card 5005. Total due '
@@ -345,51 +356,27 @@ void main() {
       await add(store, 'JD-KOTAKD-S',
           'Hi SRI, ICICI Credit card bill ready for credit card 2000. Total due '
           'Rs. 32,975.40 by 20-11-2026.', kNov01);
-      // A repayment nobody can attribute, larger than the bill on the numberless
-      // row. It lands on `icici|null`, whose bill is refused, so the row must read
-      // unattributed rather than a debt.
-      await add(store, 'JX-KOTAKB-S',
-          'Hi SRI, ICICI Credit card bill payment of Rs. 97,818.62 was successful! '
-          'T&C -Kotak811', kNov20);
+      // A numberless slice repayment: no card of that issuer is drawn, so it can only
+      // ever be stated.
+      await add(store, 'JD-SLCBNK-T',
+          'Repayment of Rs. 2,000 received for the slice credit card. The amount has '
+          'been credited to your card account - slice', kNov01);
 
-      final List<Map<String, Object?>> rows = await store.cardCycles();
-      final List<Map<String, Object?>> negatives = rows
-          .where((Map<String, Object?> r) =>
-              ((r['outstanding'] as num?) ?? 0).toDouble() < -0.005)
-          .toList();
-      expect(negatives, isEmpty, reason: 'no row may report a negative debt');
+      final ({int count, double total})? stated =
+          await store.unattributedPayments();
+      expect(stated, isNotNull);
+      expect(stated!.count, 1);
+      expect(stated.total, closeTo(2000.0, 0.005));
     });
-  });
 
-  group('the repair is idempotent', () {
-    test('running it twice moves nothing', () async {
+    test('nothing to state means no sentence', () async {
+      // A screen that says "0 repayments unmatched" over a card list is noise, and it
+      // would make the honest case look like a defect the first time it appeared.
       final Store store = await freshStore();
       await add(store, 'JM-ICICIT-S',
           'Hi SRI, ICICI Credit card bill ready for credit card 5005. Total due '
           'Rs. 95,818.62 by 30-11-2026.', kNov01);
-      await add(store, 'JD-KOTAKD-S',
-          'Hi SRI, ICICI Credit card bill ready for credit card 2000. Total due '
-          'Rs. 32,975.40 by 20-11-2026.', kNov01);
-      await add(store, 'JX-KOTAKB-S',
-          'Bill of INR 51527.95 for ICICI Credit card has been generated.', kNov05);
-
-      Future<String> fingerprint() async {
-        final List<Map<String, Object?>> cards =
-            await store.db.query('cards', orderBy: 'id');
-        final List<Map<String, Object?>> bills =
-            await store.db.query('card_bills', orderBy: 'id');
-        final List<Map<String, Object?>> pays =
-            await store.db.query('card_payments', orderBy: 'id');
-        return '$cards|$bills|$pays';
-      }
-
-      // Run it once first, so the fingerprint is of a state the repair has already
-      // settled: an empty numberless row is residue it is right to delete, and the
-      // point of this test is that a *second* run moves nothing.
-      await store.repairNumberlessCards();
-      final String once = await fingerprint();
-      await store.repairNumberlessCards();
-      expect(await fingerprint(), once, reason: 'a second run must find nothing to do');
+      expect(await store.unattributedPayments(), isNull);
     });
   });
 }
