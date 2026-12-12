@@ -254,6 +254,10 @@ int? parseDurationMs(String text) {
 final RegExp _otpContext = RegExp(
   r'\b(?:otp|o\.t\.p|one[\s-]?time[\s-]?(?:pass(?:word|code)?|password)|'
   r'verification code|verification number|security code|passcode|auth(?:entication)? code|'
+  // A bare "password" is a context word because banks write the code *first*:
+  // "<#> DON'T SHARE: 6686 is the Password for your Ola Cabs Account". Without
+  // it the digit sits outside every window and no code is extracted at all.
+  r'password|'
   r'code)\b',
   caseSensitive: false,
 );
@@ -286,9 +290,58 @@ bool _codeIsPlausible(String token, String text, int start, int end) {
   return true;
 }
 
-/// OTP-ish codes with purpose and expiry. Scam messages are skipped entirely.
+/// Bodies shaped like a scam lure: an offer of money or a threat of closure,
+/// plus a demand to hand something over.
+///
+/// This is deliberately *not* "everything the classifier called spam". Urgency
+/// and the category are independent axes — the owner's corpus has OTPs filed
+/// under transaction, order, promotion and spam alike — and gating code
+/// extraction on the category meant a real OTP from a sender the classifier
+/// happened to dislike produced no `codes` row at all, so it could never rank
+/// critical. What actually must not happen is offering a copy-able code out of a
+/// message that is trying to steal one, and that is a property of the words, not
+/// of the category.
+final List<RegExp> _scamLures = <RegExp>[
+  RegExp(r'\b(?:you have won|you won|congratulations you|winner|lucky draw|lottery|jackpot|prize money)\b',
+      caseSensitive: false),
+  RegExp(r'\b(?:claim|verify)\b.{0,40}\b(?:code|prize|reward)\b', caseSensitive: false),
+  RegExp(r'\b(?:kyc|pan)\b.{0,60}\b(?:blocked|suspend|expire|pending)\b', caseSensitive: false),
+  // A demand to hand a code over. The lookbehinds matter: "DO NOT SHARE this
+  // OTP" is a bank protecting the owner, and matching it as a lure was hiding
+  // every genuine bank OTP from the code banner — the exact opposite of the job.
+  RegExp(
+      r"""(?<!do not )(?<!don't )(?<!never )(?<!not to )\b(?:share|send)\s+(?:the\s+|your\s+|this\s+)?(?:otp|pin|password|code)\b""",
+      caseSensitive: false),
+];
+
+/// True when [body] reads as an attempt to obtain a code rather than to deliver
+/// one. Used to keep a scam's digits out of the copyable-code banner.
+bool looksLikeScam(String body) {
+  if (body.isEmpty) return false;
+  int hits = 0;
+  for (final RegExp lure in _scamLures) {
+    if (lure.hasMatch(body)) hits++;
+  }
+  return hits > 0;
+}
+
+/// OTP-ish codes with purpose and expiry.
+///
+/// A code is extracted whenever the message carries one — *including* from a
+/// message the classifier filed as spam, because urgency and category are
+/// independent axes (the owner's corpus files OTPs under transaction, order,
+/// promotion and spam alike) and gating on the category meant a real OTP from a
+/// sender the classifier disliked produced no `codes` row at all, so it could
+/// never rank critical. What must not happen is offering a copyable code out of a
+/// message that is trying to steal one, and that needs both signals: the message
+/// reads as a scam lure *and* the classifier already considers it spam.
+///
+/// Both, not either: Amazon's "Share the OTP only at the time of delivery" is a
+/// delivery OTP the owner must be able to copy, and it names sharing without
+/// being theft.
 List<CodeEntity> extractCodes(String body, {required int nowMs, String? category}) {
-  if (body.isEmpty || category == 'spam') return <CodeEntity>[];
+  if (body.isEmpty) return <CodeEntity>[];
+  if (category == 'spam' && looksLikeScam(body)) return <CodeEntity>[];
   final List<RegExpMatch> contexts = _otpContext.allMatches(body).toList();
   if (contexts.isEmpty) return <CodeEntity>[];
 
@@ -798,6 +851,10 @@ Entities extract(String body, {String category = 'personal', required int nowMs}
   Reminder? reminder;
   Delivery? delivery;
 
+  // The money/delivery/reminder extractors stay gated on the category: a scam's
+  // "Rs 25,00,000" is not a transaction in the owner's passbook. Codes are not:
+  // a real OTP can arrive from a sender the classifier dislikes, and it is still
+  // a code the owner must type. See [extractCodes].
   if (category != 'spam') {
     try {
       transaction = extractTransaction(body, nowMs: nowMs);

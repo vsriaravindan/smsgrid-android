@@ -308,9 +308,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         state.isDefaultSmsApp
                             ? 'New messages arrive here directly, and SMSGrid sends '
                               'and stores them.'
-                            : 'Set it as default to send and receive from SMSGrid. '
-                              'Android only offers apps that declare the full set of '
-                              'SMS components.',
+                            : 'SMSGrid asks on launch, like any SMS app. If the '
+                              'Android dialog did not appear, open Default apps and '
+                              'pick SMSGrid by hand — and if SMSGrid is not in that '
+                              'list at all, the install is damaged and needs '
+                              'reinstalling.',
                         style: Typo.body(skin.textFaint, size: 11.5, height: 1.45),
                       ),
                       if (!state.isDefaultSmsApp) ...<Widget>[

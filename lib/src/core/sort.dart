@@ -127,6 +127,15 @@ class RankSignals {
   bool get isMarketing => category == 'promotion' || category == 'spam';
 }
 
+/// How long an "out for delivery" alert stays worth a place at the top.
+///
+/// A courier's "out for delivery" is a claim about *today*. The owner's corpus
+/// still holds three of them 178, 179 and 205 days after the message arrived,
+/// and every one of them ranked `critical` forever — so a stale parcel from June
+/// outranked a live OTP, which is the opposite of what the tier is for. Two days
+/// is generous enough to survive a late-evening scan and the following morning.
+const int kParcelLiveMs = 2 * 24 * 60 * 60 * 1000;
+
 /// True when a message carries a code the user could still type in.
 bool hasLiveCode(RankSignals s, int nowMs) {
   final int? expires = s.codeExpiresAt;
@@ -144,7 +153,11 @@ bool isCritical(RankSignals s, int nowMs) {
       due <= nowMs + kCriticalHorizonMs) {
     return true;
   }
-  return s.parcelOutForDelivery;
+  // A parcel only counts while the courier's claim is still about today. See
+  // [kParcelLiveMs]: an unbounded "out for delivery" held the top tier for
+  // months and pushed live codes below it.
+  if (s.parcelOutForDelivery && s.receivedAt > nowMs - kParcelLiveMs) return true;
+  return false;
 }
 
 /// True when a pending reminder is past its date but still recent enough to rank.
@@ -246,6 +259,10 @@ String get rankSql {
       SELECT 1 FROM deliveries d
        WHERE d.message_id = messages.id AND d.status = 'out_for_delivery'
          AND messages.deleted = 0 AND messages.blocked = 0
+         -- A courier's "out for delivery" is a claim about today. Without the age
+         -- bound a parcel from five months ago kept the top tier forever and
+         -- outranked a live code. See kParcelLiveMs.
+         AND messages.received_at > ? - $kParcelLiveMs
     ) THEN ${RankTier.critical}
     WHEN EXISTS (
       SELECT 1 FROM reminders r

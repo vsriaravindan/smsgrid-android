@@ -72,6 +72,18 @@ class _SmsGridAppState extends State<SmsGridApp> with WidgetsBindingObserver {
   /// Permission is asked for *after* the explainer, never on launch: an app that
   /// demands SMS access before saying why gets denied, and on Android a
   /// permanent denial cannot be undone from inside the app.
+  ///
+  /// The SMS *role*, unlike the permission, is asked for on launch and without an
+  /// explainer of our own — because Android has one. Its dialog is the whole
+  /// explanation, it is what every SMS app shows, and the owner asked for exactly
+  /// this: "like other apps I want to show it automatically rather than manual
+  /// change". Before this the request had one caller, a button in Settings, so a
+  /// fresh install sat as a non-default SMS app indefinitely while Android routed
+  /// every new message to whatever app held the role.
+  ///
+  /// Offered once per launch at most ([AppState.offerDefaultSmsRole] enforces it),
+  /// only when the app is on screen, and never blocking: a decline leaves the app
+  /// working read-only with the Settings button as the manual fallback.
   Future<void> _start() async {
     await _state.boot();
     if (!mounted) return;
@@ -82,6 +94,15 @@ class _SmsGridAppState extends State<SmsGridApp> with WidgetsBindingObserver {
         _state.startWatching();
       } else if (!status.isPermanentlyDenied) {
         _state.showPermissionGate();
+      }
+      // After the first frame, so the system dialog is not competing with the
+      // app's own first paint, and so a phone that already holds the role costs
+      // one cheap check and no dialog.
+      if (mounted) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          unawaited(_state.offerDefaultSmsRole());
+        });
       }
     } on MissingPluginException {
       // No platform channels (tests, desktop). The permission screen offers the
@@ -252,6 +273,29 @@ class _PermissionScreen extends StatelessWidget {
                           : 'SMSGrid reads your texts so it can rank them: what needs you today at the top, the rest behind it. Codes are lifted out with a countdown, bank messages become a passbook, and bills become reminders that notify you a day early.',
                       style: Typo.body(skin.textDim, size: 14, height: 1.6),
                     ),
+                    // One line about the SMS role, and only when there is
+                    // something true to say. Android's own dialog has just been
+                    // shown; this is what to do if it was answered "no" or was
+                    // swallowed by an OEM skin. Never a wall of text, and never a
+                    // claim that the dialog appeared — this machine has no device.
+                    if (state.launchRoleNote.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 14),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Padding(
+                            padding: const EdgeInsets.only(top: 1.5),
+                            child: Icon(Icons.info_outline_rounded,
+                                size: 13, color: skin.textFaint),
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(state.launchRoleNote,
+                                style: Typo.body(skin.textFaint, size: 11.5, height: 1.45)),
+                          ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 22),
                     for (final (String, String) item in <(String, String)>[
                       ('Runs entirely on this phone', 'No account, no server, no telemetry'),

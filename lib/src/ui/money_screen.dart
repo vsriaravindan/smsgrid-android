@@ -9,6 +9,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
+import '../core/bank_names.dart';
 import '../core/cards.dart';
 import 'design.dart';
 import 'cards_screen.dart';
@@ -901,7 +902,12 @@ class _AccountRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final String raw = (row['account'] as String?)?.trim() ?? '';
-    final String name = raw.isEmpty ? 'Account' : raw;
+    // The bank and the last four, in that order — "Kotak ••1547". `label` is
+    // built by the store from the stored bank and tail; the fallbacks below only
+    // cover a row that predates the migration and somehow survived it.
+    final String name = (row['label'] as String?)?.trim().isNotEmpty == true
+        ? (row['label']! as String)
+        : accountLabel(bank: row['bank'] as String?, tail: raw);
     final int at = ((row['occurred_at'] as num?) ?? 0).toInt();
     final double balance = ((row['balance'] as num?) ?? 0).toDouble();
     return Column(

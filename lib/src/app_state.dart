@@ -15,6 +15,7 @@ import 'package:flutter/services.dart' show MissingPluginException, rootBundle;
 import 'package:local_auth/local_auth.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'core/role_outcome.dart';
 import 'core/rules.dart';
 import 'data/notifications.dart';
 import 'data/sms_bridge.dart';
@@ -232,8 +233,19 @@ class AppState extends ChangeNotifier {
     final String? sort = await store.getSetting(_kSortKey);
     sortMode = SortMode.values.firstWhere(
       (SortMode m) => m.name == sort,
+      // `smart` is the default for a fresh install: the app exists because a
+      // plain reverse chronology buries a live OTP under forty marketing blasts,
+      // and shipping a ranker nobody enables is shipping nothing. The owner said
+      // "u sorted almost good" while their install was on `newest` — the old
+      // default — so the ordering they judged was the one that does no ranking.
       orElse: () => SortMode.smart,
     );
+    // Written back rather than left absent, so the setting has a value the moment
+    // the owner opens Settings and so a restore that carries `sort_mode` never
+    // silently changes what they were looking at.
+    if (sort == null) {
+      await store.setSetting(_kSortKey, sortMode.name);
+    }
     notificationsEnabled = (await store.getSetting(_kNotifyKey)) != 'false';
     biometricLock = (await store.getSetting(kBiometricKey)) == '1';
     // A lock that cannot be satisfied would hide the balance forever, so it is
@@ -389,6 +401,109 @@ class AppState extends ChangeNotifier {
     return outcome;
   }
 
+  /// True once this launch has offered the role prompt.
+  ///
+  /// "Once per launch, at most" is the whole rule: a dialog that reappears while
+  /// the owner is reading a message is worse than no dialog, and Android refuses a
+  /// repeated request from the same activity anyway.
+  bool rolePromptedThisLaunch = false;
+
+  /// The outcome of the launch-time request, empty until it has run.
+  String launchRoleOutcome = '';
+
+  /// Ask to be the default SMS app because the app was *launched*, not tapped.
+  ///
+  /// Before this, `requestDefaultSmsApp` had exactly one caller — a button in
+  /// Settings — so a fresh install read the inbox, showed its permission screen
+  /// and then sat as a non-default SMS app indefinitely while Android routed every
+  /// new message elsewhere. The owner's words: "like other apps i want to show it
+  /// automatically rather than manual change."
+  ///
+  /// This is the standard, legitimate pattern: the request is user-initiated by
+  /// the app being on screen, it goes through the platform's own
+  /// `RoleManager.createRequestRoleIntent` (or `ACTION_CHANGE_DEFAULT` below
+  /// Android 10), and nothing attempts to grant the role silently — that is
+  /// impossible on Android and a policy violation besides.
+  ///
+  /// Returns the platform's outcome code, or an empty string when no prompt was
+  /// offered. [canAsk] is the caller's judgement that the screen is in a state
+  /// where a dialog makes sense (not mid-message, not already default); the
+  /// once-per-launch flag is enforced here so no caller can turn it into a loop.
+  Future<String> offerDefaultSmsRole({bool canAsk = true}) async {
+    if (rolePromptedThisLaunch) return '';
+    if (!isReady) return '';
+    if (!canAsk) return '';
+    // Re-read the role first: the owner may have granted it in Android settings
+    // since the last check, and asking then would be a dialog about nothing.
+    await refreshDefaultSmsApp();
+    if (isDefaultSmsApp) {
+      rolePromptedThisLaunch = true;
+      return '';
+    }
+    // Settlement below Android 10 has no role manager; `canRequestDefaultSmsApp`
+    // reports that, and `requestDefaultSmsApp` then falls through to the older
+    // change-app dialog, so the flag is only used to skip a phone that can do
+    // neither and would answer 'unsupported' every time.
+    rolePromptedThisLaunch = true;
+    final String outcome = await requestDefaultSmsApp();
+    launchRoleOutcome = outcome;
+    notifyListeners();
+    return outcome;
+  }
+
+  /// Refuse to ask again for the rest of this launch.
+  ///
+  /// Called when the owner answers the dialog: granted or declined, the answer
+  /// stands until the next launch. Named separately from the flag so the intent is
+  /// visible at the call site that reacts to the answer.
+  void settleRolePrompt() {
+    rolePromptedThisLaunch = true;
+  }
+
+  /// The sentence that belongs on the launch screen after the role prompt.
+  ///
+  /// One line, never a wall. Empty when there is nothing to say — already default,
+  /// or the owner has not been asked yet — because a healthy install should not
+  /// carry a status line about the role at all.
+  String get launchRoleNote {
+    if (isDefaultSmsApp) return '';
+    if (rolePromptedThisLaunch) {
+      // The owner answered and the app is still not the default. Say so once.
+      return 'Not the default SMS app yet — new messages keep going to '
+          '${currentDefaultSms.isEmpty || currentDefaultSms == 'none' ? 'another app' : prettySmsPackage(currentDefaultSms)}. '
+          'Settings → Messages has the button.';
+    }
+    return '';
+  }
+
+  /// True when the launch screen should say the role prompt did not appear.
+  ///
+  /// Some Android 13 skins (MIUI, Realme, ColorOS) swallow the role intent and
+  /// come back with nothing shown. `SmsRoles.requestRole` already reports which
+  /// path ran, so the screen can name the workaround instead of leaving the owner
+  /// with a dialog that never came.
+  bool get rolePromptSwallowedOnLaunch =>
+      !isDefaultSmsApp &&
+      launchRoleOutcome.isNotEmpty &&
+      (launchRoleOutcome.startsWith('role_error') ||
+          launchRoleOutcome.startsWith('change_dialog_no_role') ||
+          launchRoleOutcome.startsWith('role_unavailable') ||
+          launchRoleOutcome.startsWith('no_change_dialog') ||
+          launchRoleOutcome == 'unsupported');
+
+  /// What this app can claim about its own SMS role, in one line.
+  ///
+  /// Deliberately reports only what the platform said. There is no device on this
+  /// machine, so nothing here may imply the dialog was seen.
+  String get roleStatusSummary {
+    if (isDefaultSmsApp) return 'SMSGrid is the default SMS app.';
+    final String who = currentDefaultSms.isEmpty || currentDefaultSms == 'none'
+        ? 'no app at all'
+        : prettySmsPackage(currentDefaultSms);
+    if (launchRoleOutcome.isEmpty) return 'Android is using $who.';
+    return 'Android asked for the SMS app on launch: $launchRoleOutcome · using $who.';
+  }
+
   /// The owner came back from Android's "choose your SMS app" screen.
   ///
   /// This is the answer the button could never give before: the request returns
@@ -397,7 +512,14 @@ class AppState extends ChangeNotifier {
   Future<void> _onRoleReturned(Map<String, Object?> result) async {
     lastRoleOutcome =
         result['isDefault'] == true ? 'returned:granted' : 'returned:not_default';
+    // The owner answered — granted or declined. Either way the launch prompt is
+    // settled: asking again would be a dialog about a question already answered.
+    settleRolePrompt();
     await refreshDefaultSmsApp();
+    // Granted means start reading straight away, without asking for a restart.
+    if (result['isDefault'] == true) {
+      await syncInbox();
+    }
     notifyListeners();
   }
 

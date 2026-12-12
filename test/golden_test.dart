@@ -111,9 +111,13 @@ void main() {
 
   group('rule table sanity', () {
     test('loads the shipped ruleset', () {
-      expect(engine.senderRuleCount, 85);
-      expect(engine.bodyRuleCount, 33);
-      expect(engine.negationCount, 4);
+      // The counts pin the table's *shape*, not a number for its own sake: a
+      // wholesale drop means rules.json failed to parse, and a big jump means a
+      // duplicate block was pasted in. Grow them deliberately when the table
+      // grows, which is what happened for the owner's bank short codes.
+      expect(engine.senderRuleCount, 110);
+      expect(engine.bodyRuleCount, 40);
+      expect(engine.negationCount, 3);
     });
 
     test('a user rule overrides the shipped classifier', () {

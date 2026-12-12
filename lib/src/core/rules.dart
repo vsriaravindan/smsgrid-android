@@ -64,6 +64,7 @@ class Rule {
     required this.weight,
     required this.kind,
     this.name,
+    this.generic = false,
   });
 
   final RegExp pattern;
@@ -71,6 +72,16 @@ class Rule {
   final double weight;
   final String kind; // sender | body | negation | user_sender | user_body
   final String? name;
+
+  /// True for a structural catch-all (`^[A-Z]{2}-[A-Z0-9]{4,8}$`), which exists
+  /// to say "an unrecognised short code is marketing, not a person".
+  ///
+  /// Such a rule is only ever tried against the *raw* header. The lookup that
+  /// strips the operator's category letter exists so a real bank header
+  /// (`JM-KOTAKD-S`) reaches its brand rule; if a catch-all were also allowed to
+  /// match the stripped form it would start claiming every unknown brand's `-T`
+  /// alerts as promotion, which is the failure the stripping was added to fix.
+  final bool generic;
 
   String get patternSource => pattern.pattern;
 
@@ -88,6 +99,7 @@ class Rule {
         weight: _toDouble(raw['weight']) ?? 1.0,
         kind: kind,
         name: raw['name'] is String ? raw['name'] as String : null,
+        generic: raw['generic'] == true,
       );
     } on FormatException {
       return null;
@@ -329,16 +341,34 @@ class RulesEngine {
     // JSON file, and any header variant outside the hand-written list silently
     // fell through to the catch-all. Weight is the table's own statement of
     // specificity, so it is what should decide.
+    //
+    // The address a rule is tested against is not the raw header. A real DLT
+    // header carries a *category letter* after the brand — `JM-KOTAKD-S`,
+    // `VA-SLCBNK-S`, `AX-ICICIT-S` — and every rule in the table was written
+    // `^[A-Z]{2}-KOTAKB$`, so on a real phone **no bank rule ever matched at
+    // all**. Measured on the owner's 3,265 messages: all 26 bank messages in the
+    // spam folder, including "Wrong MPIN entered for Kotak811 App login", were
+    // classified from body words alone because sender identity was silent. The
+    // fix is to test the header with the category letter removed as well as the
+    // raw form, so the shipping table and any user rule see the brand.
+    final List<String> senderCandidates = _senderCandidates(sender);
     String? senderCategory;
     Rule? senderRule;
     RegExpMatch? senderMatch;
     for (final Rule rule in _senders) {
-      final RegExpMatch? match = rule.pattern.firstMatch(sender);
-      if (match == null) continue;
-      if (senderRule == null || rule.weight > senderRule.weight) {
-        senderRule = rule;
-        senderMatch = match;
-        senderCategory = rule.category;
+      // A catch-all speaks only about the header as it really arrived, never
+      // about the brand we stripped the operator's category letter from.
+      final List<String> candidates =
+          rule.generic ? <String>[sender.trim()] : senderCandidates;
+      for (final String candidate in candidates) {
+        final RegExpMatch? match = rule.pattern.firstMatch(candidate);
+        if (match == null) continue;
+        if (senderRule == null || rule.weight > senderRule.weight) {
+          senderRule = rule;
+          senderMatch = match;
+          senderCategory = rule.category;
+        }
+        break;
       }
     }
     final String? senderName = senderCategory;
@@ -428,6 +458,31 @@ class RulesEngine {
   }
 
   int _cap(int value, int max) => value > max ? max : value;
+
+  /// The spellings of a sender address a rule may match.
+  ///
+  /// A real DLT header is `XX-BRAND-C`: route, brand, and the *category* the
+  /// operator assigned. The shipped table is written against `XX-BRAND`, because
+  /// the brand is what identifies the sender — so the raw header has to be
+  /// reduced to its brand before a rule is tried, or nothing matches.
+  ///
+  /// `-P` is the one case that is deliberately *not* reduced. The operator has
+  /// declared that header promotional, and the analysis of the owner's corpus is
+  /// explicit that merging a bank's marketing into its alert thread buries a
+  /// payment notification under cashback offers. So a `-P` header gets no sender
+  /// vote at all and is classified on its body, which is what "promotional" means
+  /// here. `-T` (transactional) and `-S` (service) keep the brand lookup: a bank's
+  /// service header is where "Wrong MPIN entered" arrives.
+  static List<String> _senderCandidates(String sender) {
+    final String raw = sender.trim();
+    final RegExpMatch? dlt =
+        RegExp(r'^([A-Za-z]{2})-([A-Za-z0-9._&]+)-([A-Za-z])$').firstMatch(raw);
+    if (dlt == null) return <String>[raw];
+    final String letter = dlt.group(3)!.toUpperCase();
+    if (letter == 'P') return <String>[raw];
+    final String brand = dlt.group(2)!;
+    return <String>['${dlt.group(1)}-$brand', brand];
+  }
 
   /// Highest score, ties broken by [kTieOrder]. Strict `>` preserves priority.
   String _winner(Map<String, double> scores) {

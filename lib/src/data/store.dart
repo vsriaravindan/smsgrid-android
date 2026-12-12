@@ -21,15 +21,17 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart' as sql;
 
 import 'backup_codec.dart';
+import '../core/bank_names.dart';
 import '../core/cards.dart';
 import '../core/day_bucket.dart';
 import '../core/extract.dart';
 import '../core/money.dart' show isCashFlow;
 import '../core/rules.dart';
+import '../core/sender_key.dart';
 import '../core/sort.dart';
 
 /// Schema version. Bump this *and* add a branch to [_migrate] for every change.
-const int kSchemaVersion = 11;
+const int kSchemaVersion = 12;
 
 /// The lookback the account-movement replay reads.
 ///
@@ -264,6 +266,11 @@ class Store {
     await _applyV9(db);
     await _applyV10(db);
     await _applyV11(db);
+    // v12 adds the sender key and the bank name. Running it here (rather than
+    // adding the columns to the v6 literal) is what guarantees a fresh install
+    // and a phone that upgraded through every version share one schema; on an
+    // empty database its backfill has no rows, so it costs one transaction.
+    await _applyV12(db);
   }
 
   /// The version 1 shape, byte for byte.
@@ -1234,6 +1241,181 @@ class Store {
     }
   }
 
+  /// Version 12: one conversation per real sender, and a bank beside an account.
+  ///
+  /// Two owner-reported defects share one root cause: the app keyed things on
+  /// the raw sender *header* instead of on the sender. A real header is
+  /// `XX-BRAND-C` — a per-carrier route, the brand, and the operator's category
+  /// letter — so the owner's 3,265 messages produced **678 threads for 378 real
+  /// senders**, with SLCBNK alone split 23 ways (`AD-SLCBNK-S`, `VM-SLCBNK-T`,
+  /// `AX-SLCBNK-S`, …). "Grouping from the same sender is not working properly"
+  /// is exactly that, and a fix that only affects new messages would leave 3,265
+  /// rows of history orphaned — so this migration rewrites the existing threads
+  /// rather than letting the next ingest do the work.
+  ///
+  /// The same reasoning gives the second half: an account row stored `XX1547`
+  /// with no bank, because nothing ever wrote one down. The bank is derivable
+  /// from the brand of the message that carried the debit, and this fills it in
+  /// for the rows already in the database.
+  ///
+  /// Both halves are idempotent. The thread merge only ever deletes rows it has
+  /// moved every message off, and the bank backfill only writes where the column
+  /// is still empty, so a second run (or a restore that replays the migration)
+  /// finds nothing to change.
+  static Future<void> _applyV12(sql.Database db) async {
+    // ---- threads: a stable key per real sender ---------------------------
+    final List<Map<String, Object?>> threadCols =
+        await db.rawQuery('PRAGMA table_info(threads)');
+    bool hasThreadCol(String name) =>
+        threadCols.any((Map<String, Object?> c) => c['name'] == name);
+    if (!hasThreadCol('thread_key')) {
+      await db.execute('ALTER TABLE threads ADD COLUMN thread_key TEXT');
+    }
+    // Messages carry their own key so a conversation query is an indexed
+    // equality on the message table rather than a join per row.
+    final List<Map<String, Object?>> msgCols =
+        await db.rawQuery('PRAGMA table_info(messages)');
+    bool hasMsgCol(String name) =>
+        msgCols.any((Map<String, Object?> c) => c['name'] == name);
+    if (!hasMsgCol('thread_key')) {
+      await db.execute('ALTER TABLE messages ADD COLUMN thread_key TEXT');
+    }
+
+    await db.transaction<void>((sql.Transaction txn) async {
+      // Every message gets its key first, then the threads are folded.
+      final List<Map<String, Object?>> messages =
+          await txn.query('messages', columns: <String>['id', 'sender']);
+      for (final Map<String, Object?> m in messages) {
+        final int id = (m['id']! as num).toInt();
+        await txn.update(
+          'messages',
+          <String, Object?>{'thread_key': senderKey('${m['sender'] ?? ''}')},
+          where: 'id = ?',
+          whereArgs: <Object?>[id],
+        );
+      }
+
+      // Group the existing threads by their new key, keeping the oldest row as
+      // the survivor.
+      final List<Map<String, Object?>> threads = await txn.query(
+        'threads',
+        columns: <String>['id', 'address', 'name', 'last_at', 'category',
+            'muted', 'archived', 'created_at', 'blocked'],
+        orderBy: 'id ASC',
+      );
+      final Map<String, int> survivor = <String, int>{};
+      final Map<String, Map<String, Object?>> survivorRow =
+          <String, Map<String, Object?>>{};
+      final Map<int, String> keyOfThread = <int, String>{};
+      for (final Map<String, Object?> t in threads) {
+        final int id = (t['id']! as num).toInt();
+        final String key = senderKey('${t['address'] ?? ''}');
+        keyOfThread[id] = key;
+        await txn.update(
+          'threads',
+          <String, Object?>{'thread_key': key},
+          where: 'id = ?',
+          whereArgs: <Object?>[id],
+        );
+        if (!survivor.containsKey(key)) {
+          survivor[key] = id;
+          survivorRow[key] = t;
+          continue;
+        }
+        final int into = survivor[key]!;
+        // Move every message off the duplicate before deleting it, so no row is
+        // ever orphaned pointing at a thread that no longer exists.
+        await txn.update(
+          'messages',
+          <String, Object?>{'thread_id': into},
+          where: 'thread_id = ?',
+          whereArgs: <Object?>[id],
+        );
+        // The merged thread keeps the union of the flags: if any one of the
+        // variants was muted, blocked or archived, the whole conversation is.
+        // Losing a block would let a blocked sender's mail reappear; losing a
+        // mute would start waking the owner again.
+        final Map<String, Object?> keep = survivorRow[key]!;
+        final Map<String, Object?> values = <String, Object?>{
+          'muted': (((keep['muted'] as num?)?.toInt() ?? 0) == 1 ||
+                  ((t['muted'] as num?)?.toInt() ?? 0) == 1)
+              ? 1
+              : 0,
+          'archived': (((keep['archived'] as num?)?.toInt() ?? 0) == 1 ||
+                  ((t['archived'] as num?)?.toInt() ?? 0) == 1)
+              ? 1
+              : 0,
+          'blocked': (((keep['blocked'] as num?)?.toInt() ?? 0) == 1 ||
+                  ((t['blocked'] as num?)?.toInt() ?? 0) == 1)
+              ? 1
+              : 0,
+        };
+        final int lastA = ((keep['last_at'] as num?)?.toInt() ?? 0);
+        final int lastB = ((t['last_at'] as num?)?.toInt() ?? 0);
+        if (lastB > lastA) {
+          values['last_at'] = lastB;
+          values['category'] = t['category'];
+        }
+        if ((values['blocked'] as int?) == 1) values['category'] = 'spam';
+        await txn.update('threads', values,
+            where: 'id = ?', whereArgs: <Object?>[into]);
+        survivorRow[key] = <String, Object?>{...keep, ...values};
+        await txn.delete('threads', where: 'id = ?', whereArgs: <Object?>[id]);
+        // Any message rows that named the deleted thread by id are already moved,
+        // but the key map below needs the survivor for both.
+        keyOfThread[id] = key;
+      }
+
+      // Re-point anything still holding a duplicate's id (a row inserted between
+      // the two statements above, or a child table's foreign id).
+      for (final MapEntry<String, int> e in survivor.entries) {
+        await txn.update(
+          'messages',
+          <String, Object?>{'thread_id': e.value, 'thread_key': e.key},
+          where: 'thread_key = ?',
+          whereArgs: <Object?>[e.key],
+        );
+      }
+
+      await txn.execute(
+        'CREATE INDEX IF NOT EXISTS idx_threads_key ON threads(thread_key)',
+      );
+      await txn.execute(
+        'CREATE INDEX IF NOT EXISTS idx_messages_thread_key ON messages(thread_key)',
+      );
+    });
+
+    // ---- accounts: the bank beside the tail ------------------------------
+    final List<Map<String, Object?>> txnCols =
+        await db.rawQuery('PRAGMA table_info(transactions)');
+    bool hasTxnCol(String name) =>
+        txnCols.any((Map<String, Object?> c) => c['name'] == name);
+    if (!hasTxnCol('bank')) {
+      await db.execute('ALTER TABLE transactions ADD COLUMN bank TEXT');
+    }
+
+    await db.transaction<void>((sql.Transaction txn) async {
+      final List<Map<String, Object?>> rows = await txn.rawQuery('''
+        SELECT t.id AS id, t.account AS account, t.instrument AS instrument,
+               m.sender AS sender
+          FROM transactions t
+          JOIN messages m ON m.id = t.message_id
+         WHERE COALESCE(t.account, '') <> ''
+           AND COALESCE(t.bank, '') = ''
+      ''');
+      for (final Map<String, Object?> row in rows) {
+        final String? bank = bankForSender('${row['sender'] ?? ''}');
+        if (bank == null) continue;
+        await txn.update(
+          'transactions',
+          <String, Object?>{'bank': bank},
+          where: 'id = ?',
+          whereArgs: <Object?>[(row['id']! as num).toInt()],
+        );
+      }
+    });
+  }
+
   static Future<void> _migrate(sql.Database db, int from, int to) async {
     if (from < 2) await _applyV2(db);
     if (from < 3) await _applyV3(db);
@@ -1245,6 +1427,7 @@ class Store {
     if (from < 9) await _applyV9(db);
     if (from < 10) await _applyV10(db);
     if (from < 11) await _applyV11(db);
+    if (from < 12) await _applyV12(db);
   }
 
   // -------------------------------------------------------------------------
@@ -1428,6 +1611,9 @@ class Store {
     final int messageId = await txn.insert('messages', <String, Object?>{
       'external_id': record.externalId,
       'thread_id': threadId,
+      // The conversation this message belongs to, denormalised so a history query
+      // is an indexed equality instead of a join per row.
+      'thread_key': senderKey(record.sender),
       'sender': record.sender,
       'body': record.body,
       'received_at': record.receivedAt,
@@ -1464,6 +1650,16 @@ class Store {
         'amount': t.amount,
         'currency': t.currency,
         'account': t.account,
+        // The bank that owns the tail, written at ingest from the sender's brand
+        // rather than guessed from the body. Without it the Money list could only
+        // print `XX1547`, and the owner asked for "last 4 digit with what bank".
+        //
+        // A credit-card row keeps NULL: the same tail on a card is a *card*, and
+        // its issuer already lives on the `cards` table. Writing the bank here too
+        // would let one instrument appear as both a savings account and a card.
+        // A null is otherwise honest — the brand is not one we can name, and
+        // `accountLabel` falls back to the bare tail.
+        'bank': t.instrument == 'credit_card' ? null : bankForSender(record.sender),
         'merchant': t.merchant,
         'category': t.category,
         'balance': t.balance,
@@ -1549,6 +1745,15 @@ class Store {
 
   /// Find or create the conversation for [address], and move its clock forward.
   ///
+  /// The conversation is keyed on [senderKey] rather than on [address] itself.
+  /// A real DLT header is `XX-BRAND-C`, where `XX-` is the carrier's route for
+  /// this short code and `-C` is the category the operator assigned; the same
+  /// bank therefore arrives under a dozen different headers, and keying on the raw
+  /// one produced 678 threads for 378 real senders on the owner's phone. The raw
+  /// address is still what is *stored* (`threads.address`), because that is what a
+  /// reply has to be sent to and what the inbox row shows; the key is what decides
+  /// which conversation a message belongs to.
+  ///
   /// A blocked thread keeps `category = 'spam'` no matter what the classifier says
   /// about the arriving message. This used to overwrite it on every ingest, so a
   /// blocked sender's thread silently stopped looking blocked even while its
@@ -1561,26 +1766,48 @@ class Store {
     String? name,
     required int now,
   }) async {
+    final String key = senderKey(address);
     final List<Map<String, Object?>> rows = await txn.query(
       'threads',
       columns: <String>['id', 'last_at', 'blocked'],
-      where: 'address = ?',
-      whereArgs: <Object?>[address],
+      where: 'thread_key = ?',
+      whereArgs: <Object?>[key],
+      orderBy: 'id ASC',
       limit: 1,
     );
     if (rows.isEmpty) {
-      return txn.insert('threads', <String, Object?>{
-        'address': address,
-        'name': name,
-        'last_at': lastAt,
-        'category': category,
-        'created_at': now,
-      });
+      try {
+        return await txn.insert('threads', <String, Object?>{
+          'address': address,
+          'thread_key': key,
+          'name': name,
+          'last_at': lastAt,
+          'category': category,
+          'created_at': now,
+        });
+      } on sql.DatabaseException {
+        // A parallel writer won the race on `address`'s unique index between the
+        // read and the insert. Re-read rather than losing the message.
+        final List<Map<String, Object?>> again = await txn.query(
+          'threads',
+          columns: <String>['id'],
+          where: 'thread_key = ?',
+          whereArgs: <Object?>[key],
+          limit: 1,
+        );
+        if (again.isNotEmpty) return (again.first['id']! as num).toInt();
+        rethrow;
+      }
     }
     final int id = rows.first['id']! as int;
     final int previous = (rows.first['last_at'] as int?) ?? 0;
     final bool blocked = ((rows.first['blocked'] as num?)?.toInt() ?? 0) == 1;
     if (lastAt >= previous) {
+      // `address` is deliberately *not* rewritten to this message's spelling.
+      // It carries a UNIQUE index, so following the newest spelling would collide
+      // as soon as a second variant of the same sender had ever held its own row,
+      // and every spelling of one short code routes to the same destination
+      // anyway. The key is what groups; the address is what a reply is sent to.
       await txn.update(
         'threads',
         <String, Object?>{
@@ -2095,8 +2322,11 @@ class Store {
     final int now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     return _db.rawUpdate(
       'UPDATE messages SET rank_tier = $rankSql',
-      // The expression binds the clock six times; sqflite is positional.
-      <Object?>[now, now, now, now, now, now],
+      // The expression binds the clock seven times; sqflite is positional. The
+      // count is asserted by `sort_test.dart`'s SQL/Dart parity test, so a new
+      // `?` in `rankSql` fails a test rather than silently shifting every
+      // parameter one slot left.
+      <Object?>[now, now, now, now, now, now, now],
     );
   }
 
@@ -2398,8 +2628,13 @@ class Store {
   /// Card limits are deliberately excluded: an available limit is credit, not
   /// money you have, and cards have their own section.
   Future<List<Map<String, Object?>>> latestBalances({int limit = 8}) async {
+    // `label` is the whole point of the row: "Kotak ••1547", not "XX1547". The
+    // bank is stored per transaction at ingest, and the tail comes from `account`;
+    // the pair is assembled here so the one place that draws an account line and
+    // the one place that labels it cannot drift apart.
     return _db.rawQuery('''
-      SELECT t.account, t.balance, t.occurred_at, t.instrument, t.merchant
+      SELECT t.account, t.balance, t.occurred_at, t.instrument, t.merchant,
+             t.bank, t.id AS txn_id
         FROM transactions t
         JOIN messages m ON m.id = t.message_id
        WHERE t.balance IS NOT NULL
@@ -2416,14 +2651,42 @@ class Store {
          )
        ORDER BY t.occurred_at DESC
        LIMIT ?
-    ''', <Object?>[limit]);
+    ''', <Object?>[limit]).then((List<Map<String, Object?>> rows) {
+      // `label` is derived, not stored: a stored label would be a second copy of
+      // the rule and the first place to go stale. The rows sqflite hands back are
+      // read-only maps, so each one is copied rather than written through.
+      return <Map<String, Object?>>[
+        for (final Map<String, Object?> row in rows)
+          <String, Object?>{
+            ...row,
+            'label': accountLabel(
+              bank: row['bank'] as String?,
+              tail: row['account'] as String?,
+            ),
+          },
+      ];
+    });
   }
 
-  /// Every message from one address, oldest first — a conversation.
+  /// Every message from one sender, oldest first — a conversation.
   ///
   /// The inbox folds a run of rows from the same sender; this is what "open the
   /// conversation" reads. Oldest first because that is how a chat reads, and the
   /// caller decides whether to reverse it.
+  ///
+  /// Matched on the *conversation key*, not on the raw address. The owner asked
+  /// for exactly this: "when the contact is selected it should show all previous
+  /// message from the same number". A number is written `+919876543210`,
+  /// `919876543210` and `9876543210` by different senders and by the phone's own
+  /// providers, and matching on equality showed one of the three spellings — 16
+  /// of 31 rows for the busiest number in the owner's corpus.
+  ///
+  /// The `sender` half of the condition is not redundancy. A row can carry no key:
+  /// a restore from a schema-11 backup predates the column, and a caller writing
+  /// rows directly never went through ingest. Those rows still belong to the
+  /// conversation their own address names, so they are matched by address and the
+  /// union is taken. It cannot pull in a stranger's message: the condition is
+  /// exactly "this is the address asked for".
   Future<List<Map<String, Object?>>> messagesFromSender(
     String address, {
     int limit = 500,
@@ -2435,10 +2698,56 @@ class Store {
     return _db.rawQuery(
       'SELECT m.*, t.address AS thread_address FROM messages m '
       'LEFT JOIN threads t ON t.id = m.thread_id '
-      'WHERE m.sender = ? AND ${_Live.whereOn('m')} '
+      'WHERE (m.thread_key = ? OR m.sender = ?) AND ${_Live.whereOn('m')} '
       'ORDER BY m.received_at ASC, m.id ASC LIMIT ?',
-      <Object?>[address, limit],
+      <Object?>[senderKey(address), address, limit],
     );
+  }
+
+  /// Fill `thread_key` on every message and thread that lacks one.
+  ///
+  /// Run after a restore, because a backup written by schema 11 has no such
+  /// column: its rows arrive with the key NULL, and a conversation would then show
+  /// only the messages that came in through ingest. Idempotent — it only touches
+  /// NULLs — so it is safe to call on every boot.
+  Future<int> backfillThreadKeys() async {
+    int touched = 0;
+    await _db.transaction<void>((sql.Transaction txn) async {
+      final List<Map<String, Object?>> msgs = await txn.query(
+        'messages',
+        columns: <String>['id', 'sender'],
+        where: 'thread_key IS NULL OR thread_key = ?',
+        whereArgs: <Object?>[''],
+      );
+      for (final Map<String, Object?> m in msgs) {
+        final String key = senderKey('${m['sender'] ?? ''}');
+        if (key.isEmpty) continue;
+        await txn.update(
+          'messages',
+          <String, Object?>{'thread_key': key},
+          where: 'id = ?',
+          whereArgs: <Object?>[(m['id']! as num).toInt()],
+        );
+        touched++;
+      }
+      final List<Map<String, Object?>> threads = await txn.query(
+        'threads',
+        columns: <String>['id', 'address'],
+        where: 'thread_key IS NULL OR thread_key = ?',
+        whereArgs: <Object?>[''],
+      );
+      for (final Map<String, Object?> t in threads) {
+        final String key = senderKey('${t['address'] ?? ''}');
+        if (key.isEmpty) continue;
+        await txn.update(
+          'threads',
+          <String, Object?>{'thread_key': key},
+          where: 'id = ?',
+          whereArgs: <Object?>[(t['id']! as num).toInt()],
+        );
+      }
+    });
+    return touched;
   }
 
   /// The parsed money event for one message, if it produced one.
@@ -4350,7 +4659,7 @@ class Store {
     final Map<String, Object?> tables = (payload['tables'] as Map<String, Object?>?) ?? const <String, Object?>{};
     final Map<String, int> inserted = <String, int>{for (final String t in kBackupTables) t: 0};
 
-    return _db.transaction<Map<String, int>>((sql.Transaction txn) async {
+    await _db.transaction<Map<String, int>>((sql.Transaction txn) async {
       if (replaceAll) {
         // Children first: card_bills references cards, and every entity table
         // references a message that is about to disappear.
@@ -4509,6 +4818,13 @@ class Store {
 
       return inserted;
     });
+    // A restored payload predates this schema's `thread_key` (schema 11 wrote no
+    // such column), so its rows arrive with the key NULL and every conversation
+    // would show only the messages that came in through ingest. Fill them first
+    // and rank second, so the tier is computed over a complete inbox.
+    await backfillThreadKeys();
+    await rerank();
+    return inserted;
   }
 
   /// How many messages a payload would add, for the "restore 1,204 messages?"
