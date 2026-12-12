@@ -1,2 +1,2 @@
-1d1359d1a09183a8ab4e6c1e4458bc4bb6b1143d80ad7c1c473937f7d05f35f5  smsgrid-1.7.0-universal.apk
-7421c71b5d25d9c8153c8010282358935ae01dc58fda1a78d24929c7c9e23ae1  smsgrid-1.7.0-gradle-signed.apk
+7d11dabd0a9c23ac2f86b332331a4f4950e4983f52c718145fff15714fc2d0d6  smsgrid-1.7.0-universal.apk
+f4f62df1a62a937139c4b9b7a55da456abb6de7c2dca33d457c827dd0feace3c  smsgrid-1.7.0-gradle-signed.apk
