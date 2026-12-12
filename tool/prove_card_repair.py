@@ -25,11 +25,62 @@ FLUTTER = "/home/ubuntu/flutter/bin/flutter"
 
 UNIT = "test/card_numberless_test.dart"
 RESTORE = "test/card_restore_repair_test.dart"
+DEBT = "test/card_debt_test.dart"
 
 BILL_RUPEE = "\u20b9"
 
 # (target_file, name, old_text, new_text, test_file, test_name)
 PROOFS = [
+    (
+        CARDS,
+        "D2: the issuer named before the card word wins over a relayer",
+        "  final RegExpMatch? card = RegExp(r'\\bcard\\b').firstMatch(low);\n"
+        "  if (card != null) {\n"
+        "    final String before = low.substring(0, card.start);\n"
+        "    String? best;\n"
+        "    int bestAt = -1;\n"
+        "    for (final MapEntry<String, String> e in _issuerPatterns.entries) {\n"
+        "      for (final RegExpMatch m in RegExp(e.value).allMatches(before)) {\n"
+        "        if (m.start > bestAt) {\n"
+        "          bestAt = m.start;\n"
+        "          best = e.key;\n"
+        "        }\n"
+        "      }\n"
+        "    }\n",
+        "  final RegExpMatch? card = null;\n",
+        DEBT,
+        "an IDFC statement delivered by Kotak is an IDFC statement",
+    ),
+    (
+        STORE,
+        "D1: a numberless echo of a stated bill is dropped on restore",
+        "      // A numberless row's bill that a named card already states is the same\n"
+        "      // statement seen twice. Drop the echo before the residue sweep so a row left\n"
+        "      // holding nothing but echoes disappears with it.\n"
+        "      await _dropEchoBills(txn);\n\n",
+        "",
+        DEBT,
+        "draws no debt twice and no card without a number",
+    ),
+    (
+        STORE,
+        "D3: a row with no number is not drawn as a card",
+        "       WHERE COALESCE(c.last4, '') <> ''\n"
+        "         AND (b.id IS NOT NULL OR COALESCE(p.paid, 0) > 0\n"
+        "              OR EXISTS (\n"
+        "                  SELECT 1 FROM card_payments p3\n"
+        "                   WHERE p3.card_id = c.id AND ${_Live.childIsLive('p3')}\n"
+        "                    AND ${_kPaymentOwnsCash('p3')}\n"
+        "                ))\n",
+        "       WHERE b.id IS NOT NULL OR COALESCE(p.paid, 0) > 0\n"
+        "          OR EXISTS (\n"
+        "              SELECT 1 FROM card_payments p3\n"
+        "               WHERE p3.card_id = c.id AND ${_Live.childIsLive('p3')}\n"
+        "                AND ${_kPaymentOwnsCash('p3')}\n"
+        "            )\n",
+        DEBT,
+        "draws no debt twice and no card without a number",
+    ),
     (
         CARDS,
         "a bill reminder is not a repayment",
@@ -63,7 +114,7 @@ PROOFS = [
         "    await repairNumberlessCards();\n",
         "",
         RESTORE,
-        "a restore reports no negative debt",
+        "a restore runs the repair, not just the version bump",
     ),
     (
         SCREEN,
@@ -88,14 +139,7 @@ PROOFS = [
         UNIT,
         "the detail page explains instead of printing a figure",
     ),
-    (
-        STORE,
-        "the query tells a negative debt from a repaid one",
-        "               WHEN COALESCE(b.due_amount, 0) - COALESCE(p.paid, 0) < -0.005 THEN 1",
-        "               WHEN COALESCE(b.due_amount, 0) - COALESCE(p.paid, 0) < -99999999 THEN 1",
-        RESTORE,
-        "the query flags impossible debt",
-    ),
+
 ]
 
 

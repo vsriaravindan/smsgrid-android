@@ -1369,6 +1369,11 @@ class Store {
         await _dropDuplicatedRows(txn, id);
       }
 
+      // A numberless row's bill that a named card already states is the same
+      // statement seen twice. Drop the echo before the residue sweep so a row left
+      // holding nothing but echoes disappears with it.
+      await _dropEchoBills(txn);
+
       // A numberless row that still holds nothing at all is residue.
       await txn.rawDelete('''
         DELETE FROM cards
@@ -1412,6 +1417,38 @@ class Store {
                   AND p.card_id <> card_payments.card_id
              )
     ''', <Object?>[cardId, cardId]);
+  }
+
+  /// Drop the bills on a numberless row that a named card already states.
+  ///
+  /// The same statement arrives twice: the relayer's alert says "Bill of INR
+  /// 32,975.40 for ICICI Credit card has been generated", the issuer's says "bill
+  /// ready for credit card 2000". Two CardIds, two rows, one debt — and on the
+  /// Cards screen the owner reads ₹32,975.40 twice. Five statements in the backup
+  /// do this (slice|2026-12 9,503.89; icici|2026-09 51,527.95, 2026-10 3,885.05,
+  /// 2026-11 32,975.40 and 95,818.62), ₹42,479.29 of debt counted twice on screen.
+  ///
+  /// The twin must match on issuer, cycle and amount, and the row being dropped
+  /// must be one we cannot name. A *named* card's bill is never touched: two real
+  /// cards of one issuer can legitimately carry the same figure in the same cycle
+  /// (the owner's 2000 and 5005 both do), and only the numberless copy is provably
+  /// the echo. `upsertCardBill` refuses to write such an echo; this removes the ones
+  /// a 1.8.0 database and the owner's backup already carry.
+  static Future<void> _dropEchoBills(sql.DatabaseExecutor db) async {
+    await db.rawDelete('''
+      DELETE FROM card_bills
+       WHERE card_bills.card_id IN (
+               SELECT id FROM cards WHERE COALESCE(last4, '') = ''
+             )
+         AND EXISTS (
+               SELECT 1 FROM card_bills b
+                 JOIN cards c ON c.id = b.card_id
+                WHERE c.issuer = (SELECT issuer FROM cards WHERE id = card_bills.card_id)
+                  AND COALESCE(c.last4, '') <> ''
+                  AND b.cycle_key = card_bills.cycle_key
+                  AND ABS(b.due_amount - card_bills.due_amount) < 0.005
+             )
+    ''');
   }
 
   /// Version 12: one conversation per real sender, and a bank beside an account.
@@ -3964,30 +4001,21 @@ class Store {
   /// an empty tile: once its only bill is hidden there is no card to talk about,
   /// and the tile would invite a tap into a detail page with nothing behind it.
   /// The `cards` row itself stays, so re-ingesting the message finds it again.
+  ///
+  /// **A row with no number is not a card the owner holds.** Three survived the
+  /// repairs — `icici|null`, `slice|null`, `rbl|null` — and on a screenshot the
+  /// ICICI one reads as a fourth ICICI card beside the two real ones. Its debt is
+  /// not shown here either: every bill it still holds has been proven to be a
+  /// stated card's own (see `_dropEchoBills`), and a repayment nobody can place is
+  /// not a figure to lead a tile with. The money is still recorded and still opens
+  /// from its statement; what it is not is a card.
   Future<List<Map<String, Object?>>> cardCycles() async {
     return _db.rawQuery('''
       SELECT c.id, c.issuer, c.last4, c.label, c.cycle_day,
              b.cycle_key, b.due_amount, b.minimum_due, b.due_at,
              COALESCE(p.paid, 0) AS paid,
              COALESCE(b.due_amount, 0) - COALESCE(p.paid, 0) AS outstanding,
-             -- A debt cannot be negative, and a row that computes one is a row
-             -- whose bill and payments do not belong to the same card. Charging
-             -- ₹97,818.62 of payments against ₹32,975.40 of bill printed
-             -- −₹64,843.22 as "the bank owes me". That is not a number to clamp
-             -- and show: it is a card that cannot be attributed, so the screen
-             -- is told so and says it instead of inventing a figure.
-             --
-             -- The second half is the same fact from the other side: payments on a
-             -- row with no bill at all. A nameable card with a repayment and no
-             -- statement is simply between statements. A card we cannot name is
-             -- money whose owner we do not know, and it must say so rather than
-             -- read "No bill yet".
-             CASE
-               WHEN COALESCE(b.due_amount, 0) - COALESCE(p.paid, 0) < -0.005 THEN 1
-               WHEN b.id IS NULL AND COALESCE(p.paid, 0) > 0
-                AND COALESCE(c.last4, '') = '' THEN 1
-               ELSE 0
-             END AS unaccounted
+             0 AS unaccounted
         FROM cards c
         LEFT JOIN card_bills b
                ON b.card_id = c.id
@@ -4003,12 +4031,13 @@ class Store {
                 AND ${_kPaymentOwnsCash('p')}
                GROUP BY p.card_id, p.cycle_key
         ) p ON p.card_id = c.id AND p.cycle_key = b.cycle_key
-       WHERE b.id IS NOT NULL OR COALESCE(p.paid, 0) > 0
-          OR EXISTS (
-              SELECT 1 FROM card_payments p3
-               WHERE p3.card_id = c.id AND ${_Live.childIsLive('p3')}
-                AND ${_kPaymentOwnsCash('p3')}
-            )
+       WHERE COALESCE(c.last4, '') <> ''
+         AND (b.id IS NOT NULL OR COALESCE(p.paid, 0) > 0
+              OR EXISTS (
+                  SELECT 1 FROM card_payments p3
+                   WHERE p3.card_id = c.id AND ${_Live.childIsLive('p3')}
+                    AND ${_kPaymentOwnsCash('p3')}
+                ))
        ORDER BY (b.due_amount - COALESCE(p.paid, 0)) DESC, c.issuer
     ''');
   }

@@ -60,29 +60,7 @@ CardId? cardOf(String body) {
   // that is how four real cards became fourteen.
   final String? tail = _cardTailRe.firstMatch(body)?.group(1);
 
-  String? issuer;
-  if (RegExp(r'\bslice\b').hasMatch(low)) {
-    issuer = 'slice';
-  } else if (RegExp(r'\brbl\b|ratnakar').hasMatch(low)) {
-    issuer = 'rbl';
-  } else if (RegExp(r'\bicici\b').hasMatch(low)) {
-    issuer = 'icici';
-  } else if (RegExp(r'\bhdfc\b').hasMatch(low)) {
-    issuer = 'hdfc';
-  } else if (RegExp(r'\baxis\b').hasMatch(low)) {
-    issuer = 'axis';
-  } else if (RegExp(r'\bsbi\b|state bank').hasMatch(low)) {
-    issuer = 'sbi';
-  } else if (RegExp(r'\bkotak\b').hasMatch(low)) {
-    issuer = 'kotak';
-  } else if (RegExp(r'\bidfc\b').hasMatch(low)) {
-    issuer = 'idfc';
-  } else if (RegExp(r'\bindian\s*bank\b').hasMatch(low)) {
-    issuer = 'indian_bank';
-  } else if (RegExp(r'\bamazon\s*pay\b').hasMatch(low) && cardWord) {
-    issuer = 'amazon_pay';
-  }
-
+  final String? issuer = _issuerOf(low, cardWord: cardWord);
   if (issuer == null) return null;
   // Issuer plus a tail is not enough: "debited from your ICICI Bank A/c XX3202"
   // names an *account*. Only a card word, or a card-branded line, makes it a card.
@@ -98,6 +76,102 @@ CardId? cardOf(String body) {
   }
 
   return CardId(issuer: issuer, last4: tail, label: label);
+}
+
+/// The issuers this app knows, as the words a message says them with.
+const Map<String, String> _issuerPatterns = <String, String>{
+  'slice': r'\bslice\b',
+  'rbl': r'\brbl\b|ratnakar',
+  'icici': r'\bicici\b',
+  'hdfc': r'\bhdfc\b',
+  'axis': r'\baxis\b',
+  'sbi': r'\bsbi\b|state bank',
+  'kotak': r'\bkotak\b',
+  'idfc': r'\bidfc\b',
+  'indian_bank': r'\bindian\s*bank\b',
+  'amazon_pay': r'\bamazon\s*pay\b',
+};
+
+/// Words that put a bank's name in the *delivery* clause rather than as the issuer.
+///
+/// Kotak delivers the owner's ICICI and IDFC statements, so their bodies end "use
+/// the Kotak Bank App", "-Kotak811" or carry a `kotk.in` link. Reading that as the
+/// issuer filed an IDFC ₹6,940.16 statement under `kotak|7683` — another bank's debt
+/// on a card the owner actually holds, beside `idfc|0798`.
+const List<String> _relayerPhrases = <String>[
+  'kotak bank app',
+  '-kotak811',
+  '-kotak',
+  'kotk.in',
+  'kotak811',
+];
+
+/// The issuer the message is *about*, or null.
+///
+/// Two rules, in order:
+///
+///  1. **The name before the word "card" wins.** An alert about a card says whose
+///     card it is before it says "card": "IDFC FIRST Bank Credit Card", "ICICI
+///     Credit card bill ready for credit card 5005". Everything after that word is
+///     the how-to-pay clause, and a relayer's name there is not the issuer.
+///  2. **Failing that, the first name in the body that is not a relayer.** The old
+///     rule was "first name in a fixed preference order", which let `\bkotak\b`
+///     beat `\bidfc\b` no matter where either sat — the relayer won by being higher
+///     in the list, not by being right.
+String? _issuerOf(String low, {required bool cardWord}) {
+  if (!cardWord) {
+    for (final MapEntry<String, String> e in _issuerPatterns.entries) {
+      if (RegExp(e.value).hasMatch(low)) return e.key;
+    }
+    return null;
+  }
+
+  final RegExpMatch? card = RegExp(r'\bcard\b').firstMatch(low);
+  if (card != null) {
+    final String before = low.substring(0, card.start);
+    String? best;
+    int bestAt = -1;
+    for (final MapEntry<String, String> e in _issuerPatterns.entries) {
+      for (final RegExpMatch m in RegExp(e.value).allMatches(before)) {
+        if (m.start > bestAt) {
+          bestAt = m.start;
+          best = e.key;
+        }
+      }
+    }
+    if (best != null) {
+      // "ICICI Amazon Pay Credit Card" names the co-brand last, but the card is an
+      // ICICI one and "Amazon Pay" is its product label. Taking the co-brand as the
+      // issuer dropped the label the Cards screen shows.
+      if (best == 'amazon_pay' && RegExp(r'\bicici\b').hasMatch(before)) {
+        best = 'icici';
+      }
+      return best;
+    }
+  }
+
+  // No name before the card word: take the first that is not a delivery mention.
+  String withoutRelayers = low;
+  for (final String phrase in _relayerPhrases) {
+    withoutRelayers = withoutRelayers.replaceAll(phrase, ' ');
+  }
+  int bestAt = 1 << 30;
+  String? best;
+  for (final MapEntry<String, String> e in _issuerPatterns.entries) {
+    final RegExpMatch? m = RegExp(e.value).firstMatch(withoutRelayers);
+    if (m == null) continue;
+    if (m.start < bestAt) {
+      bestAt = m.start;
+      best = e.key;
+    }
+  }
+  if (best != null) return best;
+
+  // Every mention was a relayer's. Then it is the relayer's own message.
+  for (final MapEntry<String, String> e in _issuerPatterns.entries) {
+    if (RegExp(e.value).hasMatch(low)) return e.key;
+  }
+  return null;
 }
 
 /// Money as merchants write it: "Rs 60k", "1.5L", "Rs 20,000".

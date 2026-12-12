@@ -272,13 +272,14 @@ void main() {
       expect(row5005['due_amount'] as num?, 95818.62);
     });
 
-    test('a numberless bill with no twin is kept but never shown as debt', () async {
-      // The repo's own rule (V7, pinned in card_merge_test.dart) is that an
-      // unattributable row is left where it is: it may be genuine debt from a card
-      // whose tail the message omitted, and guessing which one costs a real card's
-      // number. So it is stored — and the screen refuses to turn it into a figure.
-      // Deleting it would have been an assumption, not a repair; my first version
-      // of this fix did exactly that and the existing V7 test caught it.
+    test('a numberless bill with no twin is stored but never drawn as a card', () async {
+      // Two separate rules, and the earlier version of this test conflated them.
+      //
+      // The bill is *kept*: V7's rule (pinned in card_merge_test.dart) is that an
+      // unattributable row is left where it is, because it may be genuine debt from
+      // a card whose tail the message omitted. What changed is the second rule — a
+      // row with no number is not a card the owner holds, so `cardCycles` does not
+      // draw it. On a screenshot `icici|null` read as a fourth ICICI card.
       final Store store = await freshStore();
       await add(store, 'JM-ICICIT-S',
           'Hi SRI, ICICI Credit card bill ready for credit card 5005. Total due '
@@ -289,12 +290,19 @@ void main() {
       await add(store, 'JX-KOTAKB-S',
           'Bill of INR 51000.00 for ICICI Credit card has been generated. Pay 3 '
           'days before 30-Nov-2026 to avoid late charges.', kNov05);
-      final Map<String, Object?> row = await cycleOf(store, 'icici', '');
-      expect(row['due_amount'] as num?, 51000.0,
-          reason: 'a bill with no twin is left where it is, as V7 decided');
-      expect(outstandingOf(row), 51000.0);
-      expect(cardIsUnaccounted(row), isFalse,
-          reason: 'a bill with no payments against it is not unattributed');
+
+      // Stored: the debt is not thrown away.
+      final List<Map<String, Object?>> bills =
+          await store.db.query('card_bills', where: "due_amount > 50000");
+      expect(bills, isNotEmpty, reason: 'an unattributable bill is not deleted');
+
+      // Not drawn: there is no tile for a card with no number.
+      final List<Map<String, Object?>> drawn = await store.cardCycles();
+      expect(drawn.every((Map<String, Object?> r) => '${r['last4'] ?? ''}'.isNotEmpty),
+          isTrue,
+          reason: 'every drawn row names a card the owner holds');
+      expect(drawn.map((Map<String, Object?> r) => r['last4']).toList(),
+          unorderedEquals(<String>['5005', '2000']));
     });
   });
 

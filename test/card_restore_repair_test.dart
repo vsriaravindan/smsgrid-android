@@ -204,16 +204,23 @@ void main() {
   });
 
   group('restoring the owner\'s card ledger', () {
-    test('a restore reports no negative debt', () async {
+    test('a restore runs the repair, not just the version bump', () async {
+      // This used to assert "no drawn row is negative". D3 made that unprovable:
+      // numberless rows are no longer drawn at all, so the query hides the failure
+      // instead of the repair preventing it — the test went green with the repair
+      // removed. What the repair alone does is drop the phantom rows and the
+      // reminder that was booked as a repayment, and that is what is asserted here.
       final Store store = await freshStore();
       await store.restorePayload(ownerCardPayload(), replaceAll: true);
-      final List<Map<String, Object?>> rows = await _cycles(store);
-      final List<String> bad = <String>[
-        for (final Map<String, Object?> r in rows)
-          if (((r['outstanding'] as num?) ?? 0).toDouble() < -0.005)
-            '${r['issuer']} ••${r['last4']} ${r['cycle_key']}: ${r['outstanding']}',
-      ];
-      expect(bad, isEmpty, reason: 'negative debts: ${bad.join(", ")}');
+
+      final List<Map<String, Object?>> cards = await store.db.query('cards');
+      expect(cards.where((Map<String, Object?> c) => '${c['last4'] ?? ''}'.isEmpty),
+          isEmpty, reason: 'the repair folds or deletes every numberless row');
+
+      final List<Map<String, Object?>> pays = await store.db.query('card_payments');
+      expect(pays.map((Map<String, Object?> p) => (p['amount']! as num).toDouble()),
+          isNot(contains(95818.62)),
+          reason: 'the ₹95,818.62 "repayment" was a reminder and must be gone');
     });
 
     test('a restore keeps each named bill in its cycle', () async {
@@ -295,10 +302,12 @@ void main() {
       expect(cardHeadline(row, kNov), isNot('Bill settled'));
     });
 
-    test('the query flags impossible debt', () async {
-      // Bypasses the repair on purpose: the query itself must distinguish a debt
-      // that went negative from a bill that was simply paid off, because a future
-      // ingest path could write the former again.
+    test('a numberless row with impossible debt is not drawn at all', () async {
+      // This used to assert the query flagged such a row. It now asserts the row is
+      // not drawn: a debt that cannot exist is proof the row is not one card, and a
+      // card we cannot name is not a card the owner holds. `unaccounted` is gone
+      // from the query with it — the honest answer is not a different figure, it is
+      // no tile.
       final Store store = await freshStore();
       await store.db.insert('cards', <String, Object?>{
         'id': 1,
@@ -324,11 +333,8 @@ void main() {
         'dedupe_key': 'k1',
         'cash_at': kNov,
       });
-      final List<Map<String, Object?>> rows = await _cycles(store);
-      expect(rows.single['unaccounted'], 1);
-      expect(cardIsUnaccounted(rows.single), isTrue);
-      expect(outstandingOf(rows.single), 0.0);
-      expect(cardHeadline(rows.single, kNov), kUnattributed);
+      expect(await _cycles(store), isEmpty,
+          reason: 'a row with no number is not a card, whatever it holds');
     });
   });
 

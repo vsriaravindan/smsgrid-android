@@ -119,6 +119,38 @@ NULL and `''` as equal), a bill deletion in `_dropDuplicatedRows` (the evidence 
 first), a tail-naming update in `_applyV13` (same), and a doubled-mask widening in `money.dart`.
 `python3 tool/prove_card_repair.py` re-reverts the six live fixes and requires each test to go red.
 
+## What the card list still got wrong after schema 13
+
+The repair above stopped a numberless row printing a negative debt. Three further
+defects put *wrong* debt on the same screen, all measured on the owner's backup:
+
+| Defect | Measured | Repair |
+| --- | --- | --- |
+| **D1** One statement, two rows. The relayer's alert ("Bill of INR 32,975.40 for ICICI Credit card has been generated") and the issuer's ("bill ready for credit card 2000") are two `CardId`s, so one debt became two tiles | **5** statements, ₹42,479.29 counted twice; total positive outstanding ₹1,10,027.84 | `_dropEchoBills` deletes a numberless row's bill whose (issuer, cycle, amount) a named card already states |
+| **D2** An IDFC statement filed under Kotak. `cardOf` returned the first issuer in a fixed preference order, and `\bkotak\b` sat above `\bidfc\b` — the relayer won by list position | 2 statements, ₹6,940.16 of IDFC debt on `kotak` | `_issuerOf`: the issuer named *before* the word "card" wins; `use the Kotak Bank App`, `-Kotak811`, `kotk.in` are delivery signatures and never issuer evidence |
+| **D3** A row with no number drawn as a card | `icici|null`, `slice|null`, `rbl|null` — the ICICI one read as a fourth ICICI card | `cardCycles` draws only rows with a `last4` |
+
+After all three: **6 cards, every one with a number, total ₹69,748.55.** The drop from
+₹1,10,027.84 is exactly the ₹40,279.29 of double-counted debt (₹42,479.29 of echoes less
+₹2,200 of payments that had been counted against them).
+
+What still does not hold, stated plainly:
+
+- **The `unaccounted` flag is gone.** Nothing sets it now, and `cardIsUnaccounted` /
+  `kUnattributed` / `unaccountedExplanation` remain but are unreachable. The honest answer to
+  "this row's bill and payments are not one card" turned out to be *do not draw the row*, not
+  *draw it differently*. They should be deleted once nothing imports them.
+- **A repayment nobody can place is not shown anywhere.** `slice|null` keeps ₹60,473.69 of
+  slice repayments and no bill. They are still in `card_payments` and still open from their
+  statements, but no tile counts them — so the slice card's outstanding may read higher than
+  the owner actually owes.
+- **D2 changes 5 of 900 card messages**, and 2 of those are ambiguous: "Rs 1,005.40 sent from
+  a/c xx1547 to ICICI Bank Credit Card Bill" now reads as an ICICI card movement (it is), but
+  the debit left a *slice* account, so `cardPaymentsFor` will not find it under slice.
+- **D1 only dedupes a bill against a *named* card's bill.** If both alerts in a statement are
+  numberless, both remain.
+- **No device, no emulator.** All of the above is `flutter test` and corpus measurement.
+
 ## The money-sender guard (1.8.0 work in progress)
 
 `extractTransaction` used to take a body and nothing else, so *any* message from *anyone* could
