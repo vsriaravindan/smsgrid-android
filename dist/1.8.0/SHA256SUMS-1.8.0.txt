@@ -1,0 +1,2 @@
+b0fc6202535c546184796a1df9f87e7ab1e3bb036cf59ef3fcff5bcaf688ff04  smsgrid-1.8.0-universal.apk
+bdc9bf66978e15ffe81b5bf4b30c5f6b718ae5d47646867bc9bdab4c11f83009  smsgrid-1.8.0-gradle-signed.apk
