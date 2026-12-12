@@ -10,6 +10,8 @@ The restore-based tests live in `test/card_restore_repair_test.dart` because tha
 the path the owner's own backup takes: its `cards` table already holds the
 numberless row, so `_applyV13` is what has to resolve it.
 
+Includes the four defects found on the owner's own restore (D4-D7).
+
 Run: python3 tool/prove_card_repair.py
 """
 import hashlib
@@ -26,6 +28,8 @@ FLUTTER = "/home/ubuntu/flutter/bin/flutter"
 UNIT = "test/card_numberless_test.dart"
 RESTORE = "test/card_restore_repair_test.dart"
 DEBT = "test/card_debt_test.dart"
+D4D7 = "test/card_d4_d7_test.dart"
+MONEY = REPO / "lib/src/core/money.dart"
 
 BILL_RUPEE = "\u20b9"
 
@@ -141,6 +145,49 @@ PROOFS = [
         UNIT,
         "a repayment the tiles cannot carry is stated, with its figure",
     ),
+    # -------------------------------------------------------------------------
+    # D4-D7, found on the same restore and pinned in test/card_d4_d7_test.dart
+    # -------------------------------------------------------------------------
+    (
+        STORE,
+        "D4: a stored row's issuer must agree with its own message",
+        "      await _reconcileRowIssuers(txn);\n\n",
+        "",
+        DEBT,
+        "draws no debt twice and no card without a number",
+    ),
+    (
+        CARDS,
+        "D5: a debit-card spend is never a credit-card repayment",
+        "  if (_debitCardRe.hasMatch(low) && !_creditCardRe.hasMatch(low)) return null;\n\n",
+        "",
+        D4D7,
+        "D5: a debit-card purchase is spending, not a repayment the Freecharge debit spend the merchant name mis-filed",
+    ),
+    (
+        MONEY,
+        "D5: a debit-card spend moved money out of a bank account",
+        "  if (RegExp(r'\\bdebit[\\s-]*card\\b').hasMatch(low)) return true;\n\n",
+        "",
+        D4D7,
+        "D5: a debit-card purchase is spending, not a repayment the stored row is gone and the money is spend, not repayment",
+    ),
+    (
+        CARDS,
+        "D6: a payment that failed is not a repayment",
+        "  if (_failedPaymentRe.hasMatch(low)) return null;\n\n",
+        "",
+        D4D7,
+        "D6: a failed payment is not a repayment the failure notice the owner was sent",
+    ),
+    (
+        STORE,
+        "D7: restore and a fresh ingest agree tile-for-tile",
+        "      await _reconcileRowIssuers(txn);\n\n",
+        "",
+        D4D7,
+        "D7: the two paths agree about the owner's corpus every tile matches, not just the total",
+    ),
 ]
 
 
@@ -153,7 +200,7 @@ def quote(value):
 
 
 def main():
-    originals = {p: p.read_bytes() for p in {STORE, CARDS, SCREEN}}
+    originals = {p: p.read_bytes() for p in {STORE, CARDS, SCREEN, MONEY}}
     digests = {p: hashlib.sha256(b).hexdigest() for p, b in originals.items()}
     failures = 0
     try:

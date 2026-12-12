@@ -117,7 +117,30 @@ Four things were **written, measured, and removed** because they changed nothing
 before "fixing" them again: a wider `ensureCard` reuse branch (the lookup at the top already treats
 NULL and `''` as equal), a bill deletion in `_dropDuplicatedRows` (the evidence fold resolves the row
 first), a tail-naming update in `_applyV13` (same), and a doubled-mask widening in `money.dart`.
-`python3 tool/prove_card_repair.py` re-reverts the six live fixes and requires each test to go red.
+`python3 tool/prove_card_repair.py` re-reverts the live fixes and requires each test to go red.
+
+## Four more, found by probing the same restore (D4–D7)
+
+The three above were found by reading the screen. These four were found by asking the
+backup one question it had never been asked: **does every stored row agree with what
+today's rules say about the message that wrote it?** Each is measured, not inferred.
+
+| Defect | Measured on the owner's backup | Repair |
+| --- | --- | --- |
+| **D4** A card the owner does not have. Every one of the 78 messages mentioning 7683 is a **Kotak Debit** purchase, OTP, limit change or decline; "Kotak Credit Card" appears in **0** of 3,265 messages. But msg 688 (\"Bill of INR 6940.16 for IDFC FIRST Bank Credit Card … use the Kotak Bank App\") was stored under `kotak|7683`, and its ₹6,940.16 is the same November statement msg 693 states for `idfc|0798` | `kotak|7683` held ₹6,940.16 of debt on a card that does not exist, and counted IDFC's debt twice. ₹69,748.55 overstated by ₹6,940.16 | `_reconcileRowIssuers`: for every bill/payment row with a message, re-read `cardOf(body)`; a differing issuer moves the row to the issuer's row (folding a duplicate statement instead of adding it). **Per row, never by deletion** — a real Kotak card must survive, and does |
+| **D5** A debit-card purchase booked as a credit-card repayment. The merchant is called \"Freecharge **Payment** Techno\" and `_cardPaidRe` matches `\\bpayment\\b` anywhere in the body; the balance check could not save it because the balance is quoted separately | 3 rows, ₹6,028.32 — invisible twice: `cash_flow = 0` put them on no Money total, and `kind = card_payment` put them in the card's `paid` | `paymentOf` refuses a body that says \"debit card\" and names no credit card. `isCashFlow` now counts any debit-card alert as an account movement, so the money is visible instead of silent |
+| **D6** A payment that failed credited as a repayment. `… bill payment of Rs. 2,000 did not go through. Try again` — its successful twin differs by three words and is in the same corpus | ₹2,000 the owner never paid reduced what they appeared to owe, and a `card_payment` row put it in Money's breakdown | `_failedPaymentRe`: did not go through / failed / declined / unsuccessful / could not be processed / cancelled |
+| **D7** Restore and a fresh ingest disagreed about the same 3,265 messages | Restore ₹69,748.55 vs fresh ₹62,808.39. `card_payments` also landed differently; and 39 stored **spend** rows worth ₹53,322.89 carried `cash_flow = 0` from the old rule, so Money hid them; 9 rows the old parser mined from advertising (and the ₹1,997,000,000 junk row) existed only on the restore | Both paths now run the same repairs. `_reconcileTransactionRules` re-derives `kind`/`cash_flow` through `extract()` (sender gate included) and drops a row today's parser no longer reads as money. `test/card_d4_d7_test.dart` asserts the two paths agree **tile-for-tile**, on the `card_payments` split, on the stated-unattributed total, and on every Money figure |
+
+`collection` note: D5 and D6 are also in `card_payments`, which is why the tile's `paid` was
+inflated as well as the debt. Both tables were repaired together — a fix that removes a
+repayment row and leaves `kind = card_payment` on the message is the same bug in a second place.
+
+Final, measured: **5 tiles, ₹62,808.39**, `kotak|7683` gone (0 Kotak card rows), and
+IDFC's ₹6,940.16 sits once on `idfc|0798` for 2026-11 (due ₹6,940.16, paid ₹2,000 — the
+successful ₹2,000 from msg 553; the failed one from msg 554 is no longer counted).
+
+`python3 tool/prove_card_repair.py` re-reverts **13** fixes and requires each test to go red.
 
 ## What the card list still got wrong after schema 13
 
@@ -133,6 +156,9 @@ defects put *wrong* debt on the same screen, all measured on the owner's backup:
 After all three: **6 cards, every one with a number, total ₹69,748.55.** The drop from
 ₹1,10,027.84 is exactly the ₹40,279.29 of double-counted debt (₹42,479.29 of echoes less
 ₹2,200 of payments that had been counted against them).
+
+**That total was still wrong, in the same direction** — see D4–D7 below. Final figure:
+**5 cards, ₹62,808.39.**
 
 What still does not hold, stated plainly:
 
@@ -190,9 +216,9 @@ the money parser the same day, and `test/sender_guard_test.dart` fails until tha
 money row.
 
 Measured over the owner's 3,265 messages, re-ingested through the real store:
-1405 money rows → 1328, of which **77 removed**: the junk row, 70 `-P` marketing rows, and 6 real
+1405 money rows → 1329, of which **76 removed**: the junk row, 70 `-P` marketing rows, and 5 real
 but defensively-parsed rows with no structure at all (`AD-CSHfre-S`, `VA-GYFTRR-S`,
-`CP-ICICIL-S`, `AD-iPaytm-S`, `JD-CRDSSN-S` — all cashback, gift-code, EMI-reminder or
+`AD-iPaytm-S`, `JD-CRDSSN-S` — all cashback, gift-code, EMI-reminder or
 "payment successful" notices that name no account, balance or reference). `AX-INDANE-S`'s genuine
 ₹963 gas receipt is kept by the order/consumer-reference marker. Every fixed dollar-amount figure
 in the change is a test fixture; the only real numbers are the corpus measurements.

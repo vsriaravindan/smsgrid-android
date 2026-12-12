@@ -314,6 +314,22 @@ bool isCashFlow(String body) {
   // check so a card alert that happens to quote an account cannot claim this.
   if (_bankAccountRe.hasMatch(low)) return true;
 
+  // A card named in words — "credit card", a co-branded card name, `card XX1234`
+  // — is card-side.
+  //
+  // A *debit* card is not: the alert names a card, but the money came out of the
+  // holder's bank account, and that account is exactly what the message does not
+  // print a tail for. Checked before the generic "credit card" test below, which
+  // never matched it, and before `_maskedTailRe`, which did — every Kotak debit
+  // purchase ("Rs.2009.44 spent via Kotak Debit Card XX7683 at Freecharge Payment
+  // Techno … Avl bal Rs.90.20") was classified card-side on the strength of its
+  // own card number, so ₹6,028.32 of real account spending reached neither the
+  // cash-flow hero nor the passbook. It was invisible twice over: `paymentOf` was
+  // reading three of them as repayments of a Kotak credit card (D5), which set
+  // `kind = card_payment` and `cash_flow = 0`, so Money counted them as neither
+  // cash nor spending.
+  if (RegExp(r'\bdebit[\s-]*card\b').hasMatch(low)) return true;
+
   if (RegExp(r'credit[\s-]*card').hasMatch(low)) return false;
   // Debt branded cards whose name carries no "credit card" words.
   if (RegExp(r'\b(?:slice|one\s*card|onecard|simpl|cred|fibe|uni\s+card)\b').hasMatch(low) &&

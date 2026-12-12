@@ -368,6 +368,49 @@ final RegExp _cardPaidRe = RegExp(
   caseSensitive: false,
 );
 
+/// A repayment announcement that reports a failure rather than money.
+///
+/// "IDFC FIRST Bank Credit Card bill payment of Rs. 2,000 did not go through.
+/// Try again" carries every mark of a repayment — the card, the word "payment",
+/// the amount — and its successful twin ("was successful!") differs by three
+/// words. Read without this guard, ₹2,000 the owner never paid reduced what they
+/// appear to owe, and its `transactions` row (`kind = card_payment`,
+/// `cash_flow = 0`) put a payment that never happened into Money's own breakdown.
+/// The twin is in the same corpus, so the two are told apart by the sentence, not
+/// by the sender or the shape.
+final RegExp _failedPaymentRe = RegExp(
+  r'did\s+not\s+go\s+through'
+  r'|\bnot\s+(?:been\s+)?(?:processed|completed|successful|credited|received)'
+  r'|\bunsuccessful\b'
+  r'|\bfailed\b'
+  r'|\bdeclined\b'
+  r'|\bcould\s+not\s+be\s+processed\b'
+  r'|\bcouldn.t\s+be\s+processed\b'
+  r'|\bcancelled\b|\bcanceled\b',
+  caseSensitive: false,
+);
+
+/// A *debit* card spend is never a repayment of a credit-card bill.
+///
+/// The owner's Kotak debit purchases at a merchant called "Freecharge Payment
+/// Techno" read as three ₹2,009.44 repayments of a Kotak credit card: the merchant
+/// name contains "Payment", and [_cardPaidRe] matches the word anywhere in the
+/// body. The same sentence shape at a merchant without "Payment" in its name
+/// ("spent via Kotak Debit Card XX7683 at GYFTR") already returned null, so the
+/// merchant was the only thing deciding it — and the amount check could not save
+/// it because the balance is quoted separately as "Avl bal Rs.90.20".
+///
+/// A message that says "debit card" and names no credit card is a spend from an
+/// account, whatever the shop is called.
+final RegExp _debitCardRe = RegExp(
+  r'\bdebit[\s-]*card\b|\bdebit\s+card\s+no\b',
+  caseSensitive: false,
+);
+final RegExp _creditCardRe = RegExp(
+  r'\bcredit[\s-]*card\b|\bcredit\s+card\s+(?:no|account|statement)\b',
+  caseSensitive: false,
+);
+
 /// Language that asks for money rather than reporting it.
 ///
 /// The mirror of `money.dart`'s `_payableNoticeRe`, kept here for the repayment
@@ -408,6 +451,15 @@ PaymentNotice? paymentOf(String body, {required int nowMs}) {
   // A loan instalment is not a card payment; money.dart owns that distinction.
   if (RegExp(r'\bloan\b').hasMatch(low)) return null;
   if (!_cardPaidRe.hasMatch(low)) return null;
+
+  // D6: a repayment that did not happen is not a repayment. Checked before the
+  // amount is read, because the failure notice carries an amount like any other.
+  if (_failedPaymentRe.hasMatch(low)) return null;
+
+  // D5: a debit-card spend is spending, never a repayment of a credit-card bill,
+  // whatever the merchant is called.
+  if (_debitCardRe.hasMatch(low) && !_creditCardRe.hasMatch(low)) return null;
+
   // "total amount due" is a bill, not a payment, even though it says "amount".
   if (RegExp(r'\bdue\b').hasMatch(low) &&
       !RegExp(r'\breceived\b|\bcredited\b').hasMatch(low)) {

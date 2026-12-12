@@ -444,9 +444,19 @@ void main() {
           reason: '₹95,818.62 bill against ₹77,600 paid');
       expect(byCard['icici|2000'], closeTo(15475.40, 0.01));
       expect(byCard['idfc|0798'], closeTo(8010.48, 0.01));
-      expect(byCard.containsKey('kotak|7683'), isTrue);
-      // ₹1,10,027.84 before D1; ₹42,479.29 of that was the same debt twice.
-      expect(total, closeTo(69748.55, 0.05),
+      // D4: the owner holds no Kotak credit card. Every 7683 message in the corpus
+      // is a Kotak *debit* purchase, and the ₹6,940.16 that sat on `kotak|7683` was
+      // IDFC's November statement (msg 693 states the same figure for 0798) stored
+      // under the relayer's name. The tile is gone, not the money: it is 0798's.
+      expect(byCard.containsKey('kotak|7683'), isFalse,
+          reason: 'a card the owner does not hold must not be drawn');
+      // D5/D6 removed ₹6,028.32 of debit-card spends read as repayments and ₹2,000
+      // of a payment that did not go through, so no tile's `paid` is inflated.
+      expect(byCard['kotak|7683'], isNull);
+      // ₹69,748.55 included ₹6,940.16 of debt that does not exist (D4). This is
+      // also exactly what a fresh ingest of the same 3,265 messages produces, which
+      // is the invariant `card_restore_repair_test.dart` pins tile-for-tile.
+      expect(total, closeTo(62808.39, 0.05),
           reason: 'the sum of the tiles the owner is shown');
     });
   });

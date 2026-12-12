@@ -25,7 +25,7 @@ import '../core/bank_names.dart';
 import '../core/cards.dart';
 import '../core/day_bucket.dart';
 import '../core/extract.dart';
-import '../core/money.dart' show isCashFlow;
+import '../core/money.dart' show Transaction, isCashFlow;
 import '../core/rules.dart';
 import '../core/sender_key.dart';
 import '../core/sort.dart';
@@ -1308,6 +1308,27 @@ class Store {
         );
       }
 
+      // D4: a stored card's issuer must agree with what today's `cardOf` says about
+      // the message that created it.
+      //
+      // msg 688 ("Bill of INR 6940.16 for IDFC FIRST Bank Credit Card ... use the
+      // Kotak Bank App") was filed under `kotak|7683` by the old `cardOf`, and its
+      // ₹6,940.16 is the same November statement msg 693 states for `idfc|0798` —
+      // so the backup showed a Kotak credit card the owner does not have, holding
+      // another bank's debt. The D2 fix corrected `cardOf` for new messages, but a
+      // stored row with a number is skipped by every repair below (they only ever
+      // look at `last4 IS NULL`), and a restore never re-runs the parse. The check
+      // is therefore per row, against its own message — never "delete the Kotak
+      // row", because a genuine Kotak credit card in a future corpus is legitimate.
+      await _reconcileRowIssuers(txn);
+
+      // And the money rows themselves: `kind` and `cash_flow` are derived from the
+      // body at ingest and read by every Money total, so a row written by a weaker
+      // rule keeps its wrong side of the ledger until the next re-ingest. Placed
+      // after the payment purge above so a row this repair just deleted cannot be
+      // written back.
+      await _reconcileTransactionRules(txn);
+
       final List<Map<String, Object?>> numberless = await txn.query(
         'cards',
         columns: <String>['id', 'issuer'],
@@ -1382,6 +1403,294 @@ class Store {
            AND id NOT IN (SELECT card_id FROM card_payments)
       ''');
     });
+  }
+
+  /// Make every stored money row agree with today's rules about its own message.
+  ///
+  /// The same invariant as [_reconcileRowIssuers], one table over: a stored row must
+  /// say what the shipped rule says about the text that produced it. `cash_flow` is
+  /// *derived* at ingest and then read by every Money total, so a rule that improves
+  /// — as [isCashFlow] did for debit cards — leaves every row written by the old one
+  /// uncounted forever. Measured on the owner's backup before this existed: 39
+  /// spend rows worth ₹53,322.89 were stored `cash_flow = 0` while today's rule says
+  /// the money left the bank, so the hero hid real spending until the next upgrade
+  /// re-ingested everything. Restore and a fresh ingest disagreed about Money in
+  /// exactly the way they disagreed about the tiles (D7).
+  ///
+  /// Narrow on purpose:
+  ///
+  ///  * only rows that have a live message to judge — a row written by hand is the
+  ///    owner's own entry, not this repair's business;
+  ///  * a message today's parser no longer reads as money at all loses its row. The
+  ///    backup carries rows a weaker parser extracted from advertising ("Shop for
+  ///    just Rs.4,263", "payment request of INR 5223 … Pay now") and one
+  ///    ₹1,997,000,000 row from a body no bank sent. A fresh ingest writes none of
+  ///    them, so a restore disagreed with it about Money by ₹1.99 crore — and the
+  ///    figure on screen was the one nobody could act on.
+  ///  * `kind` is repaired alongside the flag, because the two are one decision
+  ///    (`kindOf` and `isCashFlow` are both functions of the same body) and fixing
+  ///    half of it is how a debit spend came to be `card_payment` with cash zero.
+  static Future<void> _reconcileTransactionRules(sql.DatabaseExecutor db) async {
+    final List<Map<String, Object?>> rows = await db.rawQuery('''
+      SELECT t.id AS id, t.kind AS kind, t.cash_flow AS cash_flow,
+             m.body AS body, m.received_at AS received_at, m.sender AS sender,
+             m.category AS category
+        FROM transactions t JOIN messages m ON m.id = t.message_id
+    ''');
+    for (final Map<String, Object?> row in rows) {
+      final String? body = row['body'] as String?;
+      if (body == null) continue;
+      final int id = (row['id']! as num).toInt();
+      final int at = (row['received_at'] as num?)?.toInt() ?? 0;
+      // Through `extract`, not `extractTransaction`: money is the one entity whose
+      // *existence* depends on who sent it, and it is skipped entirely for spam. A
+      // rupee figure from a personal number is a person typing, and the backup holds
+      // rows mined from advertising that a fresh ingest never writes.
+      final Transaction? today = extract(
+        body,
+        category: '${row['category'] ?? 'personal'}',
+        nowMs: at,
+        sender: row['sender'] as String?,
+      ).transaction;
+      if (today == null) {
+        // Not a money movement by today's rules, so the row is not one.
+        await db.delete('transactions', where: 'id = ?', whereArgs: <Object?>[id]);
+        continue;
+      }
+      final int cash = today.cashFlow ? 1 : 0;
+      if (today.kind == row['kind'] && cash == row['cash_flow']) continue;
+      await db.update(
+        'transactions',
+        <String, Object?>{'kind': today.kind, 'cash_flow': cash},
+        where: 'id = ?',
+        whereArgs: <Object?>[id],
+      );
+    }
+  }
+
+  /// Move, fold or drop every stored card row whose issuer disagrees with its own
+  /// message.
+  ///
+  /// The invariant: **a row's issuer must be the issuer today's `cardOf` reads from
+  /// the message that wrote the row.** `_applyV13` below only repairs rows with no
+  /// number (`last4 IS NULL OR last4 = ''`), so a row mis-filed by an older
+  /// `cardOf` — which had a fixed issuer preference order and let a relayer's name
+  /// win — keeps its number and is skipped forever. The owner's backup is exactly
+  /// that case: msg 688 states an IDFC bill and was stored under `kotak|7683`.
+  ///
+  /// Per row, never per issuer, and never by deletion: a future corpus may hold a
+  /// genuine Kotak credit card, and that row is legitimate. What decides is the
+  /// text of the row's own message.
+  ///
+  /// Where the issuer differs:
+  ///
+  ///  * the message names **no card number** — the row belongs to the issuer's row.
+  ///    If that issuer has exactly one tailed card, fold into it; if it has none,
+  ///    rename this row's issuer and keep what it holds; if it has several, the
+  ///    message cannot pick one, so the row keeps its residue and the screen states
+  ///    it rather than guessing (`cardCycles` will not draw a numberless row, and
+  ///    `unattributedPayments` counts its money in words).
+  ///  * the message **names a number** — reconcile on that number, which is the
+  ///    same `(issuer, last4)` identity `ensureCard` uses.
+  ///
+  /// A bill moved onto a card that already states the same figure in the same cycle
+  /// is the same statement seen twice, so it is dropped instead of added — that is
+  /// what makes msg 688's ₹6,940.16 disappear into `idfc|0798`'s own row rather than
+  /// doubling it.
+  ///
+  /// Idempotent: each step either makes the row agree (and the next run finds
+  /// nothing) or leaves it alone for the same reason twice.
+  static Future<void> _reconcileRowIssuers(sql.DatabaseExecutor db) async {
+    final List<Map<String, Object?>> rows = await db.rawQuery('''
+      SELECT 'bill' AS kind, b.id AS row_id, b.card_id AS card_id, b.cycle_key AS cycle,
+             b.due_amount AS amount, b.message_id AS message_id,
+             c.issuer AS issuer, c.last4 AS last4, m.body AS body
+        FROM card_bills b JOIN cards c ON c.id = b.card_id
+        JOIN messages m ON m.id = b.message_id
+      UNION ALL
+      SELECT 'pay', p.id, p.card_id, p.cycle_key, p.amount, p.message_id,
+             c.issuer, c.last4, m.body
+        FROM card_payments p JOIN cards c ON c.id = p.card_id
+        JOIN messages m ON m.id = p.message_id
+      ORDER BY card_id, cycle
+    ''');
+
+    for (final Map<String, Object?> row in rows) {
+      final String? body = row['body'] as String?;
+      if (body == null) continue;
+      final CardId? seen = cardOf(body);
+      // A message that names no card at all is not evidence against the row: it
+      // may be a form the parser has never seen, and moving money on the absence
+      // of a reading is how four real cards became fourteen.
+      if (seen == null || seen.issuer == row['issuer']) continue;
+
+      final int sourceId = (row['card_id']! as num).toInt();
+      final int? targetId = await _issuerTargetFor(db, sourceId, seen);
+      if (targetId == null) continue;
+
+      if (row['kind'] == 'bill') {
+        await _moveOneBill(
+          db,
+          billId: (row['row_id']! as num).toInt(),
+          cycle: row['cycle']! as String,
+          to: targetId,
+        );
+      } else {
+        await _moveOnePayment(
+          db,
+          paymentId: (row['row_id']! as num).toInt(),
+          amount: (row['amount']! as num).toDouble(),
+          messageId: (row['message_id'] as num?)?.toInt(),
+          to: targetId,
+        );
+      }
+    }
+
+    // A row that only ever held the mis-filed debt is residue now. Same rule as the
+    // sweep at the end of `_applyV13`: a card with neither a bill nor a payment is
+    // not a card the owner holds.
+    await _deleteEmptyCards(db);
+  }
+
+  /// Which card row [seen] says a message filed on [sourceId] belongs to, or null
+  /// when the message cannot pick one.
+  static Future<int?> _issuerTargetFor(
+    sql.DatabaseExecutor db,
+    int sourceId,
+    CardId seen,
+  ) async {
+    final String issuer = seen.issuer;
+    final String? tail = seen.last4;
+
+    if (tail != null && tail.isNotEmpty) {
+      // The message names a number: `(issuer, last4)` is the card, exactly as
+      // `ensureCard` decides it. Mint it when it does not exist yet — the row being
+      // repaired was minted from a wrong reading, so its own tail is not evidence
+      // that the card in this message has never been seen.
+      final int? existing = await _cardIdFor(db, issuer, tail);
+      if (existing != null) {
+        return existing == sourceId ? null : existing;
+      }
+      return _insertCard(db, issuer: issuer, last4: tail, label: seen.label);
+    }
+
+    // No number in the message. The issuer's only tailed card is the one card it
+    // can be; several make it unattributable.
+    final List<Map<String, Object?>> tailed = await db.query(
+      'cards',
+      columns: <String>['id'],
+      where: "issuer = ? AND COALESCE(last4, '') <> ''",
+      whereArgs: <Object?>[issuer],
+      orderBy: 'id ASC',
+    );
+    if (tailed.length == 1) {
+      final int id = (tailed.single['id']! as num).toInt();
+      return id == sourceId ? null : id;
+    }
+
+    // Several cards: leave the row where it is but give it the right issuer, so the
+    // screen can state the money instead of hiding it on another bank's card. The
+    // row keeps no number (`seen.last4` is null), so it is never drawn as a card
+    // the owner holds.
+    await db.update(
+      'cards',
+      <String, Object?>{'issuer': issuer, 'last4': null},
+      where: 'id = ?',
+      whereArgs: <Object?>[sourceId],
+    );
+    return null;
+  }
+
+  /// Re-point one bill, folding it into an existing (card, cycle) rather than
+  /// drawing the same statement twice.
+  static Future<void> _moveOneBill(
+    sql.DatabaseExecutor db, {
+    required int billId,
+    required String cycle,
+    required int to,
+  }) async {
+    final List<Map<String, Object?>> existing = await db.query(
+      'card_bills',
+      columns: <String>['id', 'due_amount', 'updated_at'],
+      where: 'card_id = ? AND cycle_key = ?',
+      whereArgs: <Object?>[to, cycle],
+      limit: 1,
+    );
+    if (existing.isEmpty) {
+      await db.update(
+        'card_bills',
+        <String, Object?>{'card_id': to},
+        where: 'id = ?',
+        whereArgs: <Object?>[billId],
+      );
+      return;
+    }
+    // The target already states this cycle. The moved row is either the same
+    // statement (drop it — one debt, one row) or a newer correction of it.
+    final List<Map<String, Object?>> mine = await db.query(
+      'card_bills',
+      columns: <String>['due_amount', 'updated_at'],
+      where: 'id = ?',
+      whereArgs: <Object?>[billId],
+      limit: 1,
+    );
+    if (mine.isNotEmpty && _billWins(mine.first, existing.first)) {
+      await db.delete('card_bills',
+          where: 'id = ?', whereArgs: <Object?>[existing.first['id']]);
+      await db.update(
+        'card_bills',
+        <String, Object?>{'card_id': to},
+        where: 'id = ?',
+        whereArgs: <Object?>[billId],
+      );
+      return;
+    }
+    await db.delete('card_bills', where: 'id = ?', whereArgs: <Object?>[billId]);
+  }
+
+  /// Re-point one repayment, folding an exact re-sighting into the target row.
+  static Future<void> _moveOnePayment(
+    sql.DatabaseExecutor db, {
+    required int paymentId,
+    required double amount,
+    required int? messageId,
+    required int to,
+  }) async {
+    final List<Map<String, Object?>> existing = await db.rawQuery(
+      'SELECT id FROM card_payments '
+      ' WHERE card_id = ? AND ABS(amount - ?) < 0.005 AND paid_at = ? AND id != ? '
+      '   AND COALESCE(message_id, -1) = ? '
+      ' LIMIT 1',
+      <Object?>[to, amount, await _paidAtOf(db, paymentId), paymentId,
+          messageId ?? -1],
+    );
+    if (existing.isNotEmpty) {
+      await db.delete('card_payments',
+          where: 'id = ?', whereArgs: <Object?>[paymentId]);
+      return;
+    }
+    await db.update(
+      'card_payments',
+      <String, Object?>{
+        'card_id': to,
+        // The card id is baked into the key, so the old one names a row that may
+        // be about to disappear.
+        'dedupe_key': paymentKeyOf(to, amount, await _paidAtOf(db, paymentId), messageId),
+      },
+      where: 'id = ?',
+      whereArgs: <Object?>[paymentId],
+    );
+  }
+
+  static Future<int> _paidAtOf(sql.DatabaseExecutor db, int paymentId) async {
+    final List<Map<String, Object?>> rows = await db.query(
+      'card_payments',
+      columns: <String>['paid_at'],
+      where: 'id = ?',
+      whereArgs: <Object?>[paymentId],
+      limit: 1,
+    );
+    return rows.isEmpty ? 0 : (rows.first['paid_at']! as num).toInt();
   }
 
   /// Keep only the payments on a numberless row that no named card counts.
