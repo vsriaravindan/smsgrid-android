@@ -19,7 +19,82 @@ import '../core/snooze.dart';
 import '../core/sort.dart' show kOverdueGraceMs;
 import 'design.dart';
 import 'format.dart';
+import 'inbox_screen.dart' show MessageDetailScreen;
 import 'shell.dart';
+
+/// Whether a reminder row points at a message at all.
+///
+/// `reminders.message_id` is `NOT NULL` and a reminder the owner typed by hand
+/// is stored with `message_id = 0` — it has no message, and there is no row with
+/// id 0. Treating "no source" as `null` therefore read a hand-added reminder as
+/// one whose message had been deleted, and the owner got "that message was
+/// hidden" for a bill they had just typed in. Zero and negative both mean no
+/// message.
+bool reminderHasSource(int? messageId) => messageId != null && messageId > 0;
+
+final RegExp _pnrInText = RegExp(
+  // The separator varies: "PNR 4512879032", "PNR-7006199038", "PNR: ABC1234567".
+  // A bare `\s*` missed the hyphenated form, so a real PNR in the message body
+  // produced no reference on the row at all.
+  r'\b(?:pnr|pnp)[\s\-:#.]*(?:no\.?|number)?[\s\-:]*([0-9]{8,12}|[A-Z]{2,3}[0-9]{6,8})\b',
+  caseSensitive: false,
+);
+final RegExp _flightInText = RegExp(r'\b(\d[A-Z]\s?-?\s?\d{3,4})\b');
+
+/// The reference a ticket carries, from the fields that are actually stored.
+///
+/// The body's PNR was kept in the reminder's `notes` at parse time and also
+/// lands in the title ("Train · PNR 4512879032"); a flight has no PNR, so its
+/// number is the reference. Nothing is re-parsed from the message here: a row
+/// must be readable without loading its message, because the message may since
+/// have been hidden. Returns null when there is no reference to show — an
+/// appointment has none, and inventing one would be a lie on the row.
+///
+/// A reference the title already shows is not repeated: "Indigo · 6E-5122" with
+/// "6E-5122" printed underneath is the same fact twice, and on a 390px row it
+/// costs a line that could carry the date.
+String? reminderReference(Map<String, Object?> row) {
+  if ((row['kind'] as String?) != 'travel') return null;
+  final String title = '${row['title'] ?? ''}';
+  final String notes = '${row['notes'] ?? ''}';
+  final RegExpMatch? pnr = _pnrInText.firstMatch(notes) ?? _pnrInText.firstMatch(title);
+  if (pnr != null) {
+    final String ref = 'PNR ${pnr.group(1)}';
+    return title.contains(pnr.group(1)!) ? null : ref;
+  }
+  final RegExpMatch? flight = _flightInText.firstMatch(title) ?? _flightInText.firstMatch(notes);
+  final String? code = flight?.group(1)?.replaceAll(' ', '');
+  if (code == null) return null;
+  return title.contains(code) ? null : code;
+}
+
+/// "due 14 Dec 2026" — the date as the statement prints it.
+///
+/// The relative label above it ("In 2 days") answers *how soon*; this answers
+/// *which date*, which is the thing the owner matches against the bank's own
+/// wording and the thing that tells two statements apart.
+String reminderDueLine(int dueMs) {
+  final DateTime d = DateTime.fromMillisecondsSinceEpoch(dueMs);
+  const List<String> months = <String>[
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  return 'due ${d.day} ${months[d.month - 1]} ${d.year}';
+}
+
+/// The small print under a reminder row, assembled from stored fields only.
+///
+/// Empty for kinds that have neither a date to restate nor a reference, so the
+/// widget can skip the line rather than draw a blank one.
+String reminderFactLine(Map<String, Object?> row) {
+  final int? due = (row['due_at'] as num?)?.toInt();
+  final bool pending = ((row['status'] as String?) ?? 'pending') == 'pending';
+  final String? reference = reminderReference(row);
+  return <String>[
+    if (due != null && pending) reminderDueLine(due),
+    ?reference,
+  ].join('  ·  ');
+}
 
 /// How long a missed due date keeps its "overdue" standing on this page.
 ///
@@ -45,6 +120,26 @@ class _RemindersScreenState extends State<RemindersScreen> {
   bool _loading = true;
   bool _showDone = false;
   int _tab = 0;
+
+  /// Whether the Overdue strip is the one being shown.
+  ///
+  /// The Due page used to draw overdue at the top of one long list, so the first
+  /// thing the owner saw on opening it was what they had already missed. The
+  /// front is now only what is still ahead; overdue has its own strip and its
+  /// count is on the pill, so nothing is hidden.
+  bool _showOverdue = false;
+  /// How many rows fall in the overdue group right now, for the pill's badge.
+  int get _overdueCount {
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    return _items.where((Map<String, Object?> row) {
+      return dueGroupOf(
+            status: (row['status'] as String?) ?? '',
+            dueAt: (row['due_at'] as num?)?.toInt(),
+            nowMs: now,
+          ) ==
+          DueGroup.overdue;
+    }).length;
+  }
 
   @override
   void initState() {
@@ -169,21 +264,54 @@ class _RemindersScreenState extends State<RemindersScreen> {
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: Row(
               children: <Widget>[
-                FilterPill(
-                  label: 'Bills & tickets',
-                  selected: _tab == 0,
-                  onTap: () => setState(() => _tab = 0),
+                // The type pills scroll if they must; the Current/Overdue
+                // switch is pinned, because the overdue count is the whole point
+                // of the front tab staying honest. Four pills in one row measured
+                // 409px at 390 wide, so the Overdue badge — the one thing that
+                // says "you have 2 late bills" — was the part cut off the edge.
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: <Widget>[
+                        FilterPill(
+                          label: 'Bills & tickets',
+                          selected: _tab == 0,
+                          onTap: () => setState(() {
+                            _tab = 0;
+                            // Parcels has no overdue strip, so coming back to
+                            // bills must not land on a strip that is not drawn.
+                            _showOverdue = false;
+                          }),
+                        ),
+                        const SizedBox(width: 7),
+                        FilterPill(
+                          label: 'Parcels',
+                          selected: _tab == 1,
+                          color: skin.accent2,
+                          count: _parcels.where((Map<String, Object?> p) {
+                            return (p['status'] as String?) != 'delivered';
+                          }).length,
+                          onTap: () => setState(() => _tab = 1),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-                const SizedBox(width: 7),
-                FilterPill(
-                  label: 'Parcels',
-                  selected: _tab == 1,
-                  color: skin.accent2,
-                  count: _parcels.where((Map<String, Object?> p) {
-                    return (p['status'] as String?) != 'delivered';
-                  }).length,
-                  onTap: () => setState(() => _tab = 1),
-                ),
+                // Overdue is a strip of the bills list, reached from here so the
+                // front of the page is only what is still ahead of you. The
+                // count stays visible, so nothing is hidden — one tap away, not
+                // gone. An ignored reminder still demotes to `older` after the
+                // grace window, so this badge empties itself.
+                if (_tab == 0) ...<Widget>[
+                  const SizedBox(width: 10),
+                  _DueSwitch(
+                    skin: skin,
+                    overdue: _showOverdue,
+                    count: _overdueCount,
+                    onSelect: (bool overdue) => setState(() => _showOverdue = overdue),
+                  ),
+                ],
               ],
             ),
           ),
@@ -194,6 +322,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
                     ? _ReminderList(
                         items: _items,
                         showSettled: _showDone,
+                        onlyOverdue: _showOverdue,
                         skin: skin,
                         state: widget.state,
                         onChanged: _afterChange,
@@ -211,10 +340,114 @@ class _RemindersScreenState extends State<RemindersScreen> {
   }
 }
 
+/// The Current / Overdue switch, as one control rather than two pills.
+///
+/// Drawn as a single segmented control because the two halves are one question —
+/// "which half of the list am I looking at" — and because two separate pills
+/// plus Bills/Parcels measured 409px on a 390px phone, which clipped the overdue
+/// count off the screen edge. The badge is why this control is pinned rather
+/// than scrolled: the count has to be visible from the front tab, or hiding
+/// overdue behind a tab would be hiding it altogether.
+class _DueSwitch extends StatelessWidget {
+  const _DueSwitch({
+    required this.skin,
+    required this.overdue,
+    required this.count,
+    required this.onSelect,
+  });
+
+  final Skin skin;
+  final bool overdue;
+  final int count;
+  final ValueChanged<bool> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget half({
+      required String label,
+      required bool selected,
+      required Color tint,
+      required int? badge,
+      required VoidCallback onTap,
+    }) {
+      return Semantics(
+        button: true,
+        selected: selected,
+        label: badge == null ? label : '$label, $badge',
+        excludeSemantics: true,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(999),
+              color: selected ? tint.withValues(alpha: skin.dark ? 0.22 : 0.14) : Colors.transparent,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  label,
+                  style: Typo.body(
+                    selected ? tint : skin.textDim,
+                    size: 12,
+                    weight: FontWeight.w600,
+                    height: 1.1,
+                  ),
+                ),
+                if (badge != null && badge > 0) ...<Widget>[
+                  const SizedBox(width: 5),
+                  Text(
+                    '$badge',
+                    style: Typo.num(selected ? tint : skin.textFaint,
+                        size: 11, weight: FontWeight.w600),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(999),
+        color: skin.surface.withValues(alpha: 0.55),
+        border: Border.all(color: skin.line),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          half(
+            label: 'Current',
+            selected: !overdue,
+            tint: skin.accent,
+            badge: null,
+            onTap: () => onSelect(false),
+          ),
+          half(
+            label: 'Overdue',
+            selected: overdue,
+            tint: skin.danger,
+            badge: count,
+            onTap: () => onSelect(true),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _ReminderList extends StatelessWidget {
   const _ReminderList({
     required this.items,
     required this.showSettled,
+    required this.onlyOverdue,
     required this.skin,
     required this.state,
     required this.onChanged,
@@ -226,6 +459,11 @@ class _ReminderList extends StatelessWidget {
   /// well as [DueGroup.settled]: a reminder ignored for a fortnight is history
   /// too, and showing it by default is how the page stopped being about now.
   final bool showSettled;
+
+  /// When true, draw only the overdue group — the Overdue strip. When false,
+  /// draw everything except overdue, so the front is what is still ahead. A row
+  /// belongs to exactly one strip, so nothing can appear twice or vanish.
+  final bool onlyOverdue;
 
   final Skin skin;
   final AppState state;
@@ -247,17 +485,31 @@ class _ReminderList extends StatelessWidget {
       byGroup[group]!.add(row);
     }
     // Declaration order is draw order, so overdue is already at the top.
+    // The two strips are exclusive: Current draws everything except overdue,
+    // Overdue draws only it.
     final List<DueGroup> groups = <DueGroup>[
       for (final DueGroup group in DueGroup.values)
-        if (byGroup[group]!.isNotEmpty && (showSettled || !group.isHistory)) group,
+        if (byGroup[group]!.isNotEmpty &&
+            stripDraws(
+              group: group,
+              onlyOverdue: onlyOverdue,
+              showSettled: showSettled,
+            ))
+          group,
     ];
     if (groups.isEmpty) {
-      return const EmptyState(
-        icon: Icons.event_available_rounded,
-        title: 'Nothing due',
-        message:
-            'Bills, tickets and appointments found in your messages land here with their due date. Add your own with the + button.',
-      );
+      return onlyOverdue
+          ? const EmptyState(
+              icon: Icons.check_circle_outline_rounded,
+              title: 'Nothing overdue',
+              message: 'Every bill and ticket on this page is still ahead of its date.',
+            )
+          : const EmptyState(
+              icon: Icons.event_available_rounded,
+              title: 'Nothing due',
+              message:
+                  'Bills, tickets and appointments found in your messages land here with their due date. Add your own with the + button.',
+            );
     }
 
     return ListView.builder(
@@ -300,6 +552,21 @@ class _ReminderList extends StatelessWidget {
 
 /// A section of the Due tab, declared in drawing order.
 ///
+/// Which strip a group is drawn on.
+///
+/// One predicate, used by the list and by its tests, because the failure mode
+/// here is two places disagreeing: a row drawn on both strips (the owner sees
+/// the same bill twice) or on neither (a bill disappears). Passing
+/// [onlyOverdue] true means the Overdue strip is showing.
+bool stripDraws({
+  required DueGroup group,
+  required bool onlyOverdue,
+  bool showSettled = true,
+}) {
+  if (!showSettled && group.isHistory) return false;
+  return (group == DueGroup.overdue) == onlyOverdue;
+}
+
 /// What is late comes first because it is the only thing on the page that has
 /// already cost the owner something. [older] exists so that silence stays
 /// reachable without competing for attention: it is history, not work.
@@ -430,6 +697,80 @@ class _ReminderCard extends StatelessWidget {
     return dueLabel(due);
   }
 
+  /// Whether the title already ends in the money figure.
+  ///
+  /// Bills are titled "SBI payment — ₹12,480", so drawing the amount again
+  /// underneath is noise. The previous line skipped the amount whenever the
+  /// title contained a rupee sign *anywhere*, which hid the figure on any title
+  /// with a refund or a limit in it; checking the tail is what the title
+  /// actually promises.
+  bool get _titleCarriesAmount {
+    final String title = '${row['title'] ?? ''}'.trim();
+    return RegExp(r'₹\s*[\d,]+(\.\d+)?$').hasMatch(title);
+  }
+
+  Future<void> _openSource(BuildContext context) async {
+    final int? messageId = (row['message_id'] as num?)?.toInt();
+    // A hand-added reminder is stored with `message_id = 0`, not null (the
+    // column is NOT NULL). Reading only null as "no source" sent the owner to
+    // "that message was hidden" for a bill they had just typed in.
+    if (!reminderHasSource(messageId)) {
+      await _showHandmadeDetail(context);
+      return;
+    }
+    final Map<String, Object?>? message = await state.store.liveMessage(messageId!);
+    if (!context.mounted) return;
+    if (message == null) {
+      // Hidden, or from a blocked sender. One line, not a blank page.
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('That message was hidden or blocked, so it no longer opens.'),
+        ),
+      );
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => MessageDetailScreen(
+          state: state,
+          message: message,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showHandmadeDetail(BuildContext context) async {
+    final int? due = (row['due_at'] as num?)?.toInt();
+    final double? amount = (row['amount'] as num?)?.toDouble();
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (BuildContext ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text('${row['title'] ?? 'Reminder'}',
+                style: Typo.body(skin.text, size: 16)),
+            const SizedBox(height: 10),
+            if (amount != null)
+              Text('Amount  ${money(amount)}',
+                  style: Typo.body(skin.textDim, size: 13)),
+            if (due != null)
+              Text('Due  ${absoluteTime(due)}',
+                  style: Typo.body(skin.textDim, size: 13)),
+            const SizedBox(height: 10),
+            Text(
+              'Added by hand, so there is no message to open.',
+              style: Typo.body(skin.textFaint, size: 12),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final String kind = (row['kind'] as String?) ?? 'custom';
@@ -445,6 +786,8 @@ class _ReminderCard extends StatelessWidget {
       radius: 16,
       padding: const EdgeInsets.fromLTRB(14, 12, 10, 8),
       borderColor: overdue ? skin.danger.withValues(alpha: 0.35) : null,
+      // The whole card opens the message it was parsed from.
+      onTap: () => _openSource(context),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -476,6 +819,12 @@ class _ReminderCard extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 3),
+                    // Two lines of fact, not one run-on: bills lead with the
+                    // money owed and when, tickets with the reference and the
+                    // date. Before this a bill row showed only its title and a
+                    // relative date — "SBI payment — ₹12,480 · In 2 days" — so
+                    // two statements from one bank were indistinguishable
+                    // without opening each one.
                     Row(
                       children: <Widget>[
                         if (due != null)
@@ -483,10 +832,7 @@ class _ReminderCard extends StatelessWidget {
                             _whenText(due),
                             style: Typo.body(overdue ? skin.danger : skin.textFaint, size: 11),
                           ),
-                        // The title already carries the amount for bills
-                        // ("SBI payment — ₹12,480"); repeating it on the next
-                        // line just adds noise.
-                        if (amount != null && !'${row['title']}'.contains('₹')) ...<Widget>[
+                        if (amount != null && !_titleCarriesAmount) ...<Widget>[
                           Text('  ·  ', style: Typo.body(skin.textFaint, size: 11)),
                           Text(money(amount), style: Typo.num(skin.textDim, size: 11)),
                         ],
@@ -496,6 +842,19 @@ class _ReminderCard extends StatelessWidget {
                         ],
                       ],
                     ),
+                    // The absolute date and the reference: what the row needs
+                    // to be identifiable. "In 6 days" is a feeling; "18 Dec
+                    // 2026" is the thing on the statement, and a PNR is the only
+                    // way to tell one train from another.
+                    if (reminderFactLine(row).isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 2),
+                      Text(
+                        reminderFactLine(row),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Typo.body(skin.textFaint, size: 10.5, height: 1.3),
+                      ),
+                    ],
                   ],
                 ),
               ),

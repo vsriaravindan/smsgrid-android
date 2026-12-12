@@ -322,9 +322,14 @@ class _MoneyScreenState extends State<MoneyScreen> {
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-                : ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
-                    children: <Widget>[
+                : LayoutBuilder(builder: (BuildContext bctx, BoxConstraints box) {
+                    // Two columns need room for both: at 900 the money column
+                    // still gets ~660px beside a 320px card column. Below that
+                    // the cards stay a section inside the money list, exactly
+                    // where they were — a column is a responsive intention, not
+                    // a reason to squeeze either side.
+                    final bool wide = box.maxWidth >= 900 && _cardCycles.isNotEmpty;
+                    final List<Widget> moneyColumn = <Widget>[
                       Row(
                         children: <Widget>[
                           for (final MapEntry<String, int> entry in <String, int>{
@@ -346,6 +351,10 @@ class _MoneyScreenState extends State<MoneyScreen> {
                             ),
                         ],
                       ),
+                      // A wide screen has room for the cards beside the money,
+                      // so they lead the column. On a phone they stay inline
+                      // further down, exactly as before. One widget, one set of
+                      // figures.
                       const SizedBox(height: 14),
                       Glass(
                         padding: const EdgeInsets.all(18),
@@ -542,30 +551,17 @@ class _MoneyScreenState extends State<MoneyScreen> {
                       // Cards sit under Money but are their own kind of thing: a
                       // statement is a debt with a date, a balance is money you
                       // hold. Each tile opens the card's own page.
-                      if (_cardCycles.isNotEmpty) ...<Widget>[
+                      // On a phone the cards are a section here; on a wide
+                      // screen they are the top-right column above. One widget,
+                      // so the figures cannot differ.
+                      if (_cardCycles.isNotEmpty && !wide) ...<Widget>[
                         const SizedBox(height: 18),
-                        SectionHeader(
-                          title: 'Cards',
-                          caption: 'Statement dues — not spending, and not a balance.',
-                          trailing: TextButton(
-                            onPressed: _openCards,
-                            child: Text('Bills & due dates',
-                                style: Typo.body(skin.accent, size: 11.5)),
-                          ),
-                        ),
-                        Glass(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          child: Column(
-                            children: <Widget>[
-                              for (final Map<String, Object?> card in _cardCycles)
-                                _CardTile(
-                                  row: card,
-                                  skin: skin,
-                                  hidden: state.numbersHidden,
-                                  onTap: () => _openCardDetail(card),
-                                ),
-                            ],
-                          ),
+                        _CardsColumn(
+                          cycles: _cardCycles,
+                          skin: skin,
+                          hidden: state.numbersHidden,
+                          onOpenAll: _openCards,
+                          onOpenCard: _openCardDetail,
                         ),
                       ],
                       if (debit > 0) ...<Widget>[
@@ -678,11 +674,98 @@ class _MoneyScreenState extends State<MoneyScreen> {
                             ],
                           ),
                         ),
-                    ],
-                  ),
+                    ];
+                    // The money column: the range pills, the hero, accounts,
+                    // the chart, where it went, merchants, movements.
+                    final Widget moneyList = ListView(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+                      children: moneyColumn,
+                    );
+                    if (!wide) return moneyList;
+                    // Wide: the cards get their own column beside the money.
+                    // Nothing about what they compute changes — this is the same
+                    // _CardsColumn widget drawing the same `cardCycles` rows it
+                    // drew inside the list, so a figure cannot differ between
+                    // the two layouts.
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Expanded(child: moneyList),
+                        SizedBox(
+                          width: 330,
+                          child: ListView(
+                            padding: const EdgeInsets.fromLTRB(0, 0, 16, 28),
+                            children: <Widget>[
+                              const SizedBox(height: 44),
+                              _CardsColumn(
+                                cycles: _cardCycles,
+                                skin: skin,
+                                hidden: state.numbersHidden,
+                                onOpenAll: _openCards,
+                                onOpenCard: _openCardDetail,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    );
+                  }),
           ),
         ],
       ),
+    );
+  }
+}
+
+/// The cards, as their own block.
+///
+/// One widget for both layouts: on a phone it is a section inside the money
+/// list, on a wide screen it is the right-hand column. Sharing it is what keeps
+/// the two layouts from showing different figures.
+class _CardsColumn extends StatelessWidget {
+  const _CardsColumn({
+    required this.cycles,
+    required this.skin,
+    required this.hidden,
+    required this.onOpenAll,
+    required this.onOpenCard,
+  });
+
+  final List<Map<String, Object?>> cycles;
+  final Skin skin;
+  final bool hidden;
+  final VoidCallback onOpenAll;
+  final void Function(Map<String, Object?> card) onOpenCard;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        SectionHeader(
+          title: 'Cards',
+          caption: 'Statement dues — not spending, and not a balance.',
+          trailing: TextButton(
+            onPressed: onOpenAll,
+            child: Text('Bills & due dates',
+                style: Typo.body(skin.accent, size: 11.5)),
+          ),
+        ),
+        Glass(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Column(
+            children: <Widget>[
+              for (final Map<String, Object?> card in cycles)
+                _CardTile(
+                  row: card,
+                  skin: skin,
+                  hidden: hidden,
+                  onTap: () => onOpenCard(card),
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

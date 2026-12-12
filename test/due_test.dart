@@ -138,4 +138,42 @@ void main() {
       expect(DueGroup.later.isHistory, isFalse);
     });
   });
+
+  // The Due page shows what is still ahead of you, and puts what you already
+  // missed behind its own strip. The rule is one predicate so the front and the
+  // strip cannot disagree about where a row belongs — a reminder must appear in
+  // exactly one of them, never both and never neither.
+  group('a row belongs to exactly one strip', () {
+    test('overdue rows are only on the overdue strip', () {
+      expect(stripDraws(group: DueGroup.overdue, onlyOverdue: true), isTrue);
+      expect(stripDraws(group: DueGroup.overdue, onlyOverdue: false), isFalse);
+    });
+
+    test('current rows are only on the front strip', () {
+      for (final DueGroup g in <DueGroup>[
+        DueGroup.today,
+        DueGroup.week,
+        DueGroup.later,
+      ]) {
+        expect(stripDraws(group: g, onlyOverdue: true), isFalse, reason: '$g');
+        expect(stripDraws(group: g, onlyOverdue: false), isTrue, reason: '$g');
+      }
+    });
+
+    test('every group lands somewhere, and only where it should', () {
+      for (final DueGroup g in DueGroup.values) {
+        final bool front = stripDraws(group: g, onlyOverdue: false);
+        final bool late = stripDraws(group: g, onlyOverdue: true);
+        expect(front && late, isFalse,
+            reason: '$g cannot be in both strips');
+      }
+    });
+
+    test('history stays behind the toggle on both strips', () {
+      for (final DueGroup g in <DueGroup>[DueGroup.older, DueGroup.settled]) {
+        expect(stripDraws(group: g, onlyOverdue: false, showSettled: false), isFalse);
+        expect(stripDraws(group: g, onlyOverdue: true, showSettled: false), isFalse);
+      }
+    });
+  });
 }
