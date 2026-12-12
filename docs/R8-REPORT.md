@@ -30,13 +30,14 @@ splitting a movement.
 
 The bound replaces the missing upper bound as well (your A2):
 
-* measured from the card's own `card_bills.due_at` — the shortest gap between two statements;
-* clamped to 1 day–62 days, defaulting to 31 days when fewer than two statements are known.
+* measured from the card's own `card_bills.due_at` — the modal gap between statements;
+* clamped to a week–62 days, defaulting to 62 days when the card has no usable gap.
 
 > **Superseded in round nine.** The shortest gap is wrong (one revised due date is not a shorter
 > billing cycle) and a start of 31 days made the 62-day ceiling dead code. Round nine reads the
 > **modal** gap instead, clamps a week to 62 days honestly, and defaults to 62 when the card has
-> fewer than three statements. See "Round nine" at the foot of this file and `test/card_fold_identity_rule_test.dart`.
+> no usable gap (fewer than two statements, or only gaps under a week). See "Round nine" at the
+> foot of this file and `test/card_fold_identity_rule_test.dart`.
 
 So a card with no statements at all is bounded too. Ninety-day-apart sightings are two payments
 (two rows, ₹12,000 tile, −₹12,000 hero), which is the repo's stated principle that losing a real

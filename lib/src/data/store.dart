@@ -156,12 +156,13 @@ String _kPaymentOwnsCash(String alias) => '($alias.message_id IS NULL'
 /// genuine statements one day apart and there is only one gap to take a mode from — two
 /// statements are not a period, and a one-day window split a two-day confirmation.
 ///
-/// With fewer than three statements (fewer than two gaps) there is no mode to take and the
-/// default is 62 days — the ceiling, because a card the parser has only seen one statement
-/// for (the ordinary first month after installing) is exactly where a 31-day default split a
-/// genuine 32-to-40-day confirmation into a second payment. Defect B is the limit of that
-/// trade: two balance-less sightings of the same amount on one card within two months cannot
-/// be told apart by time at all.
+/// With no usable gap (no gap, or only gaps below [_kMinCardPeriodMs]) there is no mode to take
+/// and the default is 62 days — the ceiling, because a card the parser has only seen one
+/// statement for (the ordinary first month after installing) is exactly where a 31-day default
+/// split a genuine 32-to-40-day confirmation into a second payment. Two statements 10 days
+/// apart are not a period either, so they give the default rather than a 10-day window.
+/// Defect B is the limit of that trade: two balance-less sightings of the same amount on one
+/// card within two months cannot be told apart by time at all.
 String _kCardPeriodMs(String card) => 'MIN($_kDefaultCardPeriodMs, '
     'MAX($_kMinCardPeriodMs, COALESCE(('
     'SELECT g.gap FROM ('
@@ -3143,9 +3144,11 @@ class Store {
   /// Round eight's version of this function started at 31 days and only ever lowered it, so
   /// its documented 62-day ceiling was dead and a quarterly card's genuine 45-day-late
   /// confirmation split in two. It now reads the modal gap between statements and clamps
-  /// honestly: 1 day at the bottom (two bills a minute apart are a parse artefact, not a
-  /// period), 62 days at the top, 62 when the card has one statement or none — see
-  /// [_kCardPeriodMs] for why a too-wide window is the safe side of this trade.
+  /// honestly at [_kMinCardPeriodMs] (a week) at the bottom and 62 days at the top, and
+  /// returns [_kDefaultCardPeriodMs] (62 days) when the card has no usable gap to take a mode
+  /// from — see [_kCardPeriodMs] for why a too-wide window is the safe side of this trade.
+  /// The floor is a week and not a day: two statements a minute apart are a parse artefact (a
+  /// bank revising a due date), not a billing period.
   static Future<int> _paymentMatchWindowMs(
     sql.DatabaseExecutor db, {
     required int cardId,
