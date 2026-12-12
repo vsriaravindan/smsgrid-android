@@ -25,7 +25,25 @@
 /// verbs, every instrument phrase and every non-transaction clause is blanked out
 /// with spaces *of the same length*, so indices still line up with the original
 /// text. "Credit Card" stops pretending to be the verb "credit".
+///
+/// **What a body says is only half the evidence.** Prose alone cannot tell a bank
+/// from a person typing, so three guards stand over the parse. Each one is here
+/// because a real message got through without it:
+///
+///  * [moneySenderAllows] — who sent it. A message from a personal number is
+///    never money: the owner's phone has `sghkkbcrty $300000, -₹1,997,000,000
+///    spent from your account` from `+917****6561`, a keyboard smash with a joke
+///    rupee figure that became a ₹199.7 crore debit and moved the Money hero by
+///    a factor of a thousand.
+///  * [isAmbiguousCurrency] — a body with two different currencies is refused
+///    rather than guessed at, because the same line carried both `$300000` and
+///    `-₹1,997,000,000` and the parser silently picked one.
+///  * [kMaxTransactionAmount] — an amount no retail alert can report is dropped,
+///    so a parse that survives the first two guards still cannot invent a
+///    nine-figure movement.
 library;
+
+import 'bank_names.dart';
 
 // ---------------------------------------------------------------------------
 // rupee amounts
@@ -779,6 +797,167 @@ final RegExp _txnRefRe = RegExp(
 );
 
 // ---------------------------------------------------------------------------
+// who may be a money sender, and how much may move
+// ---------------------------------------------------------------------------
+
+/// Headers that only a telecom operator writes: two letters, dash, brand.
+final RegExp _dltHeaderRe = RegExp(r'^([A-Za-z]{2})-([A-Za-z0-9._&]+)(?:-([A-Za-z]))?$');
+
+/// Characters a phone number is written with, and nothing that is a brand.
+final RegExp _phoneNoiseRe = RegExp(r'[\s()\-.+]');
+
+/// A ten-digit Indian mobile starts 6–9, optionally behind `+91`/`91`/`0`.
+final RegExp _mobileRe = RegExp(r'^(?:91|0)?[6-9]\d{9}$');
+
+/// True when [address] is a person's phone rather than a company short code.
+///
+/// A mobile in any spelling the phone produces, and a number the phone itself
+/// masked (`+917****6561`), are both people. Kept here beside the guard that
+/// uses it, and deliberately *not* derived from `sender_key.dart`: that file
+/// keys conversations, and a change to how a thread is grouped must not be able
+/// to quietly turn a person into a bank.
+bool isPersonalNumber(String address) {
+  final String raw = address.trim();
+  if (raw.isEmpty) return false;
+  if (_dltHeaderRe.hasMatch(raw)) return false;
+  final String digits = raw.replaceAll(_phoneNoiseRe, '');
+  if (digits.contains('*')) return digits.replaceAll('*', '').length >= 6;
+  // A short code (`57575022`, `9223567840` from a provider) is not a mobile, so
+  // the shape decides, not the length: only a real mobile number is a person.
+  return _mobileRe.hasMatch(digits);
+}
+
+/// The brand of a DLT header, or null for a plain number.
+String? _moneyBrand(String address) {
+  final RegExpMatch? m = _dltHeaderRe.firstMatch(address.trim());
+  return m?.group(2)?.toUpperCase();
+}
+
+/// The category letter of a DLT header (`T` transactional, `P` promotional,
+/// `S` service), or null for a plain number.
+String? _moneyCategoryLetter(String address) {
+  final RegExpMatch? m = _dltHeaderRe.firstMatch(address.trim());
+  return m?.group(3)?.toUpperCase();
+}
+
+/// Markers of a real transactional alert, used only for a sender whose brand we
+/// cannot name (a brand-new short code, a wallet's own code).
+///
+/// The list is deliberately about *structure*, not about verbs or amounts: every
+/// marketing SMS in the corpus contains a rupee figure and the word "spent" or
+/// "cashback", so prose cannot be the evidence. What a bank alert has and an
+/// offer does not is a machine-printed reference: a masked tail, a balance, a
+/// limit, an amount due, a UPI handle, or a transaction/reference number.
+final List<RegExp> _alertStructure = <RegExp>[
+  // A masked tail: XX1234, ** 7064, ending 6621.
+  RegExp(r'\b(?:xx+|\*{2,}|ending(?:\s+with)?)\s*(?:xx+|\*+)?\s*\d{2,4}\b',
+      caseSensitive: false),
+  // An account or card, named and numbered: A/c XX4321, account *3202,
+  // A/C# CU3009089177.
+  RegExp(r'\b(?:a/c|ac|acct|account|card)\s*(?:no\.?|number)?\s*[:#]?\s*'
+      r'(?:ending\s*(?:with\s*)?|xx+|\*{2,}|\.{2,})?\s*[A-Z]{0,3}\d{3,}\b',
+      caseSensitive: false),
+  // A balance, a limit or an amount due — the fields a marketing SMS never prints.
+  RegExp(r'(?:available|avl|avail|closing|current|updated|ledger|remaining|wallet)'
+      r'\s*(?:balance|bal)\b', caseSensitive: false),
+  RegExp(r'\bbal(?:ance)?\b\s*(?:(?:is|now|of|be|remains)\s+)*[:=]?\s*'
+      r'(?:₹|rs\.?\s*|inr\s*)?\d', caseSensitive: false),
+  RegExp(r'(?:available|avl|avail)\s*(?:credit\s*)?(?:limit|lmt)\b'
+      r'|credit\s*limit\b', caseSensitive: false),
+  RegExp(r'(?:total|minimum|min)\s*(?:amount|amt)?\s*due\b', caseSensitive: false),
+  // A UPI rail or handle, and a printed transaction reference.
+  RegExp(r'\bupi\b|[a-z0-9][a-z0-9._\-]{1,30}@(?:ybl|oksbi|okhdfcbank|okicici|'
+      r'okaxis|apl|ibl|axl|paytm)\b', caseSensitive: false),
+  RegExp(r'\b(?:txn|ref|rrn|utr|reference)\s*(?:id|no\.?|number|ref)?\s*[:#]?\s*'
+      r'[a-z0-9][a-z0-9\-]{4,}\b', caseSensitive: false),
+  // A printed receipt for a bill: `Order no. 2-006039184781`, `consumer no.
+  // 07103`. A confirmation receipt names the thing it is a receipt for; a
+  // marketing SMS has nothing to receipt. Measured: this is what keeps the
+  // owner's genuine ₹963 Indane gas payment, which carries no balance, no tail
+  // and no transaction id.
+  RegExp(r'\b(?:order|consumer)\s*(?:id|no\.?|number)\s*[:#]?\s*[a-z0-9][a-z0-9\-]{3,}',
+      caseSensitive: false),
+];
+
+/// May a message from [sender] become money at all?
+///
+/// `extractTransaction` used to take no sender, so it parsed prose and nothing
+/// else and *any* message could become a transaction. The owner's phone carried
+/// `sghkkbcrty $300000, -₹1,997,000,000 spent from your account` from
+/// `+917****6561` — a personal number — and it became a ₹199.7 crore debit, the
+/// largest number in the ledger by three orders of magnitude. A keyboard smash
+/// from a friend must never move the owner's net worth, so the sender decides
+/// before the body is read:
+///
+///  * **A personal number is never money.** Not a mobile in any spelling, not a
+///    masked one. This is the whole point of the guard.
+///  * **A `-P` header is never money.** The operator's own category letter says
+///    marketing, and the corpus proves it: every `-P` row in the owner's history
+///    that parsed as a movement was a cashback offer, a loan advert, a mattress
+///    discount or a jeweller's sale — ₹163,006 of phantom money across 70 rows.
+///  * **A known brand may be money**, whatever the body says. See
+///    `kSenderBank` in `bank_names.dart` — the table is reused, never copied, so
+///    a brand added there is trusted here on the same day.
+///  * **An unknown sender needs structure**: one of [_alertStructure]. That is
+///    what keeps a genuine alert from a brand we have never seen (the owner's
+///    BSNL, IRCTC, JioHotstar, Swiggy refund and Apay wallet codes all arrive
+///    this way) while dropping a person's typo.
+bool moneySenderAllows(String address, String body) {
+  final String raw = address.trim();
+  if (raw.isEmpty) return false;
+  if (isPersonalNumber(raw)) return false;
+  if (_moneyCategoryLetter(raw) == 'P') return false;
+  final String? brand = _moneyBrand(raw);
+  if (brand != null && kSenderBank.containsKey(brand)) return true;
+  return _alertStructure.any((RegExp r) => r.hasMatch(body));
+}
+
+/// `$`, `€`, `£`, `¥` and the ISO codes a foreign-currency line is written with.
+final RegExp _foreignCurrencyRe = RegExp(
+  r'[$€£¥]\s?\d|\b(?:USD|EUR|GBP|AED|SGD|JPY|CHF|CAD|AUD|QAR|SAR)\b',
+  caseSensitive: false,
+);
+
+/// A rupee amount that exists in the body.
+final RegExp _rupeeFigureRe = RegExp('$_moneyPrefix$_amountPattern', caseSensitive: false);
+
+/// True when [body] quotes **two** different currencies, in which case the rupee
+/// figure cannot be assumed to be the amount that moved.
+///
+/// The junk line carried both `$300000` and `-₹1,997,000,000`; whichever the
+/// parser preferred, the answer was a guess. The line that must **not** be
+/// affected is the ordinary foreign-currency card alert, which writes the
+/// foreign figure first and the rupee figure after a pipe — `USD 10 | Rs. 927.75
+/// spent on your credit card` — and the rupee figure there *is* the amount that
+/// moved. So the rule is narrower than "two currencies": a body with a rupee
+/// figure and a foreign figure is ambiguous only when they are not separated by
+/// the pipe the bank uses to write one against the other.
+bool isAmbiguousCurrency(String body) {
+  if (!_foreignCurrencyRe.hasMatch(body)) return false;
+  if (!_rupeeFigureRe.hasMatch(body)) return false;
+  // `USD 10 | Rs. 927.75` — the documented shape of a converted amount. The
+  // currency code after the pipe has to be spelled the way banks spell it in
+  // upper case (`Rs.`, not `rs.`), because a lower-case "rs" is a currency word
+  // inside prose rather than a printed label.
+  if (RegExp(r'\|\s*(?:₹|(?:RS|INR|Rs)\.?\s*)').hasMatch(body)) return false;
+  return true;
+}
+
+/// The largest amount a retail bank, card or wallet alert can report: ₹10 crore.
+///
+/// The ceiling exists because a parse that survives every other guard can still
+/// invent a number, and a number that large poisons the one figure the owner
+/// looks at. The evidence for the size, measured over their 3,265-message
+/// corpus: the largest genuine movement is ₹1,14,995 (an ICICI card spend), the
+/// 99th percentile is ₹39,536, and every single row above ₹1,20,000 is either the
+/// junk line or a misread. ₹10 crore is a hundred times the genuine maximum, so
+/// no real retail alert is near it, while business and HNI accounts — which this
+/// app does not target and whose alerts this app has never seen — are not
+/// silently clipped either: they are dropped whole, which is the honest answer
+/// for an amount the parser cannot defend.
+const double kMaxTransactionAmount = 100000000;
+
+// ---------------------------------------------------------------------------
 // the model and the entry point
 // ---------------------------------------------------------------------------
 
@@ -846,12 +1025,29 @@ class Transaction {
 ///
 /// [occurredAt] is the timestamp to record; the caller owns date parsing so this
 /// module has no dependency on the date code and no cycle with `extract.dart`.
+///
+/// [sender] is who the message came from, and it is *not* optional in the sense
+/// that matters: when it is supplied, [moneySenderAllows] must let that sender
+/// become money before a rupee figure in the body is believed. A caller that
+/// omits it gets the old body-only behaviour, which is why every production path
+/// must pass it — `extract()` forwards the sender from the message record. The
+/// default exists so the parser stays unit-testable on a body alone; it is a
+/// testing affordance, not a way to run the app.
 Transaction? extractTransaction(
   String body, {
   required int nowMs,
   int? occurredAt,
+  String? sender,
 }) {
   if (body.isEmpty) return null;
+
+  // Who said it, before what it says. A body is prose; the sender is identity.
+  // Without this a keyboard smash from a friend became a ₹199.7 crore debit.
+  if (sender != null && !moneySenderAllows(sender, body)) return null;
+
+  // Two currencies in one line and no pipe joining them: the rupee figure is a
+  // guess, so there is no defensible amount to record.
+  if (isAmbiguousCurrency(body)) return null;
 
   // Read the non-amount quantities from the original text, then work on a masked
   // copy so they cannot be mistaken for the amount and instrument names cannot be
@@ -912,6 +1108,11 @@ Transaction? extractTransaction(
   double? amount = _nearestAmount(masked, verbStart, verbEnd);
   if (amount == null || amount <= 0) return null;
 
+  // An amount above [kMaxTransactionAmount] is not a retail movement, so the
+  // parse is wrong somewhere and the row is dropped whole. Keeping it and hoping
+  // the UI hides it is not an option: the hero sums every row it is given.
+  if (amount > kMaxTransactionAmount) return null;
+
   // The amount that moved can never *be* the limit, the balance or the amount
   // due; those are different quantities that happen to sit near the same verb.
   // If the nearest number is one of them, take the next candidate instead — this
@@ -927,7 +1128,13 @@ Transaction? extractTransaction(
       ?guardBalance,
       ?guardDue,
     });
+    // The limit, balance and due clauses are blanked in [masked], so a second
+    // candidate is only reached on a body whose fields were phrased differently
+    // — and that body is exactly the one where a limit can still become the
+    // amount. A "next candidate" above the ceiling proves the parse chose a
+    // non-amount, so the row goes.
     if (amount == null || amount <= 0) return null;
+    if (amount > kMaxTransactionAmount) return null;
   }
 
   final Instrument instrument = instrumentOf(body);

@@ -836,7 +836,17 @@ class Entities {
 
 /// All entities in one message. Never throws: each family is guarded, so an
 /// unexpected failure degrades that family to null and the rest still returns.
-Entities extract(String body, {String category = 'personal', required int nowMs}) {
+///
+/// [sender] is required because money is the one entity whose *existence*
+/// depends on who sent the message: a rupee figure from a personal number is a
+/// person typing, not a movement. The store always knows the address, so there
+/// is no honest caller that cannot supply it.
+Entities extract(
+  String body, {
+  String category = 'personal',
+  required int nowMs,
+  String? sender,
+}) {
   final Entities result = Entities();
   if (body.isEmpty) return result;
 
@@ -857,7 +867,7 @@ Entities extract(String body, {String category = 'personal', required int nowMs}
   // a code the owner must type. See [extractCodes].
   if (category != 'spam') {
     try {
-      transaction = extractTransaction(body, nowMs: nowMs);
+      transaction = extractTransaction(body, nowMs: nowMs, sender: sender);
     } catch (_) {
       transaction = null;
     }

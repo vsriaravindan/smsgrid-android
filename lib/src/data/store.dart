@@ -1580,6 +1580,7 @@ class Store {
             record.body,
             category: classification.category,
             nowMs: record.receivedAt,
+            sender: record.sender,
           )
         : Entities();
 

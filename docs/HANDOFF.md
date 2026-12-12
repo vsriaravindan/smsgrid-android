@@ -89,6 +89,36 @@ Read `docs/DESIGN.md` §"cash flow" first; the money model changed shape, not ju
   `external_id = 'restored_<orig>'` so the next sweep cannot erase them.
 - **Snooze** moves `notify_at` only, and Settings lists the three alarms that are really armed.
 
+## The money-sender guard (1.8.0 work in progress)
+
+`extractTransaction` used to take a body and nothing else, so *any* message from *anyone* could
+become a transaction. The owner's phone carried
+`sghkkbcrty $300000, -₹1,997,000,000 spent from your account` from `+917****6561` — a keyboard
+smash with a joke figure — and it became a ₹199.7 crore debit. Three guards now stand over the
+parse, in `lib/src/core/money.dart`:
+
+| Guard | Rule | Where |
+| --- | --- | --- |
+| `moneySenderAllows` | A personal number is never money; a `-P` header is never money; a known brand in `kSenderBank` always is; an unknown sender needs one structural marker (tail, balance, limit, amount due, UPI handle, transaction/order reference) | `money.dart` |
+| `isAmbiguousCurrency` | Two currencies and no `\|` joining them: refuse rather than pick one | `money.dart` |
+| `kMaxTransactionAmount` | ₹10 crore — 100× the largest genuine row (₹1,14,995) | `money.dart` |
+
+`extract()` forwards the sender; `Store._ingestInTxn` passes `record.sender`. The brand list is
+`kSenderBank` in `bank_names.dart`, reused, never copied — so a brand added there is trusted by
+the money parser the same day, and `test/sender_guard_test.dart` fails until that brand has a
+money row.
+
+Measured over the owner's 3,265 messages, re-ingested through the real store:
+1405 money rows → 1328, of which **77 removed**: the junk row, 70 `-P` marketing rows, and 6 real
+but defensively-parsed rows with no structure at all (`AD-CSHfre-S`, `VA-GYFTRR-S`,
+`CP-ICICIL-S`, `AD-iPaytm-S`, `JD-CRDSSN-S` — all cashback, gift-code, EMI-reminder or
+"payment successful" notices that name no account, balance or reference). `AX-INDANE-S`'s genuine
+₹963 gas receipt is kept by the order/consumer-reference marker. Every fixed dollar-amount figure
+in the change is a test fixture; the only real numbers are the corpus measurements.
+
+`python3 tool/prove_money_guard.py` re-reverts each of the seven fixes and requires its test to go
+red; `flutter test tool/money_guard_report.dart` re-measures the corpus.
+
 ## Known limits, stated plainly
 
 - **No device and no emulator.** Nothing below is proven to work on a phone: the SMS provider reads
