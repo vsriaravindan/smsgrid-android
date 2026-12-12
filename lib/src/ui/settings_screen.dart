@@ -25,10 +25,23 @@ import 'shell.dart';
 /// mounting a screen. [version] is null when the platform has not answered yet,
 /// and the footer then prints no number at all: a wrong version is worse than no
 /// version, which is exactly what the hardcoded "1.1.0" did on a 1.6.0 build.
+///
+/// The line used to describe the app as a rebuild of Microsoft SMS Organizer and
+/// name that product's retirement date. The owner asked for that removed: this
+/// is its own app, and a footer is not the place to define it by another's name.
 String buildVersionFooter(String? version) {
-  final String label = (version == null || version.isEmpty) ? 'SMSGrid' : 'SMSGrid $version';
-  return '$label · MIT · a rebuild of Microsoft SMS Organizer, which retires 17 January 2027.';
+  final String label =
+      (version == null || version.isEmpty) ? 'SMSGrid' : 'SMSGrid $version';
+  return '$label · MIT licensed.';
 }
+
+/// The last line in Settings, under the build footer: who made this.
+///
+/// A constant rather than a literal in the widget so it is one place to change
+/// and one place to test. It sits at the very end of the screen on purpose —
+/// the owner asked for it there, and the build line above it is what people
+/// read when they are looking for their version.
+const String kMadeByLine = 'Made by Sri Aravindan.';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.state});
@@ -923,6 +936,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                       ),
                     ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Center(
+                  child: Text(
+                    kMadeByLine,
+                    style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
                   ),
                 ),
               ],

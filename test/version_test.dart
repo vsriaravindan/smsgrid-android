@@ -36,10 +36,11 @@ void main() {
 
       final String footer = buildVersionFooter(version);
       expect(footer, contains('SMSGrid $version'));
-      // The rest of the sentence has to survive: it is the licence line and the
-      // date the app it replaces retires.
+      // The licence survives; the Microsoft reference does not — the owner asked
+      // for this app to stop describing itself as a rebuild of someone else's.
       expect(footer, contains('MIT'));
-      expect(footer, contains('retires 17 January 2027'));
+      expect(footer.toLowerCase(), isNot(contains('microsoft')));
+      expect(footer, isNot(contains('rebuild')));
     });
 
     test('drops the number rather than inventing one when unavailable', () {
@@ -56,6 +57,19 @@ void main() {
       // exact shape of the bug.
       expect(source, isNot(contains(RegExp(r"'SMSGrid \d+\.\d+\.\d+"))));
       expect(source, contains('buildVersionFooter(_appVersion)'));
+    });
+
+    test('credits the author at the end of Settings', () {
+      final String source = File('lib/src/ui/settings_screen.dart').readAsStringSync();
+      expect(kMadeByLine, 'Made by Sri Aravindan.');
+      // It must be drawn, and drawn after the build footer: the owner asked for
+      // it at the end of the screen, not buried in a section above.
+      final int credit = source.indexOf('kMadeByLine,');
+      final int footer = source.indexOf('buildVersionFooter(_appVersion)');
+      expect(credit, greaterThan(0), reason: 'the credit line is never drawn');
+      expect(footer, greaterThan(0));
+      expect(credit, greaterThan(footer),
+          reason: 'the credit sits below the build footer, at the end');
     });
   });
 }
