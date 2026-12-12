@@ -9,8 +9,10 @@ do when the owner reports something.
 - **Version**: `1.7.0+17` — **not tagged, not released.** The last release is `v1.6.0`.
 - **Schema**: version 11 (`cash_flow` on transactions at v9; `user_rules.source` at v10; the
   payment's own balance evidence, `cash_at` and `cash_message_id` on `card_payments` at v11).
-- **Tests**: 724 passing, `flutter analyze` clean, both `TZ=UTC` and `TZ=Asia/Kolkata`.
-  Round eight added 11 tests in `test/card_fold_straddle_test.dart`; 7 of them fail on
+- **Tests**: 735 passing, `flutter analyze` clean, both `TZ=UTC` and `TZ=Asia/Kolkata` (round
+  nine: +11 in `test/card_fold_identity_rule_test.dart`, 13 tests red across the 3 reverts in
+  `tool/w15_reverts_r9.py`; `docs/R9-REPORT.md`). Round eight added 11 tests in
+  `test/card_fold_straddle_test.dart`; 7 of them fail on
   `72674f3`'s `store.dart` with nothing else changed, and the 4 that pass there are the controls
   (both-sides-in-one-statement, the same-statement fold, and Defect B's two pinned shapes).
   Results: `smsgrid-audit/evidence-r8/` (`reverts-r8.json`, `r8-card-detail-prefix.png`,
@@ -110,12 +112,17 @@ Read `docs/DESIGN.md` §"cash flow" first; the money model changed shape, not ju
   `29eb9b9` and is deliberately not re-fixed.
 - **A payment seen from one side only is hidden by an unrelated twin of the same amount.**
   `_kPaymentOwnsCash` decides a cash-less row is a duplicate when another row of the same amount,
-  on the same card, in the same statement owns cash. That is an *amount* test, not an identity
-  test. Two real ₹5,000 payments two hours apart, one reported by the bank and one only confirmed
-  by the issuer, read as ₹5,000 paid where ₹10,000 left the account — understated, the direction
-  that hurts. Timing cannot repair it (the two sightings are hours apart, exactly like a genuine
-  confirmation and its debit); the repair is for the writer to record which movement a row belongs
-  to, so the reader can reflect that decision instead of re-deriving one. That is a schema change.
+  on the same card owns cash within the card's statement period. That is an *amount* test, not an
+  identity test, and it can only hide a row that owns **no** cash: a row recorded by hand and a row
+  the bank's debit already owns are both counted before the twin subquery runs, so a real debit
+  never disappears behind a confirmation. What does get hidden is a real movement seen from *one*
+  side only — an issuer's confirmation with no bank alert behind it, or an alert that printed no
+  balance — when an unrelated movement of the same amount owns the cash nearby. Two real ₹5,000
+  payments two hours apart, one reported by the bank and one only confirmed by the issuer, read as
+  ₹5,000 paid where ₹10,000 left the account — understated, the direction that hurts. Timing
+  cannot repair it (the two sightings are hours apart, exactly like a genuine confirmation and its
+  debit); the repair is for the writer to record which movement a row belongs to, so the reader can
+  reflect that decision instead of re-deriving one. That is a schema change.
   Pinned as a known limitation — not fixed — by
   `test/card_fold_straddle_test.dart: R8 Defect B an amount twin is not an identity`.
 - **FTS5 search is deliberately absent.** Android's system SQLite has no FTS5 before API 30 and

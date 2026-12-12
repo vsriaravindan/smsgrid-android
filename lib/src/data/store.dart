@@ -43,6 +43,22 @@ const int kSchemaVersion = 11;
 /// two; the two sides of the movement can, and that is what decides now.
 const int _kPaymentFallbackWindowMs = 24 * 60 * 60 * 1000;
 
+/// The card's statement period when the app has seen one statement or none, in ms.
+///
+/// The ceiling of the honest range (62 days) rather than a month: a card the parser has
+/// only seen one statement for is the ordinary first month after installing, and a
+/// 31-day default split a genuine 32-to-40-day-late confirmation into a second payment
+/// (QA's one-statement grid: 12 of 56 cells worse than the build before round eight).
+/// Too wide only merges balance-less sightings of the same amount, which
+/// [_kPaymentOwnsCash] bounds and `card_fold_straddle_test.dart` pins.
+const int _kDefaultCardPeriodMs = 5356800000;
+
+/// The shortest period [_kCardPeriodMs] will report. Two statements closer than a week are
+/// not a billing cycle: the closest real card cadences are weekly, and a bank that moves a
+/// due date across a month end produces a **one-day** gap between two genuine statements
+/// (QA's K2). At a day that gap became the window and a two-day confirmation split in two.
+const int _kMinCardPeriodMs = 7 * 24 * 60 * 60 * 1000;
+
 /// What a spend total counts: a row whose `kind` is spending, on a live message.
 ///
 /// One constant, used by the category tile, the merchant tile, the drill-down list
@@ -77,30 +93,87 @@ const String _kSpendOnly = "t.kind = 'spend'";
 /// owner pays, so a wrong one costs money.
 ///
 /// The two are told apart by the movement, not by a clock: a cash-less row is a
-/// duplicate exactly when another row at the same amount, on the same card, in the same
-/// statement owns cash. If it is the only sighting of its movement, it counts — one
-/// payment, one cash row, everywhere, and never two rows for one payment.
+/// duplicate exactly when another row at the same amount, on the same card owns cash
+/// close enough to be that movement. If it is the only sighting of its movement, it
+/// counts — one payment, one cash row, everywhere, and never two rows for one payment.
 ///
-/// **Known limitation, and this is the third defect of this shape.** The twin test is
-/// an *amount* test, not an identity test, so a real payment seen only from the issuer
-/// or only from the bank is hidden when an unrelated payment of the same amount sits
-/// beside it in the same statement. Two real ₹5,000 payments two hours apart, one
-/// reported by the bank and one only confirmed by the issuer, read as ₹5,000 paid
-/// where ₹10,000 left the account — the direction that hurts. No bound repairs it: the
-/// two sightings are hours apart, exactly like a genuine confirmation and its debit,
-/// so timing cannot tell them apart either. The repair is structural — the writer must
-/// record which movement a row belongs to, so that this predicate can read the writer's
-/// decision instead of re-deriving one — and that is a schema change, not a fix to
-/// squeeze in here. `card_fold_straddle_test.dart` pins the current behaviour and
-/// `docs/HANDOFF.md` carries it as an open limitation.
+/// **This is the fold's rule, applied to rows that already exist.** Round eight removed
+/// `cycle_key` from `_echoTarget`/`_echoAtAmount` and left it here, so the writer said
+/// "same amount, same card, near enough — one movement" while this reader said "only if
+/// it was filed under my statement". A confirmation filed under the next bill therefore
+/// counted as a second payment: ₹12,000 of "Paid to cards" above a −₹6,000 hero, for one
+/// debit. The statement is gone from this test for the same reason it left the fold — it
+/// is assigned by the nearest due date, so it moves the identity answer without anything
+/// about the money moving — and the distance bound is [_kCardPeriodMs], the very
+/// expression [_paymentMatchWindowMs] returns. One definition, so the two cannot drift.
+///
+/// **Known limitation, and this is the third defect of this shape.** The twin test is an
+/// *amount* test, not an identity test, and it can only ever hide a row that owns **no**
+/// cash — the first two clauses settle that, so a row backed by a bank debit is counted
+/// whatever this subquery says. What it can hide is a *real* movement that was seen from
+/// one side only: an issuer's confirmation with no bank alert behind it, or an alert that
+/// printed no balance, sitting on a card where an unrelated movement of the same amount
+/// owns the cash nearby. Two real ₹5,000 payments two hours apart, one reported by the
+/// bank and one only confirmed by the issuer, read as ₹5,000 paid where ₹10,000 left the
+/// account — the direction that hurts. No bound repairs it: the two sightings are hours
+/// apart, exactly like a genuine confirmation and its debit, so timing cannot tell them
+/// apart either. The repair is structural — the writer must record which movement a row
+/// belongs to, so that this predicate can read the writer's decision instead of
+/// re-deriving one — and that is a schema change, not a fix to squeeze in here.
+/// `card_fold_straddle_test.dart` pins the current behaviour and `docs/HANDOFF.md`
+/// carries it as an open limitation.
 String _kPaymentOwnsCash(String alias) => '($alias.message_id IS NULL'
     ' OR $alias.cash_message_id IS NOT NULL'
     ' OR NOT EXISTS (SELECT 1 FROM card_payments __twin'
     '                 WHERE __twin.card_id = $alias.card_id'
-    '                   AND __twin.cycle_key = $alias.cycle_key'
     '                   AND __twin.id <> $alias.id'
     '                   AND __twin.cash_message_id IS NOT NULL'
-    '                   AND ABS(__twin.amount - $alias.amount) < 0.005))';
+    '                   AND ABS(__twin.amount - $alias.amount) < 0.005'
+    '                   AND ABS(__twin.paid_at - $alias.paid_at)'
+    '                       <= ${_kCardPeriodMs('$alias.card_id')}))';
+
+/// One card's statement period in milliseconds, as SQL — the only place the number is
+/// stated.
+///
+/// [card] is an *expression* naming the card id (a column, never a bind parameter: this
+/// text is spliced into eight queries that already use `?`, and a placeholder here would
+/// shift every argument after it).
+///
+/// The period is the **most frequent gap between consecutive distinct due dates**, not the
+/// shortest. Round eight used the shortest, which is why one bank line revising a due date
+/// — the same statement, not a shorter cycle — shrank the window permanently (QA's R1 cut
+/// 31 days to 16, H4 to 11, and two statements either side of a month end cut it to a day).
+/// A modal gap ignores a single odd row when the card has real history; a tie is settled
+/// toward the **larger** gap, because a window that is too narrow splits one real payment
+/// (the visible defect) while one that is too wide only merges balance-less sightings of
+/// the same amount, and that is the shape [_kPaymentOwnsCash] calls a duplicate — so a
+/// ceiling is what keeps it to a quarter. `card_fold_straddle_test.dart` pins that
+/// ceiling's cost from both sides.
+///
+/// Clamped to a week–62 days, and the ceiling is now **reachable**: a period of 45 days
+/// gives a 45-day window, a quarterly card gives 62, and neither is crushed back to 31. The
+/// floor is a week, not a day, because a bank moving a due date across a month end makes two
+/// genuine statements one day apart and there is only one gap to take a mode from — two
+/// statements are not a period, and a one-day window split a two-day confirmation.
+///
+/// With fewer than three statements (fewer than two gaps) there is no mode to take and the
+/// default is 62 days — the ceiling, because a card the parser has only seen one statement
+/// for (the ordinary first month after installing) is exactly where a 31-day default split a
+/// genuine 32-to-40-day confirmation into a second payment. Defect B is the limit of that
+/// trade: two balance-less sightings of the same amount on one card within two months cannot
+/// be told apart by time at all.
+String _kCardPeriodMs(String card) => 'MIN($_kDefaultCardPeriodMs, '
+    'MAX($_kMinCardPeriodMs, COALESCE(('
+    'SELECT g.gap FROM ('
+    '  SELECT b.due_at - (SELECT MAX(b2.due_at) FROM card_bills b2'
+    '                      WHERE b2.card_id = b.card_id AND b2.due_at < b.due_at) AS gap'
+    '    FROM card_bills b'
+    '   WHERE b.card_id = $card AND b.due_at IS NOT NULL'
+    ') g'
+    ' WHERE g.gap >= $_kMinCardPeriodMs'
+    ' GROUP BY g.gap'
+    ' ORDER BY COUNT(*) DESC, g.gap DESC'
+    ' LIMIT 1), $_kDefaultCardPeriodMs)))';
 
 /// How soon an unused code has to expire before it is worth a notification.
 ///
@@ -3057,36 +3130,31 @@ class Store {
   /// How far apart two sightings of one card payment may be and still be one movement.
   ///
   /// Identity is the amount, the card and the cash owner; this is a plausibility bound,
-  /// and its unit is the card's **own billing period** — the shortest gap between two of
-  /// its due dates — rather than an invented number of hours. An issuer confirms a
-  /// payment within hours or days; a message that says "payment received" after the
-  /// following statement has already fallen due is not a late confirmation, it is a
-  /// sighting of a different payment.
+  /// and its unit is the card's **own billing period** rather than an invented number of
+  /// hours. An issuer confirms a payment within hours or days; a message that says
+  /// "payment received" after the following statement has already fallen due is not a late
+  /// confirmation, it is a sighting of a different payment.
   ///
-  /// Bounded to a day at the bottom (two bills a minute apart are a parse artefact, not
-  /// a period) and to two months at the top (a card whose statements arrive yearly must
-  /// not fold a payment a season away). With no two statements known the default is a
-  /// month, which is what a card bills in when the app has never seen one.
+  /// The number itself is [_kCardPeriodMs], which is also what [_kPaymentOwnsCash] reads.
+  /// That is deliberate: the writer's fold and the reader's duplicate test used to compute
+  /// identity from two different quantities, and the ₹12,000 tile under a −₹6,000 hero was
+  /// the gap between them. One expression, one answer.
+  ///
+  /// Round eight's version of this function started at 31 days and only ever lowered it, so
+  /// its documented 62-day ceiling was dead and a quarterly card's genuine 45-day-late
+  /// confirmation split in two. It now reads the modal gap between statements and clamps
+  /// honestly: 1 day at the bottom (two bills a minute apart are a parse artefact, not a
+  /// period), 62 days at the top, 62 when the card has one statement or none — see
+  /// [_kCardPeriodMs] for why a too-wide window is the safe side of this trade.
   static Future<int> _paymentMatchWindowMs(
     sql.DatabaseExecutor db, {
     required int cardId,
   }) async {
-    const int day = 86400000;
-    final List<Map<String, Object?>> bills = await db.rawQuery(
-      'SELECT due_at FROM card_bills '
-      ' WHERE card_id = ? AND due_at IS NOT NULL '
-      ' ORDER BY due_at ASC',
+    final List<Map<String, Object?>> rows = await db.rawQuery(
+      'SELECT ${_kCardPeriodMs('?')} AS periodMs',
       <Object?>[cardId],
     );
-    int period = 31 * day;
-    for (int i = 1; i < bills.length; i++) {
-      final int gap = ((bills[i]['due_at']! as num).toInt() -
-              (bills[i - 1]['due_at']! as num).toInt())
-          .abs();
-      if (gap < day) continue;
-      if (gap < period) period = gap;
-    }
-    return period.clamp(day, 62 * day);
+    return (rows.first['periodMs'] as num?)?.toInt() ?? _kDefaultCardPeriodMs;
   }
 
   /// Does this row already carry a balance that came from the account side?

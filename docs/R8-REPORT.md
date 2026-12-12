@@ -33,6 +33,11 @@ The bound replaces the missing upper bound as well (your A2):
 * measured from the card's own `card_bills.due_at` — the shortest gap between two statements;
 * clamped to 1 day–62 days, defaulting to 31 days when fewer than two statements are known.
 
+> **Superseded in round nine.** The shortest gap is wrong (one revised due date is not a shorter
+> billing cycle) and a start of 31 days made the 62-day ceiling dead code. Round nine reads the
+> **modal** gap instead, clamps a week to 62 days honestly, and defaults to 62 when the card has
+> fewer than three statements. See "Round nine" at the foot of this file and `test/card_fold_identity_rule_test.dart`.
+
 So a card with no statements at all is bounded too. Ninety-day-apart sightings are two payments
 (two rows, ₹12,000 tile, −₹12,000 hero), which is the repo's stated principle that losing a real
 payment is the worse error.
@@ -81,10 +86,15 @@ A's fix does not make it fall out: F1's two payments are two hours apart, so no 
 them (a genuine confirmation and its debit are also hours apart), and "who owns the cash" is
 exactly the fact in dispute.
 
-The predicate is also wrong in a second way that F1 shows and QA did not name: a real bank debit
-can disappear behind an issuer confirmation of the same amount that owns **nothing**. The row that
-is dropped is sometimes the only one backed by money. One fix cannot answer both without the
-writer recording identity — a schema change, which you ruled out for this round.
+The predicate can only ever hide a row that owns **no** cash. Its first two clauses settle that:
+`message_id IS NULL` (recorded by hand, owns its cash by construction) and
+`cash_message_id IS NOT NULL` (a bank debit already owns it) are both counted before the twin
+subquery runs, and QA could not build a shape in which a row backed by money is dropped. The real,
+narrower direction is **a movement seen from one side only**: an issuer's confirmation with no bank
+alert behind it, or an alert that printed no balance, hidden because an unrelated movement of the
+same amount owns the cash nearby. F1 is that shape — ₹5,000 paid where ₹10,000 left the account.
+An earlier draft of this report claimed the opposite ("a real bank debit can disappear behind an
+issuer confirmation that owns nothing"); that sentence was wrong and is corrected here.
 
 Pinned by two tests (`... an amount twin is not an identity (known limitation)`), recorded in
 `docs/HANDOFF.md`. The next round's fix is: `card_payments` grows a `movement_id`, the writer sets

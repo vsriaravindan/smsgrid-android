@@ -98,6 +98,15 @@ card_payments(id, card_id, cycle_key, amount, paid_at, source, dedupe_key,
 month a payment was made. `message_id` is the evidence trail: the migration and the card detail
 page both read the SMS behind a row through it.
 
+Which bill a payment paid (`cycle_key`) and whether two messages are one payment are **different
+questions**, and only the second decides identity. A payment's identity is the amount, the card, the
+cash owner and the distance between the two sightings; the distance is the card's own statement
+period (`_kCardPeriodMs`, the modal gap between its due dates, clamped a week to 62 days). `cycle_key` is
+assigned by the nearest due date, so a debit at 23:50 and its confirmation at 00:10 can land under
+two different bills; folding on that split one payment into two, and so did a reader that asked for a
+matching `cycle_key`. `_paymentMatchWindowMs` and `_kPaymentOwnsCash` both read the one period
+expression so the writer's fold and the reader's duplicate test cannot disagree again.
+
 ## 4. Money model (`lib/src/core/money.dart`)
 
 A single "amount plus verb" is not enough. The original parser produced three specific lies, each
