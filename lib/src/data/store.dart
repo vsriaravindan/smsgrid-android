@@ -31,7 +31,7 @@ import '../core/sender_key.dart';
 import '../core/sort.dart';
 
 /// Schema version. Bump this *and* add a branch to [_migrate] for every change.
-const int kSchemaVersion = 12;
+const int kSchemaVersion = 13;
 
 /// The lookback the account-movement replay reads.
 ///
@@ -1241,6 +1241,179 @@ class Store {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // version 13: a numberless card row keeps only what it can prove
+  // ---------------------------------------------------------------------------
+
+  /// Version 13: resolve a numberless card row, or leave it honestly empty.
+  ///
+  /// `ensureCard` used to mint a card for every numberless alert once an issuer
+  /// had two cards, and `upsertCardBill` let a numberless restatement overwrite a
+  /// named card's bill in the same cycle. On the owner's backup that left one
+  /// `icici|null` row holding ₹97,818.62 of payments against ₹32,975.40 of debt —
+  /// printed as −₹64,843.22, "the bank owes me" — while 5005 showed ₹18,218.62
+  /// unpaid that had in fact been paid in full.
+  ///
+  /// The evidence is read in this order, and only the first that settles it is
+  /// used:
+  ///
+  ///  1. **a tail named in the row's own messages** — "credit card 5005",
+  ///     "XX2000", "RBL Bank Credit Card XX28". That message is evidence about
+  ///     which card it is, so every row it produced belongs to that card.
+  ///  2. **the issuer's only card** — a numberless row for an issuer with one
+  ///     card can only be that card.
+  ///  3. otherwise **nothing**. A payment whose amount matches another card's
+  ///     bill is NOT used: in this very backup the ₹95,818.62 payment (5005's) and
+  ///     the ₹95,818.62 bill (announced for 5005) sat on a row that was *also*
+  ///     holding a ₹95,818.62 payment that is not 2000's, and the amounts collide
+  ///     across the two real cards in both directions. A matched amount would have
+  ///     moved one card's money onto the other, which is the failure this repair
+  ///     exists to prevent. The unattributed row is left holding only what no
+  ///     tailed card already holds, and `cardCycles` refuses to print it as debt.
+  ///
+  /// Idempotent: a second run finds the row resolved (deleted) or unchanged, and
+  /// a row it leaves alone is left for the same reason twice.
+  static Future<void> _applyV13(sql.Database db) async {
+    await db.transaction<void>((sql.Transaction txn) async {
+      // First, the "payments" that were only reminders.
+      //
+      // `paymentOf` used to read a bill reminder as a repayment of its own bill,
+      // so the backup itself carries rows nobody paid: the owner's ₹95,818.62,
+      // ₹21,699.69, ₹9,503.89, ₹4,559.25, ₹8,010.48 and ₹3,885.05 reminders,
+      // ₹1,43,476.98 in total. They are on the card rows, both named and
+      // numberless, so leaving them makes 5005's real ₹95,818.62 bill look settled
+      // by a message that only asked for it. The row's own message decides: if the
+      // text is a request, the repayment is not one.
+      final List<Map<String, Object?>> payments = await txn.rawQuery('''
+        SELECT p.id AS id, p.amount AS amount, p.message_id AS message_id,
+               m.body AS body
+          FROM card_payments p
+          LEFT JOIN messages m ON m.id = p.message_id
+      ''');
+      for (final Map<String, Object?> p in payments) {
+        final String? body = p['body'] as String?;
+        // No message means no evidence that this is a repayment. A row written by
+        // hand is not this repair's business (it is the owner's own entry), so it
+        // is left alone — only rows whose message *is* present get judged.
+        if (body == null) continue;
+        final int at = DateTime.now().millisecondsSinceEpoch;
+        // `paymentOf` is the one rule that decides what a repayment announcement
+        // is. If it no longer reads this message as one, the row was written by a
+        // build that read it wrong.
+        if (paymentOf(body, nowMs: at) != null) continue;
+        await txn.delete(
+          'card_payments',
+          where: 'id = ?',
+          whereArgs: <Object?>[(p['id']! as num).toInt()],
+        );
+      }
+
+      final List<Map<String, Object?>> numberless = await txn.query(
+        'cards',
+        columns: <String>['id', 'issuer'],
+        where: "last4 IS NULL OR last4 = ''",
+        orderBy: 'id ASC',
+      );
+      for (final Map<String, Object?> row in numberless) {
+        final int id = (row['id']! as num).toInt();
+        final String issuer = row['issuer']! as String;
+        final _CardEvidence evidence = await _evidenceFor(txn, id, issuer);
+        if (evidence.tails.length == 1) {
+          // One tail across every message this row produced: it is that card.
+          final String tail = evidence.tails.single;
+          final int? existing = await _cardIdFor(txn, issuer, tail);
+          if (existing != null && existing != id) {
+            await _foldInto(
+              txn,
+              source: <String, Object?>{'id': id, 'issuer': issuer, 'last4': null},
+              targetId: existing,
+              evidence: evidence,
+            );
+            continue;
+          }
+          // One tail across the row's messages, and no card row for it yet: name
+          // this row for it rather than inventing a second one beside it. In the
+          // owner's backup the fold above always resolves it first, so this branch
+          // is the defensive one — kept because a backup with no named row for that
+          // tail would otherwise lose the bills it folds.
+          await txn.update(
+            'cards',
+            <String, Object?>{'last4': tail},
+            where: 'id = ?',
+            whereArgs: <Object?>[id],
+          );
+          continue;
+        }
+        if (evidence.tails.length > 1) continue; // the messages disagree; no guess
+
+        // No tail anywhere. One tailed card at this issuer is where it belongs.
+        final List<Map<String, Object?>> tailed = await txn.query(
+          'cards',
+          columns: <String>['id'],
+          where: "issuer = ? AND COALESCE(last4, '') <> ''",
+          whereArgs: <Object?>[issuer],
+          orderBy: 'id ASC',
+        );
+        if (tailed.length == 1) {
+          await _foldInto(
+            txn,
+            source: <String, Object?>{'id': id, 'issuer': issuer, 'last4': null},
+            targetId: (tailed.single['id']! as num).toInt(),
+            evidence: evidence,
+          );
+          continue;
+        }
+
+        // Several cards and no evidence. Keep only what no tailed card already
+        // holds; a payment one of them has already recorded is not this row's.
+        await _dropDuplicatedRows(txn, id);
+      }
+
+      // A numberless row that still holds nothing at all is residue.
+      await txn.rawDelete('''
+        DELETE FROM cards
+         WHERE (last4 IS NULL OR last4 = '')
+           AND id NOT IN (SELECT card_id FROM card_bills)
+           AND id NOT IN (SELECT card_id FROM card_payments)
+      ''');
+    });
+  }
+
+  /// Keep only the payments on a numberless row that no named card counts.
+  ///
+  /// The comparison is amount, cycle and *message* — never the amount alone, which
+  /// collides across two real cards of one issuer: the owner's ₹95,818.62 appears
+  /// as 5005's bill and as a numberless echo of it, in both directions. And never
+  /// the instant alone either: two genuine payments of the same amount can share a
+  /// second, and the first version of this rule moved a real ₹2,000 repayment off
+  /// the numberless row and left 2000 with ₹97,818.62 against ₹32,975.40.
+  ///
+  /// A *bill* is not touched here. The steps above have already resolved a
+  /// numberless row whose messages name a tail, and a numberless bill with no twin
+  /// is left where it is — V7's rule, pinned in `card_merge_test.dart`. Deleting
+  /// that bill outright was tried, measured against the owner's backup, and found
+  /// to change nothing (the row is resolved a step earlier), so it is not kept.
+  ///
+  /// Order-independent on purpose: `upsertCardBill` refuses to write an echo beside
+  /// a named bill, and this drops one that arrived first. A fresh database and a
+  /// restored backup must agree.
+  static Future<void> _dropDuplicatedRows(sql.DatabaseExecutor db, int cardId) async {
+    await db.rawDelete('''
+      DELETE FROM card_payments
+       WHERE card_id = ?
+         AND EXISTS (
+               SELECT 1 FROM card_payments p
+                 JOIN cards c ON c.id = p.card_id
+                WHERE c.issuer = (SELECT issuer FROM cards WHERE id = ?)
+                  AND COALESCE(c.last4, '') <> ''
+                  AND ABS(p.amount - card_payments.amount) < 0.005
+                  AND p.paid_at = card_payments.paid_at
+                  AND COALESCE(p.message_id, -1) = COALESCE(card_payments.message_id, -1)
+                  AND p.card_id <> card_payments.card_id
+             )
+    ''', <Object?>[cardId, cardId]);
+  }
+
   /// Version 12: one conversation per real sender, and a bank beside an account.
   ///
   /// Two owner-reported defects share one root cause: the app keyed things on
@@ -1428,6 +1601,7 @@ class Store {
     if (from < 10) await _applyV10(db);
     if (from < 11) await _applyV11(db);
     if (from < 12) await _applyV12(db);
+    if (from < 13) await _applyV13(db);
   }
 
   // -------------------------------------------------------------------------
@@ -2760,6 +2934,20 @@ class Store {
   // -------------------------------------------------------------------------
 
   /// Find or create the card row, always by (issuer, last4).
+  ///
+  /// A message that names the issuer but not the card cannot be attributed to a
+  /// tail, so it must not mint one. The owner holds two ICICI cards (XX5005 and
+  /// XX2000), and every numberless "ICICI Credit card" alert was falling through
+  /// to `insert` — because the old reuse rule required the issuer to have
+  /// *exactly one* card — minting a row that then collected another card's bills
+  /// and payments. One row held ₹97,818.62 of payments against ₹32,975.40 of
+  /// debt, printed as −₹64,843.22, and 5005 read ₹18,218.62 unpaid. So:
+  ///
+  ///  * one card for the issuer → that card, as before;
+  ///  * several, and this issuer already has a numberless row → that row, never a
+  ///    second one (two numberless rows for one issuer is never right);
+  ///  * several and no numberless row → mint exactly one, and only when the
+  ///    message carries no tail. The next numberless message reuses it.
   Future<int> ensureCard(CardId card, {sql.DatabaseExecutor? executor}) async {
     final sql.DatabaseExecutor db = executor ?? _db;
     final bool hasTail = card.last4 != null && card.last4!.isNotEmpty;
@@ -2832,6 +3020,13 @@ class Store {
     // A message that names the issuer but not the card belongs to the card you
     // already have for that issuer — not to a brand new card. Minting one per
     // numberless alert is how four cards became fourteen.
+    //
+    // The query at the top of this function already answers it: `last4` NULL and
+    // `last4` '' both compare equal under COALESCE, so a numberless alert reuses
+    // the numberless row whatever spelling created it. Checked before adding a
+    // second rule here, and this branch is left as the single-card case it always
+    // was: a wider version was written, measured, and found to change nothing, so
+    // it is not kept.
     if (!hasTail) {
       final List<Map<String, Object?>> sameIssuer = await db.query(
         'cards',
@@ -2856,6 +3051,15 @@ class Store {
 
   /// Record a bill. One row per (card, cycle) — a second merchant announcing the
   /// same bill updates that row instead of adding another 60,000 of debt.
+  ///
+  /// Not when the announcement is numberless and the row already holds the bill
+  /// of a card we can name. The owner's 2026-11 ICICI bill arrived twice: once as
+  /// "credit card 5005, ₹95,818.62" and once as "ICICI Credit card, ₹95,818.62",
+  /// and the second overwrote 5005's row on the phantom's row with 2000's
+  /// ₹32,975.40 — because the phantom's row already had 2000's bill in the same
+  /// cycle and a repeat announcement takes the newer `updated_at`. Two cards'
+  /// bills collapsed into one row, so the ₹32,975.40 disappeared from 2000 and
+  /// the ₹95,818.62 payment had nothing to clear against.
   Future<bool> upsertCardBill(
     BillNotice bill, {
     int? messageId,
@@ -2867,9 +3071,32 @@ class Store {
     final int cardId = await ensureCard(bill.card, executor: db);
     final int now = DateTime.now().millisecondsSinceEpoch;
 
+    // Whether the row this bill landed on is a card we can name. A numberless
+    // announcement is weaker evidence than a named one, so it never replaces it.
+    final bool namedCard = await _cardHasTail(db, cardId);
+
+    // A numberless announcement that repeats a named card's bill is that bill,
+    // already recorded.
+    //
+    // The owner's 2026-11 statement arrived as "credit card 5005 ₹95,818.62" and
+    // as "ICICI Credit card ₹95,818.62", and 2000's arrived as "ICICI Credit card
+    // ₹32,975.40" and as "credit card 2000 ₹32,975.40". Writing the numberless
+    // copy on a card we cannot name is how one bill became two debts of the same
+    // size — and, on the same row, how one card's payments came to be charged
+    // against another card's bill.
+    if (!namedCard) {
+      final List<Map<String, Object?>> twin = await db.rawQuery('''
+        SELECT 1 FROM card_bills b JOIN cards c ON c.id = b.card_id
+         WHERE c.issuer = ? AND COALESCE(c.last4, '') <> ''
+           AND b.cycle_key = ? AND ABS(b.due_amount - ?) < 0.005
+         LIMIT 1
+      ''', <Object?>[bill.card.issuer, cycle, bill.dueAmount]);
+      if (twin.isNotEmpty) return false;
+    }
+
     final List<Map<String, Object?>> existing = await db.query(
       'card_bills',
-      columns: <String>['id', 'due_amount'],
+      columns: <String>['id', 'due_amount', 'message_id'],
       where: 'card_id = ? AND cycle_key = ?',
       whereArgs: <Object?>[cardId, cycle],
       limit: 1,
@@ -2907,18 +3134,71 @@ class Store {
     // writing, and that is a correction to the same bill, not an addition.
     final double was = ((existing.first['due_amount'] as num?) ?? 0).toDouble();
     if (was == bill.dueAmount && bill.dueAt == null) return false;
+
+    // A numberless announcement never overwrites a named card's bill, and never
+    // has its own overwritten by the noise it attracted. Both directions matter:
+    // the phantom row's 2026-11 row was first 2000's ₹32,975.40 and then the
+    // numberless ₹95,818.62 restatement, so the 2000 bill vanished from 2000 and
+    // the 5005 payment had no ₹95,818.62 to clear.
+    if (!namedCard) {
+      final int? incumbentMessage = (existing.first['message_id'] as num?)?.toInt();
+      if (!await _messageNamesNoCard(db, incumbentMessage)) {
+        // The row belongs to a named card's bill; a numberless echo is not its
+        // correction.
+        return false;
+      }
+    }
+
     await db.update(
       'card_bills',
       <String, Object?>{
         'due_amount': bill.dueAmount,
         if (bill.minimumDue != null) 'minimum_due': bill.minimumDue,
         if (bill.dueAt != null) 'due_at': bill.dueAt,
+        // Keep the message that last set the figure. It is what `_applyV13` reads
+        // to decide whether a row's amount is a named card's bill or a guess.
+        'message_id': messageId,
         'updated_at': now,
       },
       where: 'card_id = ? AND cycle_key = ?',
       whereArgs: <Object?>[cardId, cycle],
     );
     return was != bill.dueAmount;
+  }
+
+  /// Whether this card row carries a tail we can name.
+  static Future<bool> _cardHasTail(sql.DatabaseExecutor db, int cardId) async {
+    final List<Map<String, Object?>> rows = await db.query(
+      'cards',
+      columns: <String>['last4'],
+      where: 'id = ?',
+      whereArgs: <Object?>[cardId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return false;
+    final String tail = '${rows.first['last4'] ?? ''}';
+    return tail.isNotEmpty;
+  }
+
+  /// Whether the message that wrote a bill named no card.
+  ///
+  /// A null message (a row written before bills recorded one) counts as
+  /// numberless: there is no evidence in text, only the row it sits on.
+  static Future<bool> _messageNamesNoCard(
+    sql.DatabaseExecutor db,
+    int? messageId,
+  ) async {
+    if (messageId == null) return true;
+    final List<Map<String, Object?>> rows = await db.query(
+      'messages',
+      columns: <String>['body'],
+      where: 'id = ?',
+      whereArgs: <Object?>[messageId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return true;
+    final CardId? seen = cardOf('${rows.first['body'] ?? ''}');
+    return seen == null || seen.last4 == null || seen.last4!.isEmpty;
   }
 
   /// Record a repayment, reporting *why* it did or did not write a row.
@@ -3689,7 +3969,25 @@ class Store {
       SELECT c.id, c.issuer, c.last4, c.label, c.cycle_day,
              b.cycle_key, b.due_amount, b.minimum_due, b.due_at,
              COALESCE(p.paid, 0) AS paid,
-             COALESCE(b.due_amount, 0) - COALESCE(p.paid, 0) AS outstanding
+             COALESCE(b.due_amount, 0) - COALESCE(p.paid, 0) AS outstanding,
+             -- A debt cannot be negative, and a row that computes one is a row
+             -- whose bill and payments do not belong to the same card. Charging
+             -- ₹97,818.62 of payments against ₹32,975.40 of bill printed
+             -- −₹64,843.22 as "the bank owes me". That is not a number to clamp
+             -- and show: it is a card that cannot be attributed, so the screen
+             -- is told so and says it instead of inventing a figure.
+             --
+             -- The second half is the same fact from the other side: payments on a
+             -- row with no bill at all. A nameable card with a repayment and no
+             -- statement is simply between statements. A card we cannot name is
+             -- money whose owner we do not know, and it must say so rather than
+             -- read "No bill yet".
+             CASE
+               WHEN COALESCE(b.due_amount, 0) - COALESCE(p.paid, 0) < -0.005 THEN 1
+               WHEN b.id IS NULL AND COALESCE(p.paid, 0) > 0
+                AND COALESCE(c.last4, '') = '' THEN 1
+               ELSE 0
+             END AS unaccounted
         FROM cards c
         LEFT JOIN card_bills b
                ON b.card_id = c.id
@@ -4824,9 +5122,20 @@ class Store {
     // would show only the messages that came in through ingest. Fill them first
     // and rank second, so the tier is computed over a complete inbox.
     await backfillThreadKeys();
+    // A backup carries whatever card rows the build that wrote it had, and the
+    // build that wrote this one minted a numberless card per alert. Restoring it
+    // without the repair would restore the −₹64,843.22 row and keep it until the
+    // next app upgrade — so the same repair the version bump runs is run here,
+    // against the rows that just arrived.
+    await repairNumberlessCards();
     await rerank();
     return inserted;
   }
+
+  /// Resolve numberless card rows in place. Exposed for the repair's idempotence
+  /// test, which must prove a second run moves nothing.
+  @visibleForTesting
+  Future<void> repairNumberlessCards() => _applyV13(_db);
 
   /// How many messages a payload would add, for the "restore 1,204 messages?"
   /// preview that comes before anything is written.

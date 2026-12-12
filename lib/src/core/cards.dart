@@ -294,8 +294,39 @@ final RegExp _cardPaidRe = RegExp(
   caseSensitive: false,
 );
 
+/// Language that asks for money rather than reporting it.
+///
+/// The mirror of `money.dart`'s `_payableNoticeRe`, kept here for the repayment
+/// path: `paymentOf` runs *before* the money extractor in `ingest`, so it needs
+/// to recognise the same "pay, or else" phrasing on its own.
+final RegExp _asksForMoneyRe = RegExp(
+  r'ignore\s+if\s+(?:already\s+)?paid'
+  r'|last\s+day\s+to\s+pay'
+  r'|to\s+pay\s+your\s+bill'
+  r'|pay\s+your\s+bill\s+instantly'
+  r'|pay\s+before\s+the\s+due\s+date',
+  caseSensitive: false,
+);
+
 /// Read a repayment announcement, or null.
 PaymentNotice? paymentOf(String body, {required int nowMs}) {
+  // A message that only asks for money is not a repayment, however much it
+  // mentions a card and an amount.
+  //
+  // `paymentOf` required the word "payment"/"paid" and rejected anything with
+  // "due", but a bill reminder says "VLDR-2026 is the last day to pay ICICI Credit
+  // card bill of Rs. 95,818.62 ... Kindly ignore if already paid" — no "due", a
+  // card, an amount, and the word "pay". So every reminder was recorded as a
+  // repayment of its own bill, six of them totalling ₹1,43,476.98 on the owner's
+  // phone. That is what left 5005's ₹95,818.62 bill looking unpaid: the reminder
+  // "paid" it on a phantom card instead. `money.dart` already knows this
+  // distinction ([extractTransaction] returns null for the same bodies), and this
+  // is the same rule read once more rather than a second opinion about it.
+  if (extractTransaction(body, nowMs: nowMs) == null &&
+      _asksForMoneyRe.hasMatch(body)) {
+    return null;
+  }
+
   final CardId? card = cardOf(body);
   if (card == null) return null;
   final String low = body.toLowerCase();

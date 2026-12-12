@@ -31,6 +31,27 @@ import 'shell.dart';
 /// been announced. One constant so the list and the detail page cannot drift.
 const String kAwaitsNextCycle = 'New cycle — statement awaited';
 
+/// What a card says when its bill and its payments cannot be the same card's.
+///
+/// This only arises for a card the app cannot name: a numberless alert whose
+/// bills and repayments came from more than one real card. The alternative was
+/// printing `due − paid`, which went below zero and read "the bank owes me".
+const String kUnattributed = 'Unattributed — see statements';
+
+/// The one sentence a detail page says instead of a figure it cannot stand behind.
+///
+/// It names both numbers it was given, because they are the owner's real data and
+/// hiding them is how the row stayed wrong: ₹97,818.62 of repayments against a
+/// ₹32,975.40 bill reads as "the bank owes me ₹64,843.22" whenever the two are
+/// subtracted. Saying what arrived and what is left is honest; subtracting them is
+/// not, because they belong to different cards.
+String unaccountedExplanation(double due, double paid, {bool hidden = false}) =>
+    'Statements and repayments for this card arrived without a card number, and '
+    'they do not add up to one card. ${moneyMaybe(paid, hidden: hidden)} of '
+    'repayments and ${moneyMaybe(due, hidden: hidden)} of statement are recorded, '
+    'so no single amount due is shown. Open the statements below to see which card '
+    'each belongs to.';
+
 /// The card's full name: "ICICI · 5005 · Amazon Pay".
 ///
 /// The issuer alone is not enough once someone holds two cards from the same
@@ -58,13 +79,22 @@ String cardName(Map<String, Object?> row) {
 /// one: "₹0 outstanding" on a card nobody has billed says something untrue.
 bool cardHasBill(Map<String, Object?> row) => row['due_amount'] != null;
 
+/// True when the row's bill and its payments cannot be the same card's.
+///
+/// `cardCycles` flags it when `due − paid` goes below zero, which only happens
+/// when a numberless alert's bill and another card's payments landed on one row.
+/// −₹64,843.22 was printed as a debt; the honest answer is that the number is not
+/// known, so the row must not lead with a figure at all.
+bool cardIsUnaccounted(Map<String, Object?> row) =>
+    ((row['unaccounted'] as num?) ?? 0) != 0;
+
 /// What is left on the current bill, floored at zero.
 ///
 /// The SQL already computes this as `outstanding`; the arithmetic fallback keeps
 /// the helpers usable in a widget test that builds a row by hand.
 double outstandingOf(Map<String, Object?> row) {
   final num? stored = row['outstanding'] as num?;
-  if (stored != null) return stored.toDouble();
+  if (stored != null) return stored.toDouble() < 0 ? 0 : stored.toDouble();
   final double due = ((row['due_amount'] as num?) ?? 0).toDouble();
   final double paid = ((row['paid'] as num?) ?? 0).toDouble();
   final double left = due - paid;
@@ -99,7 +129,14 @@ String cardHeadline(
   int nowMs, {
   bool hidden = false,
 }) {
-  if (!cardHasBill(row)) return 'No bill yet';
+  if (!cardHasBill(row)) {
+    // A name we cannot put to a bill is not "no bill yet": it is money we cannot
+    // attribute. The other order printed "No bill yet" over ₹97,818.62 of
+    // repayments nobody could place.
+    if (cardIsUnaccounted(row)) return kUnattributed;
+    return 'No bill yet';
+  }
+  if (cardIsUnaccounted(row)) return kUnattributed;
   if (cardAwaitsNextCycle(row, nowMs)) return kAwaitsNextCycle;
   final double outstanding = outstandingOf(row);
   if (outstanding > 0.005) {
@@ -643,6 +680,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
     final double due = ((r['due_amount'] as num?) ?? 0).toDouble();
     final double paid = ((r['paid'] as num?) ?? 0).toDouble();
     final double outstanding = outstandingOf(r);
+    final bool unaccounted = cardIsUnaccounted(r);
     final double? minimum = (r['minimum_due'] as num?)?.toDouble();
     final int? dueAt = (r['due_at'] as num?)?.toInt();
     final int? cycleDay = (r['cycle_day'] as num?)?.toInt();
@@ -689,7 +727,9 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                           Text(
                             awaits
                                 ? 'STATUS'
-                                : (hasBill ? 'OUTSTANDING' : 'NO STATEMENT'),
+                                : (unaccounted
+                                      ? 'STATEMENTS'
+                                      : (hasBill ? 'OUTSTANDING' : 'NO STATEMENT')),
                             style: Typo.label(skin.textFaint),
                           ),
                           const SizedBox(height: 4),
@@ -702,6 +742,11 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                             Text(
                               'No bill yet',
                               style: Typo.hero(skin.textDim, size: 30),
+                            )
+                          else if (unaccounted)
+                            Text(
+                              kUnattributed,
+                              style: Typo.title(skin.accent, size: 20),
                             )
                           else
                             Text(
@@ -742,6 +787,16 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                               ),
                             )
                           else ...<Widget>[
+                            if (unaccounted)
+                              Text(
+                                unaccountedExplanation(due, paid, hidden: hidden),
+                                style: Typo.body(
+                                  skin.textFaint,
+                                  size: 11.5,
+                                  height: 1.45,
+                                ),
+                              )
+                            else ...<Widget>[
                             if (due > 0) ...<Widget>[
                               ClipRRect(
                                 borderRadius: BorderRadius.circular(6),
@@ -784,7 +839,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                                   value: moneyMaybe(due, hidden: hidden),
                                   skin: skin,
                                 ),
-                                if (settled)
+                                if (settled && !unaccounted)
                                   _Meta(
                                     label: 'status',
                                     value: 'settled',
@@ -793,6 +848,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                                   ),
                               ],
                             ),
+                            ],
                           ],
                         ],
                       ),

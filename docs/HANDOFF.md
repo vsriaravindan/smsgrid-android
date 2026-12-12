@@ -89,6 +89,36 @@ Read `docs/DESIGN.md` §"cash flow" first; the money model changed shape, not ju
   `external_id = 'restored_<orig>'` so the next sweep cannot erase them.
 - **Snooze** moves `notify_at` only, and Settings lists the three alarms that are really armed.
 
+## The numberless card row (schema 13)
+
+A card alert that names the issuer but no last four was filed on its own card row, and on a
+two-ICICI-card phone that row collected both cards' bills and payments. Measured on the owner's
+backup: `icici|null` held ₹97,818.62 of repayments against ₹32,975.40 of bill, printed as
+**−₹64,843.22**, while 5005 showed ₹18,218.62 unpaid that it had in fact paid.
+
+Three faults, three repairs:
+
+| Fault | Repair | Where |
+| --- | --- | --- |
+| A bill reminder ("…is the last day to pay… kindly ignore if already paid") was booked as a repayment of its own bill — six rows, ₹1,43,476.98 | `paymentOf` refuses a message that only asks for money, using the same `money.dart` rule that already rejects it as a movement | `cards.dart` |
+| A numberless restatement overwrote a named card's bill in the same cycle | `upsertCardBill` drops a numberless bill that repeats a named card's figure, and a numberless echo never replaces a named row's amount | `store.dart` |
+| Restored backups and 1.8.0 databases keep the bad rows | `_applyV13` (schema 13) runs on upgrade **and** inside `restorePayload`: it drops reminder-rows, resolves a numberless row by the tail its messages name, folds it to the issuer's only card, and drops a payment another named card already counts | `store.dart` |
+
+`cardCycles()` now reports `unaccounted` for any row whose `due − paid` would go negative, and the
+Cards list and detail page say "Unattributed — see statements" instead of printing a figure.
+`outstandingOf` floors at zero as a second line of defence. A row that is merely paid off is **not**
+unaccounted: the flag fires only on a negative, or on payments with no bill for a card we cannot
+name.
+
+Measured on the owner's backup, both entry paths agree: no card reports a negative outstanding,
+5005 keeps its ₹95,818.62 bill against ₹77,600 paid, and 2000 keeps its ₹32,975.40.
+
+Four things were **written, measured, and removed** because they changed nothing — keep that in mind
+before "fixing" them again: a wider `ensureCard` reuse branch (the lookup at the top already treats
+NULL and `''` as equal), a bill deletion in `_dropDuplicatedRows` (the evidence fold resolves the row
+first), a tail-naming update in `_applyV13` (same), and a doubled-mask widening in `money.dart`.
+`python3 tool/prove_card_repair.py` re-reverts the six live fixes and requires each test to go red.
+
 ## The money-sender guard (1.8.0 work in progress)
 
 `extractTransaction` used to take a body and nothing else, so *any* message from *anyone* could
