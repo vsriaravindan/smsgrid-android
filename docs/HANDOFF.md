@@ -9,7 +9,12 @@ do when the owner reports something.
 - **Version**: `1.7.0+17` — **not tagged, not released.** The last release is `v1.6.0`.
 - **Schema**: version 11 (`cash_flow` on transactions at v9; `user_rules.source` at v10; the
   payment's own balance evidence, `cash_at` and `cash_message_id` on `card_payments` at v11).
-- **Tests**: 695 passing, `flutter analyze` clean, both `TZ=UTC` and `TZ=Asia/Kolkata`.
+- **Tests**: 724 passing, `flutter analyze` clean, both `TZ=UTC` and `TZ=Asia/Kolkata`.
+  Round eight added 11 tests in `test/card_fold_straddle_test.dart`; 7 of them fail on
+  `72674f3`'s `store.dart` with nothing else changed, and the 4 that pass there are the controls
+  (both-sides-in-one-statement, the same-statement fold, and Defect B's two pinned shapes).
+  Results: `smsgrid-audit/evidence-r8/` (`reverts-r8.json`, `r8-card-detail-prefix.png`,
+  `r8-card-detail-fixed.png`).
   Round six added 21 tests in `test/card_fold_identity_test.dart`; every one of the twelve
   fixes behind them was proved to fail without it (`smsgrid-audit/qa-probes-r6/revert_harness_r6.py`,
   results in `revert-r6.json`: 12 reverts, 15 distinct tests red).
@@ -103,6 +108,16 @@ Read `docs/DESIGN.md` §"cash flow" first; the money model changed shape, not ju
   cards" ₹12,000 under a Money hero of −₹6,000. This is the accepted price of refusing blind
   adoption, which closed the worse bug (a numberless alert renaming a real card); it is the same on
   `29eb9b9` and is deliberately not re-fixed.
+- **A payment seen from one side only is hidden by an unrelated twin of the same amount.**
+  `_kPaymentOwnsCash` decides a cash-less row is a duplicate when another row of the same amount,
+  on the same card, in the same statement owns cash. That is an *amount* test, not an identity
+  test. Two real ₹5,000 payments two hours apart, one reported by the bank and one only confirmed
+  by the issuer, read as ₹5,000 paid where ₹10,000 left the account — understated, the direction
+  that hurts. Timing cannot repair it (the two sightings are hours apart, exactly like a genuine
+  confirmation and its debit); the repair is for the writer to record which movement a row belongs
+  to, so the reader can reflect that decision instead of re-deriving one. That is a schema change.
+  Pinned as a known limitation — not fixed — by
+  `test/card_fold_straddle_test.dart: R8 Defect B an amount twin is not an identity`.
 - **FTS5 search is deliberately absent.** Android's system SQLite has no FTS5 before API 30 and
   minSdk is 24; bundling a native SQLite adds build risk to fix a 16 ms search at 15k rows.
 

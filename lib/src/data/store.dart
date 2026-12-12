@@ -80,6 +80,19 @@ const String _kSpendOnly = "t.kind = 'spend'";
 /// duplicate exactly when another row at the same amount, on the same card, in the same
 /// statement owns cash. If it is the only sighting of its movement, it counts — one
 /// payment, one cash row, everywhere, and never two rows for one payment.
+///
+/// **Known limitation, and this is the third defect of this shape.** The twin test is
+/// an *amount* test, not an identity test, so a real payment seen only from the issuer
+/// or only from the bank is hidden when an unrelated payment of the same amount sits
+/// beside it in the same statement. Two real ₹5,000 payments two hours apart, one
+/// reported by the bank and one only confirmed by the issuer, read as ₹5,000 paid
+/// where ₹10,000 left the account — the direction that hurts. No bound repairs it: the
+/// two sightings are hours apart, exactly like a genuine confirmation and its debit,
+/// so timing cannot tell them apart either. The repair is structural — the writer must
+/// record which movement a row belongs to, so that this predicate can read the writer's
+/// decision instead of re-deriving one — and that is a schema change, not a fix to
+/// squeeze in here. `card_fold_straddle_test.dart` pins the current behaviour and
+/// `docs/HANDOFF.md` carries it as an open limitation.
 String _kPaymentOwnsCash(String alias) => '($alias.message_id IS NULL'
     ' OR $alias.cash_message_id IS NOT NULL'
     ' OR NOT EXISTS (SELECT 1 FROM card_payments __twin'
@@ -2655,8 +2668,6 @@ class Store {
       return rowAccount == balanceAccountName;
     }
 
-    final Map<String, Object?>? nearest = candidates.isEmpty ? null : candidates.first;
-
     // 1. The same position on the same account: this message is that movement said
     //    again — unless money came back in between, which makes the repeat prove
     //    nothing and the movement real a second time.
@@ -2747,16 +2758,15 @@ class Store {
       if (accountSide) {
         // 3a. This message moved money but printed no balance: a real debit from a bank
         //     that does not print "Avl Bal". If an echo of this amount is already on the
-        //     card in this statement, this is that movement's first account-side
-        //     sighting — the ordinary "issuer's batch at 08:00, debit in the afternoon"
-        //     order, which may be an afternoon three days later. Folding here is what
-        //     gives the row the cash and the instant the tile and the hero both window,
-        //     and it is the same evidence rule as 3b: same amount, same card, same
-        //     statement.
+        //     card, this is that movement's first account-side sighting — the ordinary
+        //     "issuer's batch at 08:00, debit in the afternoon" order, which may be an
+        //     afternoon three days later. Folding here is what gives the row the cash and
+        //     the instant the tile and the hero both window, and it is the same evidence
+        //     rule as 3b: same amount, same card, close enough to be one movement.
         final Map<String, Object?>? echo = _echoAtAmount(
           candidates,
-          cycle: cycle,
-          billedCycles: await _billedCycles(db, cardId: cardId),
+          paidAt: paidAt,
+          windowMs: await _paymentMatchWindowMs(db, cardId: cardId),
         );
         if (echo != null) {
           return _absorbPaymentEvidence(
@@ -2783,12 +2793,15 @@ class Store {
         //     such payments the card claimed the bank owed the owner money. A weekend is
         //     not evidence of a second payment, and neither is 25 hours. What makes a
         //     confirmation and a debit one movement is that they are the same amount on
-        //     the same card paying the same statement, and that nothing in the account's
-        //     own movements explains a second one having happened.
+        //     the same card, close enough together that they cannot be two, and that
+        //     nothing in the account's own movements explains a second one having
+        //     happened. The statement each was filed under is deliberately not consulted:
+        //     it is assigned by the nearest due date, so it can differ by twenty minutes
+        //     and split one payment in two (see [_echoTarget]).
         final Map<String, Object?>? target = _echoTarget(
           candidates,
-          cycle: cycle,
-          billedCycles: await _billedCycles(db, cardId: cardId),
+          paidAt: paidAt,
+          windowMs: await _paymentMatchWindowMs(db, cardId: cardId),
         );
         if (target != null) {
           final bool restored = await _creditRestoredBalance(
@@ -2865,17 +2878,32 @@ class Store {
       //    so it folds in and leaves its balance behind for the next one to be
       //    judged against. This is the ordinary morning order and the reason the
       //    evidence lives on the row rather than on the message that arrived first.
-      return _absorbPaymentEvidence(
-        db,
-        rowId: (nearest!['id']! as num).toInt(),
-        cardId: cardId,
-        outcome: CardPaymentOutcome.duplicate,
-        balance: balanceAfter,
-        balanceAccount: balanceAccount,
-        accountSide: accountSide,
-        paidAt: paidAt,
-        messageId: messageId,
-      );
+      //
+      //    Bounded like every other fold ([_paymentMatchWindowMs]): on a card whose
+      //    statements never arrive as SMS there is no other test at all, so without
+      //    this an "echo" a quarter ago swallowed a real payment — two ₹6,000
+      //    payments ninety days apart became one row and the card read ₹6,000 paid
+      //    where ₹12,000 had left the account.
+      final int windowMs = await _paymentMatchWindowMs(db, cardId: cardId);
+      Map<String, Object?>? waiting;
+      for (final Map<String, Object?> row in candidates) {
+        if ((paidAt - (row['paid_at']! as num).toInt()).abs() > windowMs) continue;
+        waiting = row;
+        break;
+      }
+      if (waiting != null) {
+        return _absorbPaymentEvidence(
+          db,
+          rowId: (waiting['id']! as num).toInt(),
+          cardId: cardId,
+          outcome: CardPaymentOutcome.duplicate,
+          balance: balanceAfter,
+          balanceAccount: balanceAccount,
+          accountSide: accountSide,
+          paidAt: paidAt,
+          messageId: messageId,
+        );
+      }
     }
 
     // Nothing matched: a balance that this account did not hold, or one no sighting
@@ -2963,12 +2991,9 @@ class Store {
   ///
   /// A card-side confirmation prints the card's books, never a bank balance, so it
   /// can never be compared by position. What it does carry is everything else that
-  /// identifies the movement: the amount, the card, and the bill both sides are filed
-  /// under. A confirmation and its debit are the same movement because they are the
-  /// same amount on the same card paying the same statement — not because they
-  /// arrived close together.
+  /// identifies the movement: the amount and the card.
   ///
-  /// Three tests, and none of them is a clock:
+  /// Three tests:
   ///
   /// 1. The candidate must **own cash**. Two confirmations of the same amount with no
   ///    bank alert between them are two sightings of two movements (the app cannot
@@ -2976,66 +3001,92 @@ class Store {
   ///    row that is itself an echo. A row recorded by hand owns its cash by
   ///    construction — there is no message that could own it instead — which is the same
   ///    reading `_kPaymentOwnsCash` gives it.
-  /// 2. Where both cycles are backed by a bill, they must be the **same bill**. A
-  ///    payment made against last month's statement is not this month's paperwork. A
-  ///    cycle key that no bill backs is just the month the money happened to land in —
-  ///    an artefact of the calendar, which is exactly what must not decide — so it is
-  ///    not used as evidence either way.
+  /// 2. The two instants must be close enough to be one movement
+  ///    ([_paymentMatchWindowMs]): an issuer confirms within hours or days, never after
+  ///    the card's next statement has already fallen due.
   /// 3. Nothing in the account's own movements may explain a second payment; that is
   ///    the caller's [_creditRestoredBalance] question, asked once a candidate is
   ///    chosen.
+  ///
+  /// **`cycle_key` is not one of them.** The statement a payment is filed under is
+  /// assigned per message by [_paymentCycleFor], which picks the nearest due date — so
+  /// two sightings minutes apart can be filed under two different statements and a
+  /// comparison of the keys splits one movement in two. That is exactly what happened:
+  /// a debit at 23:50 and its confirmation at 00:10, twenty minutes straddling the
+  /// midpoint between two bills, produced two rows, a ₹12,000 tile under a −₹6,000 hero
+  /// and a card due ₹6,000 low. Which bill a payment paid is a billing-attribution
+  /// question; whether two messages are one payment is not, and the answer to the
+  /// second may never depend on the first.
   ///
   /// [candidates] arrives nearest-first, so the first row that passes is the nearest
   /// one, and returning it only decides which row keeps the evidence. The money is one
   /// movement whichever row it is.
   static Map<String, Object?>? _echoTarget(
     List<Map<String, Object?>> candidates, {
-    required String cycle,
-    required Set<String> billedCycles,
+    required int paidAt,
+    required int windowMs,
   }) {
     for (final Map<String, Object?> row in candidates) {
       if (row['cash_message_id'] == null && row['message_id'] != null) continue;
-      final String rowCycle = '${row['cycle_key']}';
-      if (billedCycles.contains(rowCycle) && rowCycle != cycle) continue;
+      if ((paidAt - (row['paid_at']! as num).toInt()).abs() > windowMs) continue;
       return row;
     }
     return null;
   }
 
-  /// The cash-less sighting of this amount already on the card in this statement.
+  /// The cash-less sighting of this amount already on the card, waiting for a debit.
   ///
   /// The mirror of [_echoTarget]: a real debit that printed no balance is the movement's
   /// *account side*, and if the issuer already confirmed it there is a row waiting for
-  /// that sighting. Same three tests, and still no clock: same card, same amount, same
-  /// statement — and the row must **not** already own cash, or it has had its debit and
-  /// this one is a second payment.
+  /// that sighting. Same three tests, and the same refusal to let `cycle_key` decide —
+  /// the balance-less straddle split exactly the same way. The row must **not** already
+  /// own cash, or it has had its debit and this one is a second payment.
   static Map<String, Object?>? _echoAtAmount(
     List<Map<String, Object?>> candidates, {
-    required String cycle,
-    required Set<String> billedCycles,
+    required int paidAt,
+    required int windowMs,
   }) {
     for (final Map<String, Object?> row in candidates) {
       if (row['cash_message_id'] != null) continue;
-      final String rowCycle = '${row['cycle_key']}';
-      if (billedCycles.contains(rowCycle) && rowCycle != cycle) continue;
+      if ((paidAt - (row['paid_at']! as num).toInt()).abs() > windowMs) continue;
       return row;
     }
     return null;
   }
 
-  /// The card's cycles that a bill actually backs, so a fold can tell the statement a
-  /// payment was filed under from the month it happened to land in.
-  static Future<Set<String>> _billedCycles(
+  /// How far apart two sightings of one card payment may be and still be one movement.
+  ///
+  /// Identity is the amount, the card and the cash owner; this is a plausibility bound,
+  /// and its unit is the card's **own billing period** — the shortest gap between two of
+  /// its due dates — rather than an invented number of hours. An issuer confirms a
+  /// payment within hours or days; a message that says "payment received" after the
+  /// following statement has already fallen due is not a late confirmation, it is a
+  /// sighting of a different payment.
+  ///
+  /// Bounded to a day at the bottom (two bills a minute apart are a parse artefact, not
+  /// a period) and to two months at the top (a card whose statements arrive yearly must
+  /// not fold a payment a season away). With no two statements known the default is a
+  /// month, which is what a card bills in when the app has never seen one.
+  static Future<int> _paymentMatchWindowMs(
     sql.DatabaseExecutor db, {
     required int cardId,
   }) async {
-    final List<Map<String, Object?>> rows = await db.rawQuery(
-      'SELECT DISTINCT cycle_key FROM card_bills WHERE card_id = ?',
+    const int day = 86400000;
+    final List<Map<String, Object?>> bills = await db.rawQuery(
+      'SELECT due_at FROM card_bills '
+      ' WHERE card_id = ? AND due_at IS NOT NULL '
+      ' ORDER BY due_at ASC',
       <Object?>[cardId],
     );
-    return <String>{
-      for (final Map<String, Object?> row in rows) '${row['cycle_key']}',
-    };
+    int period = 31 * day;
+    for (int i = 1; i < bills.length; i++) {
+      final int gap = ((bills[i]['due_at']! as num).toInt() -
+              (bills[i - 1]['due_at']! as num).toInt())
+          .abs();
+      if (gap < day) continue;
+      if (gap < period) period = gap;
+    }
+    return period.clamp(day, 62 * day);
   }
 
   /// Does this row already carry a balance that came from the account side?
@@ -3298,10 +3349,18 @@ class Store {
   }
 
   /// Repayments for one cycle, for the card detail screen.
+  ///
+  /// This is the list the detail page draws and sums to decide whether a statement
+  /// reads **settled**, so it must count exactly what the tile and `cardCycles`' `paid`
+  /// count. It was the only payment reader in this file with no
+  /// [_kPaymentOwnsCash] guard, and the result was one screen contradicting itself:
+  /// "OUTSTANDING ₹5,000" above a bill-history row marked "settled", with a list
+  /// captioned "each counted once" drawing the same payment twice.
   Future<List<Map<String, Object?>>> cardPaymentsFor(int cardId, String cycle) async {
     return _db.rawQuery(
       'SELECT p.* FROM card_payments p '
       'WHERE p.card_id = ? AND p.cycle_key = ? AND ${_Live.childIsLive('p')} '
+      '  AND ${_kPaymentOwnsCash('p')} '
       'ORDER BY p.paid_at DESC',
       <Object?>[cardId, cycle],
     );
