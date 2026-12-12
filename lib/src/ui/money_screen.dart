@@ -28,13 +28,14 @@ class MoneyScreen extends StatefulWidget {
   State<MoneyScreen> createState() => _MoneyScreenState();
 }
 
-/// Exact below a lakh, compact above it.
+/// The exact rupee figure, always.
 ///
-/// The narrow stat tiles cannot hold "₹19,41,46,977.43" — the number ran into the
-/// label next to it. Precision matters for the amount you just paid; for a
-/// six-month total, "₹19.41Cr" is the honest reading.
-String _short(num value) =>
-    value.abs() >= 100000 ? moneyCompact(value) : money(value);
+/// Above a lakh this used to switch to `moneyCompact` — `₹1L`, `₹19.4Cr` — and the
+/// owner rejected that: a rounded shorthand makes them multiply back to find out
+/// what they actually have, and "1L" is not what a bank statement says. Every
+/// figure is now the real one in Indian grouping; the tile shrinks its type to fit
+/// (see `StatTile`) instead of shortening the number.
+String _short(num value) => money(value);
 
 String _masked(bool hidden, String text) => hidden ? kHiddenMoney : text;
 
@@ -354,9 +355,20 @@ class _MoneyScreenState extends State<MoneyScreen> {
                           children: <Widget>[
                             Text(kNetCashFlowLabel, style: Typo.label(skin.textFaint)),
                             const SizedBox(height: 4),
-                            Text(_masked(state.numbersHidden, netCashFlowHero(cashNet)),
-                                style: Typo.hero(
-                                    cashNet >= 0 ? skin.text : skin.danger, size: 38)),
+                            // The hero is now an exact rupee figure, which can be
+                            // nine characters longer than "₹19.4Cr". Scale it down
+                            // rather than abbreviate: the number is the point.
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                  _masked(state.numbersHidden,
+                                      netCashFlowHero(cashNet)),
+                                  maxLines: 1,
+                                  style: Typo.hero(
+                                      cashNet >= 0 ? skin.text : skin.danger,
+                                      size: 38)),
+                            ),
                             const SizedBox(height: 6),
                             // The number the owner asked for is "what happened to
                             // my money", not "what did I spend on a card". Saying

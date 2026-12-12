@@ -280,10 +280,10 @@ class _SpendSummary extends StatelessWidget {
   }
 }
 
-/// Exact below a lakh, compact above it — the same rule the Money tiles use,
-/// because a chart summary tile is the same width budget.
-String _compact(num value) =>
-    value.abs() >= 100000 ? moneyCompact(value) : money(value);
+/// The exact rupee figure, always — the same rule the Money tiles use, because a
+/// chart summary tile is the same width budget and the owner asked for no
+/// `₹1L`-style shorthand anywhere. The tile shrinks its text to fit instead.
+String _compact(num value) => money(value);
 
 /// A figure, its label and an icon, sized to survive a third of a phone width.
 class _MiniStat extends StatelessWidget {

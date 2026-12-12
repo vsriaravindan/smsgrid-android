@@ -18,18 +18,20 @@ final NumberFormat _inrPaise = NumberFormat.currency(
   decimalDigits: 2,
 );
 
-final NumberFormat _compact = NumberFormat.compact(locale: 'en_IN');
-
-/// Compact rupee amount: whole rupees unless the value carries paise.
+/// Rupees, exactly: whole rupees unless the value carries paise.
+///
+/// This is the only money formatter. There used to be a `moneyCompact` beside it
+/// that printed `₹1L` / `₹19.4Cr` above a lakh, and the owner rejected it: the
+/// figure on screen has to be the figure in the bank, not a rounded shorthand
+/// they have to multiply back. `₹1,00,000` is what they read, in Indian grouping.
+/// Narrow tiles stay readable because the widget shrinks the text to fit (see
+/// [StatTile]) rather than because the number is abbreviated.
 String money(num value, {bool forcePaise = false}) {
   if (value == value.roundToDouble() && !forcePaise) {
     return _inr.format(value).replaceAll('.00', '');
   }
   return _inrPaise.format(value);
 }
-
-/// "₹1.2L" — for tiles where the exact rupee is noise.
-String moneyCompact(num value) => '₹${_compact.format(value)}';
 
 /// What to show when the owner has asked for figures to be hidden.
 const String kHiddenMoney = '••••';

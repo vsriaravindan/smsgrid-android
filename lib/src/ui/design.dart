@@ -795,7 +795,17 @@ class StatTile extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Text(value, style: Typo.num(skin.text, size: 15.5, weight: FontWeight.w700)),
+            // Exact figures can be long ("₹19,41,46,977.43") in a tile a third of
+            // a phone wide. Shrink the text to fit rather than abbreviating the
+            // number: the owner wants the real figure, not "₹19.4Cr", and a
+            // wrapped or clipped amount is worse than a slightly smaller one.
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(value,
+                  maxLines: 1,
+                  style: Typo.num(skin.text, size: 15.5, weight: FontWeight.w700)),
+            ),
             Text(label, style: Typo.body(skin.textFaint, size: 10.5, height: 1.2)),
           ],
         ),
