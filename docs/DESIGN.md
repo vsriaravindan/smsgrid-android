@@ -230,6 +230,19 @@ and Tamil twins share the day), keeps the plan quota, and returns today's readin
 history. The inbox strip and history sheet only read from that summary; with no alert today the
 bar sits at 0 after the daily reset and names the last alert.
 
+### Outgoing messages and sending
+
+`ComposeScreen` and the composer at the bottom of `SenderThreadScreen` share
+`sendSmsNow()` (`ui/compose_screen.dart`): request SMS permission, call
+`SmsBridge.sendSms`, then `AppState.recordSentMessage()` writes a local outgoing
+row (`external_id = local_sent_<micros>`, direction `out`, read 1) so the bubble
+appears at once even when the native `content://sms/sent` insert is refused or
+not yet synced. On a later sent-folder sweep, `Store.ingestMany()` folds a
+`sent_<id>` row with the same thread key, body and a received time within five
+minutes into the local row (taking the provider external id) rather than
+storing it twice. Outgoing rows never extract codes, money, reminders or
+deliveries (`_ingestInTxn`).
+
 ## 6. Cards (`lib/src/core/cards.dart` + store)
 
 The problem is **identity**, twice over: which card, and which event.

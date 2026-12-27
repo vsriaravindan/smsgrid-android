@@ -57,6 +57,47 @@ String smsCountLabel(String body) {
 bool looksLikeRecipient(String to) =>
     to.replaceAll(RegExp(r'[^0-9]'), '').length >= 3;
 
+/// Send one SMS through the platform, asking for permission first, and record
+/// the sent message locally.
+///
+/// Returns null on success, or the owner-facing error sentence on failure.
+/// Used by the full compose screen and by the message box inside a sender's
+/// conversation, so both paths share the permission handling and the local
+/// sent-copy fix.
+Future<String?> sendSmsNow({
+  required AppState state,
+  required String to,
+  required String body,
+}) async {
+  bool granted = false;
+  try {
+    granted = (await Permission.sms.request()).isGranted;
+  } on MissingPluginException {
+    granted = false;
+  } on PlatformException {
+    granted = false;
+  } catch (_) {
+    granted = false;
+  }
+  if (!granted) {
+    return 'SMS permission was not granted. '
+        'Allow SMS in system settings to send.';
+  }
+  try {
+    await state.bridge.sendSms(to: to, body: body);
+  } on SmsSendException catch (error) {
+    return error.message;
+  } catch (error) {
+    return error.toString();
+  }
+  // The SMS has gone out; a local-database hiccup must not make the owner think
+  // it failed and send it again.
+  try {
+    await state.recordSentMessage(to: to, body: body);
+  } catch (_) {}
+  return null;
+}
+
 class ComposeScreen extends StatefulWidget {
   const ComposeScreen({
     super.key,
@@ -222,45 +263,20 @@ class _ComposeScreenState extends State<ComposeScreen> {
       _sending = true;
       _error = null;
     });
-    bool granted = false;
-    try {
-      granted = (await Permission.sms.request()).isGranted;
-    } on MissingPluginException {
-      granted = false;
-    } on PlatformException {
-      granted = false;
-    } catch (_) {
-      // A platform that cannot answer the permission request cannot send either.
-      granted = false;
-    }
+    final String? error = await sendSmsNow(
+      state: widget.state,
+      to: to,
+      body: body,
+    );
     if (!mounted) return;
-    if (!granted) {
+    if (error != null) {
       setState(() {
         _sending = false;
-        // Actionable, not just a status: "not granted" tells the owner what went
-        // wrong but not what to do, and the SMS dialog will not appear again.
-        _error = 'SMS permission was not granted. '
-            'Allow SMS in system settings to send.';
+        _error = error;
       });
       return;
     }
-    try {
-      await widget.state.bridge.sendSms(to: to, body: body);
-      if (!mounted) return;
-      Navigator.of(context).pop(true);
-    } on SmsSendException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _sending = false;
-        _error = error.message;
-      });
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _sending = false;
-        _error = error.toString();
-      });
-    }
+    Navigator.of(context).pop(true);
   }
 
   @override

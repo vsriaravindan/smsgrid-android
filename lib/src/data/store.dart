@@ -2459,6 +2459,50 @@ class Store {
     return _db.transaction<int>((sql.Transaction txn) async {
       int inserted = 0;
       for (final SmsRecord record in records) {
+        // A sent-folder copy of a message the owner just sent through SMSGrid
+        // adopts the local row written at send time, so the conversation never
+        // shows the same outgoing SMS twice. The provider stamps its own `date`
+        // a few milliseconds after ours, so the match is on recipient, body and
+        // a five-minute window rather than exact time.
+        if (record.direction == 'out' && record.externalId.startsWith('sent_')) {
+          final List<Map<String, Object?>> local = await txn.query(
+            'messages',
+            columns: <String>['id'],
+            where: "external_id LIKE 'local_sent_%' AND direction = 'out' "
+                "AND thread_key = ? AND body = ? "
+                "AND received_at BETWEEN ? AND ?",
+            whereArgs: <Object?>[
+              senderKey(record.sender),
+              record.body,
+              record.receivedAt - 300000,
+              record.receivedAt + 300000,
+            ],
+            orderBy: 'received_at DESC',
+            limit: 1,
+          );
+          if (local.isNotEmpty) {
+            final int localId = (local.first['id']! as num).toInt();
+            final List<Map<String, Object?>> clash = await txn.query(
+              'messages',
+              columns: <String>['id'],
+              where: 'external_id = ?',
+              whereArgs: <Object?>[record.externalId],
+              limit: 1,
+            );
+            if (clash.isEmpty) {
+              await txn.update(
+                'messages',
+                <String, Object?>{'external_id': record.externalId},
+                where: 'id = ?',
+                whereArgs: <Object?>[localId],
+              );
+            } else {
+              await txn.delete('messages', where: 'id = ?', whereArgs: <Object?>[localId]);
+            }
+            continue;
+          }
+        }
+
         // Two dedupe keys on purpose.
         //
         // The ContentResolver sweep names a row by the provider's `_id`, while the

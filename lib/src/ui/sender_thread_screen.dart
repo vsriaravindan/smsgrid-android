@@ -55,10 +55,13 @@ class SenderThreadScreen extends StatefulWidget {
 
 class _SenderThreadScreenState extends State<SenderThreadScreen> {
   final ScrollController _scroll = ScrollController();
+  final TextEditingController _input = TextEditingController();
 
   List<Map<String, Object?>> _rows = <Map<String, Object?>>[];
   bool _loading = true;
+  bool _sending = false;
   String? _error;
+  String? _sendError;
 
   @override
   void initState() {
@@ -69,6 +72,7 @@ class _SenderThreadScreenState extends State<SenderThreadScreen> {
   @override
   void dispose() {
     _scroll.dispose();
+    _input.dispose();
     super.dispose();
   }
 
@@ -142,11 +146,138 @@ class _SenderThreadScreenState extends State<SenderThreadScreen> {
   }
 
   Future<void> _compose() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
+    final bool? sent = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
         builder: (_) => ComposeScreen(
           state: widget.state,
           initialTo: widget.address,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (sent == true) await _load(initial: true);
+  }
+
+  /// Send the draft in the conversation's own message box.
+  Future<void> _sendInline() async {
+    if (_sending || _input.text.trim().isEmpty) return;
+    setState(() {
+      _sending = true;
+      _sendError = null;
+    });
+    final String? failure = await sendSmsNow(
+      state: widget.state,
+      to: widget.address,
+      body: _input.text,
+    );
+    if (!mounted) return;
+    if (failure != null) {
+      setState(() {
+        _sending = false;
+        _sendError = failure;
+      });
+      return;
+    }
+    _input.clear();
+    setState(() {
+      _sending = false;
+      _sendError = null;
+    });
+    // Reload from the store and land on the outgoing bubble just appended.
+    await _load(initial: true);
+  }
+
+  Widget _composer(Skin skin, String title) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(skin.surface.withValues(alpha: 0.94), skin.bg),
+        border: Border(top: BorderSide(color: skin.line)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              if (_sendError != null)
+                Padding(
+                  padding: const EdgeInsets.only(left: 4, bottom: 6),
+                  child: Text(
+                    _sendError!,
+                    style: Typo.body(skin.danger, size: 11.5, height: 1.3),
+                  ),
+                ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      controller: _input,
+                      minLines: 1,
+                      maxLines: 4,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _sendInline(),
+                      style: Typo.body(skin.text, size: 14),
+                      decoration: InputDecoration(
+                        hintText: 'Message $title',
+                        hintStyle: Typo.body(skin.textFaint, size: 13.5),
+                        filled: true,
+                        fillColor: skin.surface.withValues(alpha: 0.75),
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 11),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(22),
+                          borderSide: BorderSide(color: skin.line),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(22),
+                          borderSide: BorderSide(color: skin.line),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(22),
+                          borderSide: BorderSide(
+                              color: skin.accent.withValues(alpha: 0.6)),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: _input,
+                    builder: (BuildContext _, TextEditingValue value, Widget?_ ) {
+                      final bool canSend =
+                          value.text.trim().isNotEmpty && !_sending;
+                      return IconButton(
+                        key: const Key('thread-send'),
+                        tooltip: 'Send message',
+                        onPressed: canSend ? _sendInline : null,
+                        style: IconButton.styleFrom(
+                          backgroundColor: skin.accent,
+                          foregroundColor: skin.bg,
+                          disabledBackgroundColor: skin.line,
+                          disabledForegroundColor: skin.textFaint,
+                          minimumSize: const Size(46, 46),
+                        ),
+                        icon: _sending
+                            ? SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: skin.bg,
+                                ),
+                              )
+                            : const Icon(Icons.send_rounded, size: 18),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -209,6 +340,7 @@ class _SenderThreadScreenState extends State<SenderThreadScreen> {
                 ),
               ),
               Expanded(child: _body(skin, title)),
+              _composer(skin, title),
             ],
           ),
         ),

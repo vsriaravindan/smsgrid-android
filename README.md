@@ -33,6 +33,35 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.16.0
+
+**A plus button at the bottom, sent messages that actually show, and a message box
+inside every conversation.**
+
+- **Bottom-bar compose button.** The phone bottom bar now has a raised circular
+  **+** between Money and Due (`New message` tooltip). It opens the same compose
+  screen as the Inbox header action.
+- **Sent messages appear at once.** Android's copy to `content://sms/sent` is
+  best-effort and is not read until the next sync, so a sent SMS used to vanish
+  from the app. The compose path now records the outgoing row locally with
+  `external_id = local_sent_<micros>` and bumps the inbox data version; the
+  message shows immediately as the newest inbox row and as a right-aligned "You"
+  bubble in the conversation. When the device's `sent_<id>` copy later arrives
+  from the sent folder, `Store.ingestMany()` folds it into the local row
+  (same recipient thread, body, within five minutes) instead of duplicating it.
+- **Message box inside a conversation.** Every sender screen (`SenderThreadScreen`)
+  now has a composer at the bottom: type a message and tap the send icon (or use
+  the keyboard Send action). It requests SMS permission, sends through the same
+  bridge as compose, stores the sent copy locally, clears the draft, reloads the
+  thread and lands on the new bubble. Failures stay inline above the box without
+  losing the text. The header's compose button also reloads the thread after a
+  successful send.
+- **Empty state** padding eased from 32 to 24 so the empty-inbox text cannot
+  overflow by a pixel at short heights.
+- Tests: `test/send_flow_test.dart` covers local sent storage, sent-folder
+  folding (no duplicate), the in-thread message box, compose-screen storage for
+  inbox/thread, and the bottom plus button.
+
 ## What changed in 1.15.0
 
 **Smart order removed, and a small Jio daily-data space added to the inbox.**

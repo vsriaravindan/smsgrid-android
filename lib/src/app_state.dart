@@ -669,6 +669,39 @@ class AppState extends ChangeNotifier {
   /// from the newest local timestamp (so nothing buffered before the process
   /// started is missed). `ingest` keys on the platform id, so overlapping the two
   /// costs a lookup and never duplicates a row.
+  /// Store a just-sent SMS locally so the owner's own message appears at once.
+  ///
+  /// Android's SmsManager sends the message; filing it in `content://sms/sent`
+  /// is best-effort and fails when SMSGrid is not the default SMS app, and even
+  /// when it succeeds the next inbox sync may be minutes away. Recording the row
+  /// here makes the outgoing bubble show immediately in the conversation and as
+  /// the newest inbox row. When the device sent-folder copy later arrives as
+  /// `sent_<id>`, `Store.ingestMany` folds it into this local row instead of
+  /// adding a duplicate.
+  Future<void> recordSentMessage({
+    required String to,
+    required String body,
+    int? at,
+  }) async {
+    if (!isReady) throw StateError('Store and rules are not loaded');
+    final String address = to.trim();
+    final int receivedAt = at ?? DateTime.now().millisecondsSinceEpoch;
+    final List<UserRule> rules = await store.userRules();
+    await store.ingest(
+      externalId: 'local_sent_${DateTime.now().microsecondsSinceEpoch}',
+      sender: address,
+      body: body,
+      receivedAt: receivedAt,
+      direction: 'out',
+      read: true,
+      engine: engine,
+      userRules: rules,
+    );
+    dataVersion++;
+    await refreshCounts();
+    notifyListeners();
+  }
+
   Future<void> syncInbox({bool full = false, int limit = 3000}) async {
     if (!isReady) await boot();
     if (busy) return;

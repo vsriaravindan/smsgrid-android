@@ -6,7 +6,7 @@ do when the owner reports something.
 
 ## Where the repo stands
 
-- **Version**: `1.15.0+25` — smart order removed + Jio daily data strip. Previous release: `v1.14.0`.
+- **Version**: `1.16.0+26` — bottom compose button, instant sent messages, in-thread message box. Previous release: `v1.15.0`.
 - **Schema**: version 16 (v16 re-derives stored transactions + pending reminders; v15 added reminder travel detail columns `ref_no`, `vehicle_no`,
   `travel_class`, `coach`, `seat`, `from_code`, `to_code` and rebuilds pending auto reminders
   through the new extractor; v14 manual money corrections, card movement ids, reminder lead/recurrence,
@@ -18,6 +18,27 @@ do when the owner reports something.
   physical-phone verification.
 - **Verified how**: unit/widget tests, real SQLite, Kotlin Robolectric tests, golden renders,
   release APK manifest audit (`aapt2`), `apksigner verify`, and the GitHub Actions emulator run.
+
+## What 1.16.0 changed (send flow)
+
+- **Bottom plus button**: `AppShell._Bar` inserts `_BarComposeButton`
+  (`Key('bottom-compose')`, tooltip `New message`) between Money and Due; opens
+  `ComposeScreen` and refreshes counts on return.
+- **Sent messages shown immediately**: `AppState.recordSentMessage()` ingests an
+  outgoing row with `external_id = local_sent_<micros>`, direction `out`, read 1,
+  bumps `dataVersion`; called from the shared `sendSmsNow()` helper after
+  `bridge.sendSms` succeeds. `Store.ingestMany()` adopts a matching `sent_<id>`
+  copy into that local row (same thread_key/body within 5 minutes) so the sent
+  folder sweep never duplicates it; if the external id already exists it deletes
+  the local row instead.
+- **Conversation message box**: `SenderThreadScreen` has a bottom composer
+  (`TextEditingController _input`, `Key('thread-send')` send button, inline
+  `_sendError`); `_sendInline()` calls `sendSmsNow`, clears the box, reloads with
+  `_load(initial: true)` and lands on the outgoing bubble. `_compose()` reloads
+  when compose returns true. `ComposeScreen._send()` refactored onto the shared
+  `sendSmsNow()` helper; permission handling unchanged.
+- **EmptyState** padding 32→24 (fixes 1px test overflow).
+- Tests: **929** pass UTC and Asia/Kolkata; `test/send_flow_test.dart` added.
 
 ## What 1.15.0 changed (Smart order removed, Jio daily data)
 

@@ -1009,7 +1009,7 @@ class EmptyState extends StatelessWidget {
     final Skin skin = SkinScope.of(context);
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(32),
+        padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[

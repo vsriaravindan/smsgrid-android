@@ -70,6 +70,16 @@ class _AppShellState extends State<AppShell> {
     });
   }
 
+  Future<void> _openCompose() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ComposeScreen(state: widget.state),
+      ),
+    );
+    if (!mounted) return;
+    await widget.state.refreshCounts();
+  }
+
   static const List<_Dest> _destinations = <_Dest>[
     _Dest('Inbox', Icons.inbox_outlined, Icons.inbox_rounded),
     _Dest(
@@ -149,6 +159,7 @@ class _AppShellState extends State<AppShell> {
                 index: _index,
                 unread: widget.state.unreadCount,
                 onSelect: (int i) => setState(() => _index = i),
+                onCompose: _openCompose,
                 skin: skin,
               ),
             ],
@@ -342,6 +353,7 @@ class _Bar extends StatelessWidget {
     required this.destinations,
     required this.index,
     required this.onSelect,
+    required this.onCompose,
     required this.skin,
     required this.unread,
   });
@@ -349,11 +361,29 @@ class _Bar extends StatelessWidget {
   final List<_Dest> destinations;
   final int index;
   final ValueChanged<int> onSelect;
+  final VoidCallback onCompose;
   final Skin skin;
   final int unread;
 
   @override
   Widget build(BuildContext context) {
+    final List<Widget> items = <Widget>[];
+    for (int i = 0; i < destinations.length; i++) {
+      if (i == 2) {
+        items.add(Expanded(
+          child: _BarComposeButton(skin: skin, onTap: onCompose),
+        ));
+      }
+      items.add(Expanded(
+        child: _BarItem(
+          dest: destinations[i],
+          selected: i == index,
+          skin: skin,
+          badge: i == 0 ? unread : 0,
+          onTap: () => onSelect(i),
+        ),
+      ));
+    }
     return Container(
       decoration: BoxDecoration(
         color: Color.alphaBlend(skin.surface.withValues(alpha: 0.94), skin.bg),
@@ -361,21 +391,49 @@ class _Bar extends StatelessWidget {
       ),
       child: SafeArea(
         top: false,
-        child: SizedBox(
-          height: 62,
-          child: Row(
-            children: <Widget>[
-              for (int i = 0; i < destinations.length; i++)
-                Expanded(
-                  child: _BarItem(
-                    dest: destinations[i],
-                    selected: i == index,
-                    skin: skin,
-                    badge: i == 0 ? unread : 0,
-                    onTap: () => onSelect(i),
+        child: SizedBox(height: 62, child: Row(children: items)),
+      ),
+    );
+  }
+}
+
+/// The compose affordance in the phone's bottom bar: a plus between Money and
+/// Due, opening the new-message screen.
+class _BarComposeButton extends StatelessWidget {
+  const _BarComposeButton({required this.skin, required this.onTap});
+
+  final Skin skin;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      key: const Key('bottom-compose'),
+      message: 'New message',
+      child: Semantics(
+        button: true,
+        label: 'New message',
+        onTap: onTap,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(20),
+          onTap: onTap,
+          child: Center(
+            child: Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: skin.accentSweep,
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: skin.accent.withValues(alpha: 0.28),
+                    blurRadius: 12,
+                    offset: const Offset(0, 3),
                   ),
-                ),
-            ],
+                ],
+              ),
+              child: Icon(Icons.add_rounded, size: 23, color: skin.bg),
+            ),
           ),
         ),
       ),
