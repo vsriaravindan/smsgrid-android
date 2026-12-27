@@ -63,6 +63,27 @@ class NotificationBridge {
     }
   }
 
+  /// Post one arriving message notification, matching what native used to do
+  /// directly from the receiver.
+  Future<void> notifyMessage({
+    required String sender,
+    required String body,
+    required int date,
+  }) async {
+    if (!_available) return;
+    try {
+      await _channel.invokeMethod<void>('notifyMessage', <String, dynamic>{
+        'sender': sender,
+        'body': body,
+        'date': date,
+      });
+    } on MissingPluginException {
+      _available = false;
+    } on PlatformException catch (error) {
+      debugPrint('message notify failed: ${error.message}');
+    }
+  }
+
   /// Post a notification immediately.
   ///
   /// Used for one-time codes: the whole value of an OTP is that it arrives without
@@ -96,6 +117,43 @@ class NotificationBridge {
       _available = false;
     } on PlatformException catch (error) {
       debugPrint('notification cancel failed: ${error.message}');
+    }
+  }
+
+  /// Arm a one-off nudge to write a fresh backup in [atMs] milliseconds.
+  Future<void> scheduleBackupReminder(int atMs) async {
+    if (!_available) return;
+    try {
+      await _channel.invokeMethod<void>(
+        'scheduleBackupReminder',
+        <String, dynamic>{'at': atMs},
+      );
+    } on MissingPluginException {
+      _available = false;
+    } on PlatformException catch (error) {
+      debugPrint('backup reminder failed: ${error.message}');
+    }
+  }
+
+  /// Publish the live one-time code to the home-screen widget.
+  Future<void> updateOtpWidget({
+    required String code,
+    required String sender,
+    String purpose = '',
+    int expiresAt = 0,
+  }) async {
+    if (!_available) return;
+    try {
+      await _channel.invokeMethod<void>('updateOtpWidget', <String, dynamic>{
+        'code': code,
+        'sender': sender,
+        'purpose': purpose,
+        'expiresAt': expiresAt,
+      });
+    } on MissingPluginException {
+      _available = false;
+    } on PlatformException catch (error) {
+      debugPrint('widget update failed: ${error.message}');
     }
   }
 

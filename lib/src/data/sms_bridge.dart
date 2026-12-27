@@ -17,6 +17,7 @@ class DeviceSms {
     required this.body,
     required this.date,
     this.read = false,
+    this.sim,
   });
 
   final String id;
@@ -25,6 +26,9 @@ class DeviceSms {
   final int date;
   final bool read;
 
+  /// "SIM 1" / "SIM 2" when the provider reported a subscription id.
+  final String? sim;
+
   factory DeviceSms.fromMap(Map<dynamic, dynamic> map) {
     return DeviceSms(
       id: '${map['id']}',
@@ -32,6 +36,7 @@ class DeviceSms {
       body: '${map['body'] ?? ''}',
       date: (map['date'] as num?)?.toInt() ?? 0,
       read: map['read'] == true,
+      sim: map['sim'] as String?,
     );
   }
 }

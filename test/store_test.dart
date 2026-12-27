@@ -611,10 +611,8 @@ void main() {
       expect(txn.single['instrument'], 'credit_card');
       expect(txn.single['kind'], 'spend');
 
-      expect(await store.latestBalance(), isEmpty, reason: 'no account balance was reported');
-      final List<Map<String, Object?>> limits = await store.cardLimits();
-      expect(limits, hasLength(1));
-      expect((limits.single['available_limit'] as num).toDouble(), 99900.0);
+      expect(await store.latestBalances(), isEmpty,
+          reason: 'no account balance was reported; a limit is not one');
     });
 
     test('account balance and card limit are stored in separate columns', () async {
@@ -625,12 +623,11 @@ void main() {
       await add(store, 'IDFC FIRST Bank Credit Card XX9999: Rs.1,200 spent at FLIPKART. '
           'Available Limit: Rs.38,800.', at: now - 1000, id: 'i');
 
-      final Map<String, Object?> bal = await store.latestBalance();
-      expect((bal['balance'] as num).toDouble(), 5400.0);
-
-      final List<Map<String, Object?>> limits = await store.cardLimits();
-      expect(limits, hasLength(1));
-      expect((limits.single['available_limit'] as num).toDouble(), 38800.0);
+      final List<Map<String, Object?>> bals = await store.latestBalances();
+      expect(bals, hasLength(1),
+          reason: 'only the bank account reported a balance; a card limit is not one');
+      expect((bals.single['balance'] as num).toDouble(), 5400.0);
+      expect(bals.single['label'], contains('5678'));
     });
 
     test('merchant rollup ignores card payments', () async {

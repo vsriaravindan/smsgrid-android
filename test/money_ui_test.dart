@@ -61,8 +61,13 @@ void main() {
     addTearDown(tester.view.reset);
 
     final AppState state = (await tester.runAsync(render.seed))!;
+    // The screen windows to `_days = 30` by default; the all-time summary is a
+    // different number as soon as the seeded corpus is older than a month.
+    final int since30 = DateTime.now()
+        .subtract(const Duration(days: 30))
+        .millisecondsSinceEpoch;
     final Map<String, Object?> summary = (await tester.runAsync(
-      () => state.store.ledgerSummary(),
+      () => state.store.ledgerSummary(sinceMs: since30),
     ))!;
 
     await tester.pumpWidget(

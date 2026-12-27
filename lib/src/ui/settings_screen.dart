@@ -6,6 +6,9 @@ library;
 // package that is newer than this app's dependency floor. Migrating is a
 // separate change from this one; suppressing it locally keeps `analyze`
 // honest about everything else.
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -17,6 +20,7 @@ import 'design.dart';
 import 'format.dart';
 import 'backup_screen.dart';
 import 'senders_screen.dart';
+import 'role_warning.dart';
 import 'shell.dart';
 
 /// The one-line footer that tells the owner which build they are running.
@@ -103,6 +107,50 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     await _loadBlockedCount();
+  }
+
+  String _backupSubtitle() {
+    final int? age = widget.state.backupAgeDays;
+    if (age == null) {
+      return 'Never backed up. One encrypted file is your only copy if this phone is lost.';
+    }
+    if (age <= 0) {
+      return 'Last backup: today. One encrypted .sgrid file you chose where to save.';
+    }
+    final String ago = '$age ${age == 1 ? 'day' : 'days'} ago';
+    if (age >= 14) {
+      return 'Last backup: $ago — time for a fresh one.';
+    }
+    return 'Last backup: $ago. One encrypted .sgrid file you chose where to save.';
+  }
+
+  Future<void> _exportCsv() async {
+    try {
+      final String csv = await widget.state.store.transactionsCsv();
+      final DateTime d = DateTime.now();
+      String two(int v) => v.toString().padLeft(2, '0');
+      final String name =
+          'smsgrid-transactions-${d.year}${two(d.month)}${two(d.day)}.csv';
+      final String? saved = await widget.state.bridge.saveFile(
+        name,
+        Uint8List.fromList(utf8.encode(csv)),
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            saved == null
+                ? 'Cancelled. No file was written.'
+                : 'Saved $saved',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not export: $e')),
+      );
+    }
   }
 
   Future<void> _openBackup() async {
@@ -329,11 +377,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         style: Typo.body(skin.textFaint, size: 11.5, height: 1.45),
                       ),
                       if (!state.isDefaultSmsApp) ...<Widget>[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 8),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(10),
+                            color: skin.warning.withValues(alpha: 0.08),
+                            border: Border.all(
+                                color: skin.warning.withValues(alpha: 0.25)),
+                          ),
+                          child: Text(
+                            'MMS is not supported: as the default SMS app, incoming '
+                            'picture messages are not saved. Keep your current app if '
+                            'you receive them.',
+                            style: Typo.body(skin.textDim, size: 11.5, height: 1.4),
+                          ),
+                        ),
                         const SizedBox(height: 12),
                         SizedBox(
                           width: double.infinity,
                           child: FilledButton(
                             onPressed: () async {
+                              final bool proceed =
+                                  await confirmDefaultSmsWithMmsWarning(context);
+                              if (!proceed) return;
+                              if (!context.mounted) return;
                               final String outcome =
                                   await state.requestDefaultSmsApp();
                               if (!context.mounted) return;
@@ -507,8 +577,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         style: Typo.body(skin.text, size: 13.5,
                             weight: FontWeight.w500)),
                     subtitle: Text(
-                      'One encrypted file. Nothing leaves this phone unless you save it.',
-                      style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                      _backupSubtitle(),
+                      style: Typo.body(
+                        (state.backupAgeDays == null ||
+                                (state.backupAgeDays ?? 0) >= 14)
+                            ? skin.danger
+                            : skin.textFaint,
+                        size: 11.5,
+                        height: 1.4,
+                      ),
                     ),
                     trailing: Icon(Icons.chevron_right_rounded,
                         size: 18, color: skin.textFaint),
@@ -679,6 +756,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ],
                       ),
                     ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Glass(
+                  padding: const EdgeInsets.all(4),
+                  child: ListTile(
+                    onTap: _exportCsv,
+                    leading: Icon(Icons.table_view_rounded,
+                        size: 18, color: skin.textDim),
+                    title: Text('Export transactions as CSV',
+                        style: Typo.body(skin.text, size: 13.5,
+                            weight: FontWeight.w500)),
+                    subtitle: Text(
+                      'Every parsed movement with amount, category, account and '
+                      'source sender — opens in Excel or Sheets. No SMS bodies.',
+                      style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                    ),
+                    trailing: Icon(Icons.chevron_right_rounded,
+                        size: 18, color: skin.textFaint),
                   ),
                 ),
                 const SizedBox(height: 18),

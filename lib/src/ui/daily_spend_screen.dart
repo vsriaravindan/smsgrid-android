@@ -28,6 +28,7 @@ class _DailySpendScreenState extends State<DailySpendScreen> {
   List<double> _series = <double>[];
   List<String> _labels = <String>[];
   bool _loading = true;
+  bool _yearly = false;
 
   @override
   void initState() {
@@ -38,26 +39,50 @@ class _DailySpendScreenState extends State<DailySpendScreen> {
   Future<void> _load() async {
     final AppState state = widget.state;
     final DateTime now = DateTime.now();
-    final int since = now
-        .subtract(const Duration(days: 90))
-        .millisecondsSinceEpoch;
-    final List<Map<String, Object?>> rows =
-        await state.store.spendByDay(sinceMs: since);
-    // A dense series with the quiet days kept as zeroes: a chart that skips them
-    // makes two separate weeks of spending look like one continuous habit.
-    const int span = 90;
-    const int dayMs = 86400000;
-    final int today = DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
-    final Map<int, double> byDay = <int, double>{
-      for (final Map<String, Object?> row in rows)
-        ((row['day'] as num?) ?? 0).toInt(): ((row['amount'] as num?) ?? 0).toDouble(),
-    };
-    final List<double> series = <double>[
-      for (int i = span - 1; i >= 0; i--) byDay[today - i * dayMs] ?? 0,
-    ];
-    final List<String> labels = <String>[
-      for (int i = span - 1; i >= 0; i--) dayLabel(today - i * dayMs),
-    ];
+    List<Map<String, Object?>> rows;
+    List<double> series;
+    List<String> labels;
+    if (_yearly) {
+      final DateTime jan1 = DateTime(now.year, 1, 1);
+      final List<Map<String, Object?>> months =
+          await state.store.spendByMonth(sinceMs: jan1.millisecondsSinceEpoch);
+      final Map<int, Map<String, Object?>> byMonth = <int, Map<String, Object?>>{
+        for (final Map<String, Object?> m in months)
+          ((m['day'] as num?) ?? 0).toInt(): m,
+      };
+      rows = months;
+      series = <double>[];
+      labels = <String>[];
+      const List<String> names = <String>[
+        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      ];
+      for (int i = 0; i < 12; i++) {
+        final int key = DateTime(now.year, i + 1, 1).millisecondsSinceEpoch;
+        series.add(((byMonth[key]?['amount'] as num?) ?? 0).toDouble());
+        labels.add(names[i]);
+      }
+    } else {
+      final int since = now
+          .subtract(const Duration(days: 90))
+          .millisecondsSinceEpoch;
+      rows = await state.store.spendByDay(sinceMs: since);
+      // A dense series with the quiet days kept as zeroes: a chart that skips them
+      // makes two separate weeks of spending look like one continuous habit.
+      const int span = 90;
+      const int dayMs = 86400000;
+      final int today = DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
+      final Map<int, double> byDay = <int, double>{
+        for (final Map<String, Object?> row in rows)
+          ((row['day'] as num?) ?? 0).toInt(): ((row['amount'] as num?) ?? 0).toDouble(),
+      };
+      series = <double>[
+        for (int i = span - 1; i >= 0; i--) byDay[today - i * dayMs] ?? 0,
+      ];
+      labels = <String>[
+        for (int i = span - 1; i >= 0; i--) dayLabel(today - i * dayMs),
+      ];
+    }
     if (!mounted) return;
     setState(() {
       // Newest first is what you want when scanning for a bad day.
@@ -97,9 +122,42 @@ class _DailySpendScreenState extends State<DailySpendScreen> {
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
-                child: Text(
-                  'Last 90 days. Tap a day for the transactions behind it.',
-                  style: Typo.body(skin.textFaint, size: 11.5, height: 1.45),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Wrap(
+                      spacing: 8,
+                      children: <Widget>[
+                        ChoiceChip(
+                          label: const Text('Last 90 days'),
+                          selected: !_yearly,
+                          onSelected: (_) {
+                            if (_yearly) {
+                              setState(() => _yearly = false);
+                              _load();
+                            }
+                          },
+                        ),
+                        ChoiceChip(
+                          label: Text('This year (${DateTime.now().year})'),
+                          selected: _yearly,
+                          onSelected: (_) {
+                            if (!_yearly) {
+                              setState(() => _yearly = true);
+                              _load();
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      _yearly
+                          ? 'Month by month this year. Tap a month for the payments inside it.'
+                          : 'Last 90 days. Tap a day for the transactions behind it.',
+                      style: Typo.body(skin.textFaint, size: 11.5, height: 1.45),
+                    ),
+                  ],
                 ),
               ),
               Expanded(
@@ -122,11 +180,14 @@ class _DailySpendScreenState extends State<DailySpendScreen> {
                                 days: _days,
                                 skin: skin,
                                 hidden: widget.state.numbersHidden,
+                                periodLabel: _yearly ? 'THIS YEAR' : 'LAST 90 DAYS',
                               ),
                               const SizedBox(height: 18),
-                              const SectionHeader(
-                                title: 'Day by day',
-                                caption: 'Newest first. Tap a day for the payments.',
+                              SectionHeader(
+                                title: _yearly ? 'Month by month' : 'Day by day',
+                                caption: _yearly
+                                    ? 'Newest first. Tap a month for its payments.'
+                                    : 'Newest first. Tap a day for the payments.',
                               ),
                               for (final Map<String, Object?> d in _days)
                                 Padding(
@@ -134,12 +195,19 @@ class _DailySpendScreenState extends State<DailySpendScreen> {
                                   child: _DayTile(
                                     row: d,
                                     skin: skin,
-                                    onTap: () => _openDay(
-                                      context,
-                                      ((d['day'] as num?) ?? 0).toInt(),
-                                      ((d['amount'] as num?) ?? 0).toDouble(),
-                                      ((d['count'] as num?) ?? 0).toInt(),
-                                    ),
+                                    onTap: () => _yearly
+                                        ? _openMonth(
+                                            context,
+                                            ((d['day'] as num?) ?? 0).toInt(),
+                                            ((d['amount'] as num?) ?? 0).toDouble(),
+                                            ((d['count'] as num?) ?? 0).toInt(),
+                                          )
+                                        : _openDay(
+                                            context,
+                                            ((d['day'] as num?) ?? 0).toInt(),
+                                            ((d['amount'] as num?) ?? 0).toDouble(),
+                                            ((d['count'] as num?) ?? 0).toInt(),
+                                          ),
                                   ),
                                 ),
                             ],
@@ -173,7 +241,33 @@ class _DailySpendScreenState extends State<DailySpendScreen> {
       ),
     );
   }
+
+  Future<void> _openMonth(
+    BuildContext context,
+    int monthStart,
+    double amount,
+    int count,
+  ) async {
+    final AppState state = widget.state;
+    final DateTime d = DateTime.fromMillisecondsSinceEpoch(monthStart);
+    final int end = DateTime(d.year, d.month + 1, 1).millisecondsSinceEpoch;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => MoneyDetailScreen(
+          state: state,
+          title: '${_monthName(d.month)} ${d.year}',
+          caption: '$count ${count == 1 ? 'payment' : 'payments'} · ${money(amount)}',
+          loader: () => state.store.spendBetween(startMs: monthStart, endMs: end),
+        ),
+      ),
+    );
+  }
 }
+
+String _monthName(int m) => const <String>[
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ][m - 1];
 
 /// The chart and the four numbers that make it readable.
 ///
@@ -187,6 +281,7 @@ class _SpendSummary extends StatelessWidget {
     required this.days,
     required this.skin,
     required this.hidden,
+    this.periodLabel = 'LAST 90 DAYS',
   });
 
   final List<double> series;
@@ -194,6 +289,7 @@ class _SpendSummary extends StatelessWidget {
   final List<Map<String, Object?>> days;
   final Skin skin;
   final bool hidden;
+  final String periodLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -229,7 +325,7 @@ class _SpendSummary extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Text('SPENT · LAST 90 DAYS', style: Typo.label(skin.textFaint)),
+              Text('SPENT · $periodLabel', style: Typo.label(skin.textFaint)),
               const SizedBox(height: 4),
               Text(hidden ? kHiddenMoney : money(total),
                   style: Typo.hero(skin.text, size: 30)),
@@ -249,7 +345,7 @@ class _SpendSummary extends StatelessWidget {
                   Expanded(
                     child: _MiniStat(
                       value: hidden ? mask : _compact(averageOnActive),
-                      label: 'avg spend day',
+                      label: periodLabel == 'THIS YEAR' ? 'avg spend month' : 'avg spend day',
                       color: skin.accent,
                       icon: Icons.show_chart_rounded,
                     ),
@@ -265,7 +361,7 @@ class _SpendSummary extends StatelessWidget {
                   Expanded(
                     child: _MiniStat(
                       value: '$activeDays',
-                      label: 'days with spend',
+                      label: periodLabel == 'THIS YEAR' ? 'months with spend' : 'days with spend',
                       color: skin.accent2,
                       icon: Icons.calendar_today_rounded,
                     ),

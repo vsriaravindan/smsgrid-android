@@ -79,6 +79,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        BackgroundIngest.isForeground = true
         if (!awaitingRoleChoice) return
         awaitingRoleChoice = false
         // The user has been to the chooser and come back. Say what is true now:
@@ -90,6 +91,11 @@ class MainActivity : FlutterFragmentActivity() {
                 "currentDefaultSms" to SmsRoles.currentDefaultSmsPackage(this),
             ),
         )
+    }
+
+    override fun onPause() {
+        super.onPause()
+        BackgroundIngest.isForeground = false
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -266,7 +272,7 @@ class MainActivity : FlutterFragmentActivity() {
                     // buffered by SmsReceiver; this is the only exit for that
                     // buffer. Without it the receiver collected messages nobody
                     // ever read.
-                    "drainPending" -> result.success(SmsBridge.drain())
+                    "drainPending" -> result.success(SmsBridge.drain(this))
 
                     // The compose activity's hand-off: Dart asks once, then it is
                     // cleared so a rotation does not reopen the same message.
@@ -499,6 +505,35 @@ class MainActivity : FlutterFragmentActivity() {
                         result.success(allowed)
                     }
 
+                    "notifyMessage" -> {
+                        val sender = call.argument<String>("sender") ?: ""
+                        val body = call.argument<String>("body") ?: ""
+                        val date = call.argument<Number>("date")?.toLong() ?: System.currentTimeMillis()
+                        try {
+                            Notifier.message(this, sender, body, date)
+                            result.success(null)
+                        } catch (error: Exception) {
+                            result.error("notify_failed", error.message, null)
+                        }
+                    }
+
+                    "scheduleBackupReminder" -> {
+                        val at = (call.argument<Number>("at"))?.toLong()
+                        if (at != null) BackupReminder.schedule(this, at)
+                        result.success(null)
+                    }
+
+                    "updateOtpWidget" -> {
+                        OtpWidgetProvider.update(
+                            this,
+                            call.argument<String>("code").orEmpty(),
+                            call.argument<String>("sender").orEmpty(),
+                            call.argument<String>("purpose").orEmpty(),
+                            (call.argument<Number>("expiresAt"))?.toLong() ?: 0L,
+                        )
+                        result.success(null)
+                    }
+
                     // Post a notification right now — used when a one-time code
                     // arrives, so the user never has to open the app to read it.
                     "notify" -> {
@@ -685,7 +720,7 @@ class MainActivity : FlutterFragmentActivity() {
      * prefixes them apart.
      */
     private fun readMessages(uri: String, limit: Int, since: Long?): List<Map<String, Any?>> {
-        val projection = arrayOf("_id", "address", "body", "date", "read")
+        val projection = arrayOf("_id", "address", "body", "date", "read", "sub_id")
         val selection = if (since != null) "date > ?" else null
         val selectionArgs = if (since != null) arrayOf(since.toString()) else null
         // The limit belongs in the URI query parameters, not glued onto the sort
@@ -707,11 +742,15 @@ class MainActivity : FlutterFragmentActivity() {
             val bodyIndex = cursor.getColumnIndexOrThrow("body")
             val dateIndex = cursor.getColumnIndexOrThrow("date")
             val readIndex = cursor.getColumnIndexOrThrow("read")
+            val simIndex = cursor.getColumnIndex("sub_id")
 
             while (cursor.moveToNext() && out.size < limit) {
                 val address = cursor.getString(addressIndex) ?: ""
                 val body = cursor.getString(bodyIndex) ?: ""
                 if (body.isEmpty()) continue
+                val label = if (simIndex >= 0 && !cursor.isNull(simIndex)) {
+                    SimLabels.labelFor(this, cursor.getInt(simIndex))
+                } else null
                 out.add(
                     mapOf(
                         "id" to cursor.getLong(idIndex).toString(),
@@ -719,6 +758,7 @@ class MainActivity : FlutterFragmentActivity() {
                         "body" to body,
                         "date" to cursor.getLong(dateIndex),
                         "read" to (cursor.getInt(readIndex) == 1),
+                        "sim" to label,
                     )
                 )
             }

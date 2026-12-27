@@ -133,6 +133,26 @@
             android:exported="false"/>
 
         <receiver
+            android:name=".ReminderActionReceiver"
+            android:exported="false"/>
+
+        <receiver
+            android:name=".BackupReminderReceiver"
+            android:exported="false"/>
+
+        <receiver
+            android:name=".OtpWidgetProvider"
+            android:exported="true"
+            android:label="Live OTP">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/sms_widget_info"/>
+        </receiver>
+
+        <receiver
             android:name=".BootReceiver"
             android:exported="false">
             <intent-filter>

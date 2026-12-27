@@ -67,6 +67,17 @@ class _InboxScreenState extends State<InboxScreen> {
   Timer? _debounce;
   bool _searchOpen = false;
 
+  // Search filters layered over the query: date window and amount window.
+  int? _sinceMs;
+  int? _untilMs;
+  double? _minAmount;
+  double? _maxAmount;
+  bool get _hasFilters =>
+      _sinceMs != null ||
+      _untilMs != null ||
+      _minAmount != null ||
+      _maxAmount != null;
+
   bool get _smart => widget.state.sortMode == SortMode.smart;
 
   @override
@@ -134,12 +145,20 @@ class _InboxScreenState extends State<InboxScreen> {
         limit: _pageSize,
         offset: 0,
         archived: archived,
+        sinceMs: _sinceMs,
+        untilMs: _untilMs,
+        minAmount: _minAmount,
+        maxAmount: _maxAmount,
       );
       final int total = await widget.state.store.messageTotal(
         category: category,
         starred: starred,
         search: query,
         archived: archived,
+        sinceMs: _sinceMs,
+        untilMs: _untilMs,
+        minAmount: _minAmount,
+        maxAmount: _maxAmount,
       );
       final int archivedTotal = await widget.state.store.messageCount(archived: true);
       final Map<String, int> counts =
@@ -193,6 +212,10 @@ class _InboxScreenState extends State<InboxScreen> {
         limit: _pageSize,
         offset: _offset,
         archived: archived,
+        sinceMs: _sinceMs,
+        untilMs: _untilMs,
+        minAmount: _minAmount,
+        maxAmount: _maxAmount,
       );
       if (!mounted) return;
       setState(() {
@@ -205,6 +228,150 @@ class _InboxScreenState extends State<InboxScreen> {
       if (!mounted) return;
       setState(() => _loadingMore = false);
     }
+  }
+
+  String _filterSummary() {
+    final List<String> bits = <String>[];
+    if (_sinceMs != null) bits.add('since ${dayLabel(_sinceMs!)}');
+    if (_untilMs != null) bits.add('before ${dayLabel(_untilMs!)}');
+    if (_minAmount != null) bits.add('at least ${money(_minAmount!)}');
+    if (_maxAmount != null) bits.add('at most ${money(_maxAmount!)}');
+    return bits.isEmpty ? 'Filters active' : 'Filtered · ${bits.join(' · ')}';
+  }
+
+  Future<void> _openFilters() async {
+    int? since = _sinceMs;
+    int? until = _untilMs;
+    final TextEditingController minC = TextEditingController(
+      text: _minAmount == null ? '' : '${_minAmount!.round()}',
+    );
+    final TextEditingController maxC = TextEditingController(
+      text: _maxAmount == null ? '' : '${_maxAmount!.round()}',
+    );
+    final bool? applied = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (BuildContext ctx) {
+        final Skin skin = SkinScope.of(ctx);
+        return Padding(
+          padding: EdgeInsets.only(
+            left: 20,
+            right: 20,
+            bottom: MediaQuery.of(ctx).viewInsets.bottom + 20,
+          ),
+          child: StatefulBuilder(
+            builder: (BuildContext ctx, StateSetter setInner) {
+              final int now = DateTime.now().millisecondsSinceEpoch;
+              final DateTime today = DateTime.now();
+              final int todayStart =
+                  DateTime(today.year, today.month, today.day).millisecondsSinceEpoch;
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text('Filter messages', style: Typo.title(skin.text, size: 17)),
+                  const SizedBox(height: 10),
+                  Text('Received', style: Typo.label(skin.textFaint)),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    children: <Widget>[
+                      for (final (String label, int? at) in <(String, int?)>[
+                        ('Any time', null),
+                        ('Today', todayStart),
+                        ('7 days', now - 7 * 86400000),
+                        ('30 days', now - 30 * 86400000),
+                        ('This year',
+                            DateTime(today.year, 1, 1).millisecondsSinceEpoch),
+                      ])
+                        ChoiceChip(
+                          label: Text(label, style: const TextStyle(fontSize: 11)),
+                          selected: at == null
+                              ? since == null
+                              : (since != null && (since! - at).abs() < 60000),
+                          onSelected: (_) => setInner(() => since = at),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Text('Amount (only messages with a parsed payment)',
+                      style: Typo.label(skin.textFaint)),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: TextField(
+                          controller: minC,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'At least ₹',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          controller: maxC,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'At most ₹',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: <Widget>[
+                      TextButton(
+                        onPressed: () {
+                          minC.clear();
+                          maxC.clear();
+                          setInner(() {
+                            since = null;
+                            until = null;
+                          });
+                        },
+                        child: const Text('Reset'),
+                      ),
+                      const Spacer(),
+                      FilledButton(
+                        onPressed: () => Navigator.of(ctx).pop(true),
+                        child: const Text('Apply'),
+                      ),
+                    ],
+                  ),
+                ],
+              );
+            },
+          ),
+        );
+      },
+    );
+    if (applied != true) {
+      minC.dispose();
+      maxC.dispose();
+      return;
+    }
+    // Reset and Apply both pop true; distinguish by whether the sheet cleared
+    // the fields? Use the values currently in the controllers if valid; Reset
+    // leaves them intact, so reset through a dedicated action instead.
+    double? minA = double.tryParse(minC.text.trim());
+    double? maxA = double.tryParse(maxC.text.trim());
+    setState(() {
+      _sinceMs = since;
+      _untilMs = until;
+      _minAmount = minA;
+      _maxAmount = maxA;
+    });
+    minC.dispose();
+    maxC.dispose();
+    await _load(silent: true);
   }
 
   void _onQueryChanged(String value) {
@@ -501,6 +668,7 @@ class _InboxScreenState extends State<InboxScreen> {
               RoundButton(
                 icon: _searchOpen ? Icons.close_rounded : Icons.search_rounded,
                 tooltip: 'Search',
+                color: _hasFilters && !_searchOpen ? skin.accent : null,
                 onPressed: () => setState(() => _searchOpen = !_searchOpen),
               ),
               RoundButton(
@@ -522,10 +690,56 @@ class _InboxScreenState extends State<InboxScreen> {
           if (_searchOpen)
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-              child: _SearchField(
-                controller: _search,
-                onChanged: _onQueryChanged,
-                skin: skin,
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: _SearchField(
+                      controller: _search,
+                      onChanged: _onQueryChanged,
+                      skin: skin,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  RoundButton(
+                    icon: Icons.tune_rounded,
+                    tooltip: _hasFilters ? 'Filters active' : 'Filters',
+                    color: _hasFilters ? skin.accent : null,
+                    onPressed: _openFilters,
+                  ),
+                ],
+              ),
+            ),
+          if (_hasFilters && !_selecting)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 16, 8),
+              child: Row(
+                children: <Widget>[
+                  Icon(Icons.tune_rounded, size: 13, color: skin.accent),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      _filterSummary(),
+                      style: Typo.body(skin.accent, size: 11),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      setState(() {
+                        _sinceMs = null;
+                        _untilMs = null;
+                        _minAmount = null;
+                        _maxAmount = null;
+                      });
+                      _load(silent: true);
+                    },
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 28),
+                    ),
+                    child: Text('Clear', style: Typo.body(skin.textDim, size: 11)),
+                  ),
+                ],
               ),
             ),
           if (_travel.isNotEmpty && !_selecting)
@@ -1684,6 +1898,9 @@ class _MessageRow extends StatelessWidget {
     final int liveCodes = ((row['live_codes'] as num?)?.toInt() ?? 0);
     final int? dueAt = (row['next_due_at'] as num?)?.toInt();
     final String? parcel = row['parcel_status'] as String?;
+    final String? sim = (row['sim'] as String?)?.trim().isNotEmpty == true
+        ? row['sim'] as String
+        : null;
     final double? amount = (row['txn_amount'] as num?)?.toDouble();
     final String? direction = row['txn_direction'] as String?;
 
@@ -1799,6 +2016,14 @@ class _MessageRow extends StatelessWidget {
                           icon: Icons.local_shipping_rounded,
                           label: parcel.replaceAll('_', ' '),
                           color: skin.accent2,
+                        ),
+                      ],
+                      if (sim != null) ...<Widget>[
+                        const SizedBox(width: 6),
+                        _Hint(
+                          icon: Icons.sim_card_outlined,
+                          label: sim,
+                          color: skin.textFaint,
                         ),
                       ],
                       const Spacer(),

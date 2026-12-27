@@ -6,29 +6,65 @@ do when the owner reports something.
 
 ## Where the repo stands
 
-- **Version**: `1.7.0+17` — **not tagged, not released.** The last release is `v1.6.0`.
-- **Schema**: version 11 (`cash_flow` on transactions at v9; `user_rules.source` at v10; the
-  payment's own balance evidence, `cash_at` and `cash_message_id` on `card_payments` at v11).
-- **Tests**: 735 passing, `flutter analyze` clean, both `TZ=UTC` and `TZ=Asia/Kolkata` (round
-  nine: +11 in `test/card_fold_identity_rule_test.dart`, 13 tests red across the 3 reverts in
-  `tool/w15_reverts_r9.py`; `docs/R9-REPORT.md`). Round eight added 11 tests in
-  `test/card_fold_straddle_test.dart`; 7 of them fail on
-  `72674f3`'s `store.dart` with nothing else changed, and the 4 that pass there are the controls
-  (both-sides-in-one-statement, the same-statement fold, and Defect B's two pinned shapes).
-  Results: `smsgrid-audit/evidence-r8/` (`reverts-r8.json`, `r8-card-detail-prefix.png`,
-  `r8-card-detail-fixed.png`).
-  Round six added 21 tests in `test/card_fold_identity_test.dart`; every one of the twelve
-  fixes behind them was proved to fail without it (`smsgrid-audit/qa-probes-r6/revert_harness_r6.py`,
-  results in `revert-r6.json`: 12 reverts, 15 distinct tests red).
-  The W9 payment-fold fixes are pinned in `test/card_fold_order_test.dart` and
-  `test/card_payment_list_test.dart`; every one was proved to fail without its fix
-  (`tool/w9_revert_harness.py`, results in `tool/w9_revert_results.json`). The v11
-  migration backfill is pinned in `test/store_test.dart` and the category/merchant
-  drill-down aggregates in `test/movement_totals_test.dart`, each with its own revert
-  results beside it under `tool/`.
-- **Verified how**: unit/widget tests against real SQLite, golden screenshots, a release APK whose
-  merged manifest was audited with `aapt2`, and `apksigner verify`. **Not** verified by running it,
-  because this machine has no device and no emulator.
+- **Version**: `1.10.0+20` — tagged/released as `v1.10.0` after CI and the Android E2E
+  workflow pass on the pushed commit. Previous release: `v1.9.0`.
+- **Schema**: version 14 (`transactions.manual`/`excluded`; `card_payments.movement_id`/`manual`;
+  `reminders.lead_minutes`/`recurrence`; `merchant_rules` and `account_labels` tables). v13 was
+  the numberless-card repair, v12 sender keys and bank labels, v11 payment balance evidence.
+- **Tests**: ~900 Dart tests against real SQLite (`flutter test`), Robolectric Kotlin tests
+  (`./gradlew :app:testDebugUnitTest`), `flutter analyze` clean, golden screenshots, plus the
+  emulator workflow `.github/workflows/android-e2e.yml` (API 34 Pixel 6, integration test +
+  screenshots + DB/logcat artifacts). Local machine still has no device or emulator; never claim
+  physical-phone verification.
+- **Verified how**: unit/widget tests, real SQLite, Kotlin Robolectric tests, golden renders,
+  release APK manifest audit (`aapt2`), `apksigner verify`, and the GitHub Actions emulator run.
+
+## What 1.10.0 changed
+
+- **Money corrections**: pencil on a movement opens `transaction_edit_sheet.dart` — category,
+  merchant, kind (e.g. transfer), "remember category for this merchant" (`merchant_rules`), and
+  remove/restore from totals (`transactions.excluded`, reversible). Manual rows carry
+  `manual = 1` so v13 repair skips them.
+- **Explicit payment identity**: every new `card_payments` row gets a `movement_id`; the
+  `_kPaymentOwnsCash` guard trusts it, so the R8 Defect B "amount twin" limitation is fixed
+  (two genuine same-amount payments both count; `card_fold_straddle_test.dart` updated).
+  Legacy rows with NULL `movement_id` keep the old guard.
+- **Unmatched repayments** can be listed (`UnattributedPaymentsScreen`) and assigned to a real
+  card (`assignCardPayment`), re-filing cycle and dedupe key. A statement can be settled by hand
+  (`settleCardCycle` inserts a `source='manual'` payment with an audit trail).
+- **Background ingest**: receivers persist SMS in `PendingSmsStore` and, when the UI is not in
+  the foreground, start a headless FlutterEngine running `lib/src/background.dart`. It parses,
+  notifies (OTP or message), syncs reminder alarms and updates the home-screen OTP widget. A
+  failed worker falls back to a raw message notification. While foregrounded, the existing
+  six-second `AppState.drainPending` path ingests and notifies through Dart.
+- **Reminders**: per-reminder `lead_minutes` (1h/3h/1d/3d), `recurrence = 'monthly'` spawning
+  the next occurrence once, and notification actions Done / Snooze 1 day
+  (`ReminderActionReceiver` updates SQLite and reschedules without booting Flutter).
+- **Backup**: `last_backup_at` stored and shown in Settings/Backup screen with a 14-day warning;
+  export arms a two-week native backup reminder (`BackupReminder`); passphrase strength hint.
+- **MMS honesty**: `role_warning.dart` shows a pre-flight dialog before the default-SMS prompt at
+  launch and on the Settings button. MMS is still not fetched/saved; never claim it is.
+- **Labels & search**: `bankFromBody` + v14 backfill names banks when the sender brand is unknown;
+  `latestBalances` merges spelling variants and supports custom account names
+  (`account_labels`); inbox filters add date-window and amount-range filters; messages carry
+  `SIM 1`/`SIM 2` from `sub_id` (`SimLabels`).
+- **Spending & export**: DailySpendScreen has a "This year" month-by-month view
+  (`spendByMonth`, `spendBetween`); Settings exports transactions CSV via SAF
+  (`transactionsCsv`); home-screen OTP widget (`OtpWidgetProvider`).
+- **Cleanup**: removed `Store.latestBalance()`/`cardLimits()` legacy queries and stale
+  CodesScreen references; added `integration_test/app_flow_test.dart`, Android E2E workflow and
+  `docs/TESTING.md`.
+
+What still does not hold (1.10.0):
+
+- MMS is not implemented; only warned about.
+- Background engine is tested in Dart/Robolectric, not observed on a physical phone here;
+  rely on the emulator workflow artifacts.
+- Card payments with no `movement_id` (pre-1.10 backups) keep the older twin heuristic.
+- Two cards from one issuer with a numberless payment alert still cannot be auto-attributed;
+  use the unmatched-repayments assignment screen.
+- A bill that is never paid still stays outstanding until manually settled.
+- Month-end report/goldens drift with the wall clock; render in one pass when updating.
 
 ## What 1.7.0 changes (unreleased)
 

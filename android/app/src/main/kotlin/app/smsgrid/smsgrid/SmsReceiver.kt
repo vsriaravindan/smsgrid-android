@@ -38,17 +38,16 @@ class SmsReceiver : BroadcastReceiver() {
         for ((sender, builder) in bySender) {
             val body = builder.toString()
             SmsBridge.deliver(
+                context = context,
                 id = "${sender}_$timestamp",
                 address = sender,
                 body = body,
                 date = timestamp
             )
-            // Notify from here, not from Dart: the receiver runs whether or not
-            // the app is open, which is exactly when an alert is worth having.
-            if (!SmsRoles.isDefaultSmsApp(context)) {
-                Notifier.message(context, sender, body, timestamp)
-            }
         }
+        // Parse in a headless engine when the UI is not on screen; the Dart side
+        // posts the OTP or message notification after it has read the SMS.
+        BackgroundIngest.schedule(context)
     }
 }
 
@@ -60,28 +59,11 @@ class SmsReceiver : BroadcastReceiver() {
  * isolate would be the next step; buffering is honest about what we do today.
  */
 object SmsBridge {
-    private val pending = ArrayList<Map<String, Any?>>()
-
-    fun deliver(id: String, address: String, body: String, date: Long) {
-        synchronized(pending) {
-            pending.add(
-                mapOf(
-                    "id" to id,
-                    "address" to address,
-                    "body" to body,
-                    "date" to date
-                )
-            )
-            if (pending.size > 200) pending.removeAt(0)
-        }
+    /** Persist the arrival; survives this process dying before it is drained. */
+    fun deliver(context: Context, id: String, address: String, body: String, date: Long) {
+        PendingSmsStore.append(context, id, address, body, date)
     }
 
     /** Take everything buffered since the last call. */
-    fun drain(): List<Map<String, Any?>> {
-        synchronized(pending) {
-            val copy = ArrayList(pending)
-            pending.clear()
-            return copy
-        }
-    }
+    fun drain(context: Context): List<Map<String, Any?>> = PendingSmsStore.drain(context)
 }

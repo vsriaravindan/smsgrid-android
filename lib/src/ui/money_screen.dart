@@ -17,6 +17,7 @@ import 'daily_spend_screen.dart';
 import 'format.dart';
 import 'inbox_screen.dart';
 import 'money_detail_screen.dart';
+import 'transaction_edit_sheet.dart';
 import 'shell.dart';
 
 class MoneyScreen extends StatefulWidget {
@@ -191,6 +192,54 @@ class _MoneyScreenState extends State<MoneyScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _renameAccount(Map<String, Object?> row) async {
+    final String key = '${row['account_key'] ?? ''}';
+    if (key.isEmpty) return;
+    final TextEditingController c = TextEditingController(
+      text: '${row['label'] ?? ''}',
+    );
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('Rename account'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            TextField(
+              controller: c,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Name shown on Money',
+                hintText: 'e.g. HDFC Salary',
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Leave empty to go back to the bank name and last four digits.',
+              style: TextStyle(fontSize: 11, color: Colors.grey[500]),
+            ),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await widget.state.store.setAccountLabel(key, c.text.trim());
+      await _load();
+    }
+    c.dispose();
   }
 
   Future<void> _openCards() async {
@@ -535,6 +584,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
                                   skin: skin,
                                   hidden: state.numbersHidden,
                                   last: account == _accounts.last,
+                                  onTap: () => _renameAccount(account),
                                 ),
                             ],
                           ),
@@ -670,6 +720,14 @@ class _MoneyScreenState extends State<MoneyScreen> {
                                   // Never a dead tap: a row with no message id
                                   // still has parsed fields worth showing.
                                   onTap: () => _openTxnMessage(context, _transactions[i]),
+                                  onEdit: _transactions[i]['card_id'] == null
+                                      ? () => showTransactionEditSheet(
+                                            context: context,
+                                            state: widget.state,
+                                            row: _transactions[i],
+                                            onChanged: _load,
+                                          )
+                                      : null,
                                 ),
                             ],
                           ),
@@ -987,12 +1045,14 @@ class _AccountRow extends StatelessWidget {
     required this.skin,
     required this.hidden,
     required this.last,
+    this.onTap,
   });
 
   final Map<String, Object?> row;
   final Skin skin;
   final bool hidden;
   final bool last;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -1007,7 +1067,9 @@ class _AccountRow extends StatelessWidget {
     final double balance = ((row['balance'] as num?) ?? 0).toDouble();
     return Column(
       children: <Widget>[
-        Padding(
+        InkWell(
+          onTap: onTap,
+          child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
           child: Row(
             children: <Widget>[
@@ -1031,6 +1093,7 @@ class _AccountRow extends StatelessWidget {
                   style: Typo.num(skin.text, size: 14, weight: FontWeight.w700)),
             ],
           ),
+        ),
         ),
         if (!last) Divider(height: 1, color: skin.lineSoft),
       ],
@@ -1131,12 +1194,14 @@ class _TxnRow extends StatelessWidget {
     required this.skin,
     required this.first,
     this.onTap,
+    this.onEdit,
   });
 
   final Map<String, Object?> row;
   final Skin skin;
   final bool first;
   final VoidCallback? onTap;
+  final VoidCallback? onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -1197,6 +1262,17 @@ class _TxnRow extends StatelessWidget {
                   weight: FontWeight.w600,
                 ),
               ),
+              if (onEdit != null) ...<Widget>[
+                const SizedBox(width: 2),
+                IconButton(
+                  tooltip: 'Edit transaction',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                  icon: Icon(Icons.edit_outlined, size: 15, color: skin.textFaint),
+                  onPressed: onEdit,
+                ),
+              ],
             ],
           ),
         ),

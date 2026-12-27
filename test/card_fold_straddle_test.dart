@@ -486,7 +486,7 @@ void main() {
   // tests state today's behaviour, so a later change to it is deliberate and the loss
   // is visible in the suite rather than only in HANDOFF.
   // ===========================================================================
-  group('R8 Defect B an amount twin is not an identity (known limitation)', () {
+  group('R8 Defect B fixed: an amount twin is not an identity', () {
     test('a payment seen from one side only is hidden by a twin two hours away',
         () async {
       // F1. Two real ₹5,000 payments: the first the bank reported, the second only the
@@ -509,12 +509,14 @@ void main() {
           reason: 'two rows are written; the fold is right to keep them apart');
       expect(rows.last['cash_message_id'], isNull,
           reason: 'the confirmation is the row with no cash owner');
-      expect((sum['card_payments'] as num).toDouble(), 5000.0,
-          reason: 'KNOWN LIMITATION: the tile counts only the bank-reported payment, '
-              'though ₹10,000 left the account. Understated — the direction that hurts.');
-      expect((card['paid'] as num).toDouble(), 5000.0);
-      expect((card['outstanding'] as num).toDouble(), 15000.0,
-          reason: 'KNOWN LIMITATION: ₹15,000 shown due where the truth is ₹10,000');
+      expect(rows.every((Map<String, Object?> r) => r['movement_id'] != null), isTrue,
+          reason: 'each written row records the movement it belongs to');
+      expect(rows.first['movement_id'], isNot(rows.last['movement_id']),
+          reason: 'two distinct movements must not share an identity');
+      expect((sum['card_payments'] as num).toDouble(), 10000.0,
+          reason: 'both real payments count; identity is the recorded movement, not amount');
+      expect((card['paid'] as num).toDouble(), 10000.0);
+      expect((card['outstanding'] as num).toDouble(), 10000.0);
     });
 
     test('with no twin, a payment seen from one side still counts', () async {

@@ -137,6 +137,19 @@ object ReminderScheduler {
         store(context, stored(context).filterNot { it.id == id })
     }
 
+    /**
+     * Snooze one reminder from its notification action: replace its stored
+     * alarm with a new instant a day later and arm it. Keeps the same id so the
+     * notification that replaces it is the same row.
+     */
+    fun rescheduleOne(context: Context, id: Int, at: Long, title: String, body: String) {
+        val updated = stored(context).filterNot { it.id == id } +
+            ReminderAlarm(id = id, at = at, title = title, body = body)
+        store(context, updated)
+        ensureChannel(context)
+        arm(context, ReminderAlarm(id = id, at = at, title = title, body = body))
+    }
+
     private fun arm(context: Context, alarm: ReminderAlarm) {
         if (alarm.at <= System.currentTimeMillis()) return
         val manager = context.getSystemService(AlarmManager::class.java) ?: return
@@ -180,6 +193,18 @@ object ReminderScheduler {
             @Suppress("DEPRECATION")
             Notification.Builder(context)
         }
+        if (channelId == CHANNEL_ID) {
+            builder.addAction(
+                0,
+                "Mark done",
+                actionIntent(context, alarm, ReminderActionReceiver.ACTION_DONE, 1),
+            )
+            builder.addAction(
+                0,
+                "Snooze 1 day",
+                actionIntent(context, alarm, ReminderActionReceiver.ACTION_SNOOZE, 2),
+            )
+        }
         builder
             .setContentTitle(alarm.title)
             .setContentText(alarm.body)
@@ -196,6 +221,26 @@ object ReminderScheduler {
             .setContentIntent(contentIntent)
             .setWhen(alarm.at)
         manager.notify(alarm.id, builder.build())
+    }
+
+    private fun actionIntent(
+        context: Context,
+        alarm: ReminderAlarm,
+        action: String,
+        slot: Int,
+    ): PendingIntent {
+        val intent = Intent(context, ReminderActionReceiver::class.java).apply {
+            this.action = action
+            putExtra(EXTRA_ID, alarm.id)
+            putExtra(ReminderActionReceiver.EXTRA_TITLE, alarm.title)
+            putExtra(ReminderActionReceiver.EXTRA_BODY, alarm.body)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            alarm.id * 10 + slot,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag(),
+        )
     }
 
     private fun pendingIntent(context: Context, id: Int): PendingIntent {

@@ -31,7 +31,11 @@ import '../core/sender_key.dart';
 import '../core/sort.dart';
 
 /// Schema version. Bump this *and* add a branch to [_migrate] for every change.
-const int kSchemaVersion = 13;
+///
+/// v14: manual money corrections (`transactions.manual`, `excluded`), explicit
+/// payment movement ids, card-payment attribution/manual-settle flags, reminder
+/// lead times and recurrence, and learned merchant categories.
+const int kSchemaVersion = 14;
 
 /// The lookback the account-movement replay reads.
 ///
@@ -75,7 +79,14 @@ const int _kMinCardPeriodMs = 7 * 24 * 60 * 60 * 1000;
 /// `kind = 'refund'`, a card payment is `kind = 'card_payment'`, and a credit alert
 /// is `kind = 'income'`. `direction` is deliberately not part of it — the tile never
 /// tested it, and a predicate that is "tile plus a bit" is how the two drifted apart.
-const String _kSpendOnly = "t.kind = 'spend'";
+const String _kSpendOnly = "t.kind = 'spend' AND COALESCE(t.excluded, 0) = 0";
+
+/// A transaction row the owner has not removed from the passbook.
+///
+/// "Remove from totals" writes `excluded = 1` instead of deleting the row, so the
+/// source SMS and the original parse survive and Undo is one UPDATE. Every query
+/// that reads or sums `transactions` applies this predicate in one spelling.
+const String _kTxnLive = 'COALESCE(t.excluded, 0) = 0';
 
 /// Whether a card-payment row may be counted by a reader: the tile, the drill-down
 /// list, its header and the card's `paid` total.
@@ -124,8 +135,10 @@ const String _kSpendOnly = "t.kind = 'spend'";
 /// re-deriving one — and that is a schema change, not a fix to squeeze in here.
 /// `card_fold_straddle_test.dart` pins the current behaviour and `docs/HANDOFF.md`
 /// carries it as an open limitation.
-String _kPaymentOwnsCash(String alias) => '($alias.message_id IS NULL'
+String _kPaymentOwnsCash(String alias) =>
+    '($alias.message_id IS NULL'
     ' OR $alias.cash_message_id IS NOT NULL'
+    ' OR $alias.movement_id IS NOT NULL'
     ' OR NOT EXISTS (SELECT 1 FROM card_payments __twin'
     '                 WHERE __twin.card_id = $alias.card_id'
     '                   AND __twin.id <> $alias.id'
@@ -133,6 +146,14 @@ String _kPaymentOwnsCash(String alias) => '($alias.message_id IS NULL'
     '                   AND ABS(__twin.amount - $alias.amount) < 0.005'
     '                   AND ABS(__twin.paid_at - $alias.paid_at)'
     '                       <= ${_kCardPeriodMs('$alias.card_id')}))';
+
+/// A stable key for a merchant, used by learned categories.
+///
+/// Case, punctuation and runs of whitespace are normalised so "Swiggy", "SWIGGY"
+/// and "Swiggy  " are the same shop; the rest of the name is kept because two
+/// different merchants can share a word.
+String merchantKeyOf(String merchant) =>
+    merchant.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
 
 /// One card's statement period in milliseconds, as SQL — the only place the number is
 /// stated.
@@ -165,7 +186,8 @@ String _kPaymentOwnsCash(String alias) => '($alias.message_id IS NULL'
 /// apart are not a period either, so they give the default rather than a 10-day window.
 /// Defect B is the limit of that trade: two balance-less sightings of the same amount on one
 /// card within two months cannot be told apart by time at all.
-String _kCardPeriodMs(String card) => 'MIN($_kDefaultCardPeriodMs, '
+String _kCardPeriodMs(String card) =>
+    'MIN($_kDefaultCardPeriodMs, '
     'MAX($_kMinCardPeriodMs, COALESCE(('
     'SELECT g.gap FROM ('
     '  SELECT b.due_at - (SELECT MAX(b2.due_at) FROM card_bills b2'
@@ -203,11 +225,7 @@ const int kDefaultPageSize = 60;
 /// Keeping all three lets the repair ask "do the messages speak with one voice?"
 /// rather than trusting the first message it happens to read.
 class _CardEvidence {
-  const _CardEvidence({
-    required this.keys,
-    required this.tails,
-    this.label,
-  });
+  const _CardEvidence({required this.keys, required this.tails, this.label});
 
   final Set<String> keys;
   final Set<String> tails;
@@ -228,7 +246,10 @@ class Store {
   /// reported here rather than swallowed silently.
   final List<String> lastIngestFailures = <String>[];
 
-  static Future<Store> open({String? path, sql.DatabaseFactory? factory}) async {
+  static Future<Store> open({
+    String? path,
+    sql.DatabaseFactory? factory,
+  }) async {
     final sql.DatabaseFactory dbFactory = factory ?? sql.databaseFactory;
     final String dbPath =
         path ?? p.join(await dbFactory.getDatabasesPath(), 'smsgrid.db');
@@ -271,6 +292,7 @@ class Store {
     // and a phone that upgraded through every version share one schema; on an
     // empty database its backfill has no rows, so it costs one transaction.
     await _applyV12(db);
+    await _applyV14(db);
   }
 
   /// The version 1 shape, byte for byte.
@@ -390,27 +412,47 @@ class Store {
       )
     ''');
     await db.execute('CREATE INDEX idx_messages_thread ON messages(thread_id)');
-    await db.execute('CREATE INDEX idx_messages_received ON messages(received_at DESC)');
-    await db.execute('CREATE INDEX idx_messages_category ON messages(category)');
-    await db.execute('CREATE INDEX idx_codes_active ON codes(used, expires_at)');
-    await db.execute('CREATE INDEX idx_reminders_due ON reminders(status, due_at)');
+    await db.execute(
+      'CREATE INDEX idx_messages_received ON messages(received_at DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX idx_messages_category ON messages(category)',
+    );
+    await db.execute(
+      'CREATE INDEX idx_codes_active ON codes(used, expires_at)',
+    );
+    await db.execute(
+      'CREATE INDEX idx_reminders_due ON reminders(status, due_at)',
+    );
     // Entity tables are joined per message by every enriched read; without these
     // the inbox becomes one full table scan per visible row.
     await db.execute('CREATE INDEX idx_codes_message ON codes(message_id)');
-    await db.execute('CREATE INDEX idx_reminders_message ON reminders(message_id)');
-    await db.execute('CREATE INDEX idx_deliveries_message ON deliveries(message_id)');
-    await db.execute('CREATE INDEX idx_transactions_message ON transactions(message_id)');
+    await db.execute(
+      'CREATE INDEX idx_reminders_message ON reminders(message_id)',
+    );
+    await db.execute(
+      'CREATE INDEX idx_deliveries_message ON deliveries(message_id)',
+    );
+    await db.execute(
+      'CREATE INDEX idx_transactions_message ON transactions(message_id)',
+    );
   }
 
   /// Version 2: the rank column, the reminder dedupe keys, and a settings table.
   static Future<void> _applyV2(sql.Database db) async {
-    await db.execute('ALTER TABLE messages ADD COLUMN rank_tier INTEGER NOT NULL DEFAULT 3');
+    await db.execute(
+      'ALTER TABLE messages ADD COLUMN rank_tier INTEGER NOT NULL DEFAULT 3',
+    );
     // Blocking used to write to a column that did not exist.
-    await db.execute('ALTER TABLE threads ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0');
+    await db.execute(
+      'ALTER TABLE threads ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0',
+    );
     await db.execute('ALTER TABLE reminders ADD COLUMN fingerprint TEXT');
     await db.execute('ALTER TABLE reminders ADD COLUMN issuer TEXT');
     await db.execute('ALTER TABLE reminders ADD COLUMN paid_at INTEGER');
-    await db.execute("ALTER TABLE reminders ADD COLUMN source TEXT NOT NULL DEFAULT 'auto'");
+    await db.execute(
+      "ALTER TABLE reminders ADD COLUMN source TEXT NOT NULL DEFAULT 'auto'",
+    );
     await db.execute('ALTER TABLE reminders ADD COLUMN notify_at INTEGER');
     await db.execute('''
       CREATE TABLE settings (
@@ -418,8 +460,12 @@ class Store {
         value TEXT
       )
     ''');
-    await db.execute('CREATE INDEX idx_messages_rank ON messages(rank_tier, received_at DESC)');
-    await db.execute('CREATE INDEX idx_reminders_fingerprint ON reminders(fingerprint)');
+    await db.execute(
+      'CREATE INDEX idx_messages_rank ON messages(rank_tier, received_at DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX idx_reminders_fingerprint ON reminders(fingerprint)',
+    );
   }
 
   /// Version 3: an index for the query the inbox actually runs.
@@ -504,10 +550,14 @@ class Store {
   }
 
   static Future<void> _applyV4(sql.Database db) async {
-    await db.execute("ALTER TABLE transactions ADD COLUMN kind TEXT NOT NULL DEFAULT 'spend'");
+    await db.execute(
+      "ALTER TABLE transactions ADD COLUMN kind TEXT NOT NULL DEFAULT 'spend'",
+    );
     await db.execute("ALTER TABLE transactions ADD COLUMN instrument TEXT");
     await db.execute('ALTER TABLE transactions ADD COLUMN method TEXT');
-    await db.execute('ALTER TABLE transactions ADD COLUMN available_limit REAL');
+    await db.execute(
+      'ALTER TABLE transactions ADD COLUMN available_limit REAL',
+    );
     await db.execute('ALTER TABLE transactions ADD COLUMN due_amount REAL');
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_transactions_kind ON transactions(kind, occurred_at)',
@@ -547,7 +597,12 @@ class Store {
         final _CardEvidence evidence = await _evidenceFor(txn, id, issuer);
         final int? target = await _mergeTargetFor(txn, source, evidence);
         if (target == null || target == id) continue;
-        await _foldInto(txn, source: source, targetId: target, evidence: evidence);
+        await _foldInto(
+          txn,
+          source: source,
+          targetId: target,
+          evidence: evidence,
+        );
       }
 
       // Empty rows *last*: the genuine card a phantom folds into may itself
@@ -619,7 +674,8 @@ class Store {
     int cardId,
     String issuer,
   ) async {
-    final List<Map<String, Object?>> rows = await db.rawQuery('''
+    final List<Map<String, Object?>> rows = await db.rawQuery(
+      '''
       SELECT DISTINCT m.body AS body
         FROM messages m
        WHERE m.id IN (
@@ -629,7 +685,9 @@ class Store {
              SELECT message_id FROM card_payments
               WHERE card_id = ? AND message_id IS NOT NULL
            )
-    ''', <Object?>[cardId, cardId]);
+    ''',
+      <Object?>[cardId, cardId],
+    );
 
     final Set<String> keys = <String>{};
     final Set<String> tails = <String>{};
@@ -686,7 +744,12 @@ class Store {
       final String derived = evidence.tails.single;
       final int? existing = await _cardIdFor(db, issuer, derived);
       if (existing != null) return existing;
-      return _insertCard(db, issuer: issuer, last4: derived, label: evidence.label);
+      return _insertCard(
+        db,
+        issuer: issuer,
+        last4: derived,
+        label: evidence.label,
+      );
     }
 
     // No tail anywhere in the evidence. One tailed card at this issuer is the
@@ -698,7 +761,8 @@ class Store {
     final List<Map<String, Object?>> tailed = await db.query(
       'cards',
       columns: <String>['id'],
-      where: "issuer = ? AND COALESCE(last4, '') <> ''"
+      where:
+          "issuer = ? AND COALESCE(last4, '') <> ''"
           ' AND (EXISTS (SELECT 1 FROM card_bills b WHERE b.card_id = cards.id)'
           ' OR EXISTS (SELECT 1 FROM card_payments p WHERE p.card_id = cards.id))',
       whereArgs: <Object?>[issuer],
@@ -744,7 +808,9 @@ class Store {
     if (targetCycleDay == null && sourceCycleDay != null) {
       patch['cycle_day'] = sourceCycleDay;
     }
-    if (targetLabel == null && sourceLabel != null) patch['label'] = sourceLabel;
+    if (targetLabel == null && sourceLabel != null) {
+      patch['label'] = sourceLabel;
+    }
     if (patch.isNotEmpty) {
       await db.update(
         'cards',
@@ -808,7 +874,11 @@ class Store {
           whereArgs: <Object?>[billId],
         );
       } else {
-        await db.delete('card_bills', where: 'id = ?', whereArgs: <Object?>[billId]);
+        await db.delete(
+          'card_bills',
+          where: 'id = ?',
+          whereArgs: <Object?>[billId],
+        );
       }
     }
   }
@@ -824,8 +894,10 @@ class Store {
     final int candidateAt = (candidate['updated_at'] as num?)?.toInt() ?? 0;
     final int incumbentAt = (incumbent['updated_at'] as num?)?.toInt() ?? 0;
     if (candidateAt != incumbentAt) return candidateAt > incumbentAt;
-    final double candidateDue = (candidate['due_amount'] as num?)?.toDouble() ?? 0;
-    final double incumbentDue = (incumbent['due_amount'] as num?)?.toDouble() ?? 0;
+    final double candidateDue =
+        (candidate['due_amount'] as num?)?.toDouble() ?? 0;
+    final double incumbentDue =
+        (incumbent['due_amount'] as num?)?.toDouble() ?? 0;
     return candidateDue > incumbentDue;
   }
 
@@ -948,10 +1020,12 @@ class Store {
   /// the message text tells them apart, so the answer is materialised as a column
   /// and the text is read once, here, for the rows already on the phone.
   static Future<void> _applyV9(sql.Database db) async {
-    final List<Map<String, Object?>> columns =
-        await db.rawQuery('PRAGMA table_info(transactions)');
-    final bool hasColumn =
-        columns.any((Map<String, Object?> c) => c['name'] == 'cash_flow');
+    final List<Map<String, Object?>> columns = await db.rawQuery(
+      'PRAGMA table_info(transactions)',
+    );
+    final bool hasColumn = columns.any(
+      (Map<String, Object?> c) => c['name'] == 'cash_flow',
+    );
     if (!hasColumn) {
       await db.execute(
         'ALTER TABLE transactions ADD COLUMN cash_flow INTEGER NOT NULL DEFAULT 1',
@@ -1008,10 +1082,12 @@ class Store {
   /// attributed, and guessing would delete a hand-written rule. NULL is therefore
   /// read as "not learned by a block", which keeps those rows.
   static Future<void> _applyV10(sql.Database db) async {
-    final List<Map<String, Object?>> columns =
-        await db.rawQuery('PRAGMA table_info(user_rules)');
-    final bool hasColumn =
-        columns.any((Map<String, Object?> c) => c['name'] == 'source');
+    final List<Map<String, Object?>> columns = await db.rawQuery(
+      'PRAGMA table_info(user_rules)',
+    );
+    final bool hasColumn = columns.any(
+      (Map<String, Object?> c) => c['name'] == 'source',
+    );
     if (!hasColumn) {
       await db.execute('ALTER TABLE user_rules ADD COLUMN source TEXT');
     }
@@ -1021,8 +1097,9 @@ class Store {
   }
 
   static Future<void> _applyV11(sql.Database db) async {
-    final List<Map<String, Object?>> columns =
-        await db.rawQuery('PRAGMA table_info(card_payments)');
+    final List<Map<String, Object?>> columns = await db.rawQuery(
+      'PRAGMA table_info(card_payments)',
+    );
     bool has(String name) =>
         columns.any((Map<String, Object?> c) => c['name'] == name);
 
@@ -1033,8 +1110,9 @@ class Store {
     // that breaks on a database restored from a partial backup, and the cost of
     // checking is one PRAGMA. A row whose flag cannot be read is treated as bank-side,
     // which is what v9 decided for an unattributable row.
-    final List<Map<String, Object?>> txnColumns =
-        await db.rawQuery('PRAGMA table_info(transactions)');
+    final List<Map<String, Object?>> txnColumns = await db.rawQuery(
+      'PRAGMA table_info(transactions)',
+    );
     if (!txnColumns.any((Map<String, Object?> c) => c['name'] == 'cash_flow')) {
       await db.execute(
         'ALTER TABLE transactions ADD COLUMN cash_flow INTEGER NOT NULL DEFAULT 1',
@@ -1061,13 +1139,17 @@ class Store {
       await db.execute('ALTER TABLE card_payments ADD COLUMN balance REAL');
     }
     if (!has('balance_account')) {
-      await db.execute('ALTER TABLE card_payments ADD COLUMN balance_account TEXT');
+      await db.execute(
+        'ALTER TABLE card_payments ADD COLUMN balance_account TEXT',
+      );
     }
     if (!has('cash_at')) {
       await db.execute('ALTER TABLE card_payments ADD COLUMN cash_at INTEGER');
     }
     if (!has('cash_message_id')) {
-      await db.execute('ALTER TABLE card_payments ADD COLUMN cash_message_id INTEGER');
+      await db.execute(
+        'ALTER TABLE card_payments ADD COLUMN cash_message_id INTEGER',
+      );
     }
 
     // The backfill spans several statements and needs the message text to decide
@@ -1141,7 +1223,11 @@ class Store {
       final String? body = t['body'] as String?;
       if (body == null) return false;
       return isPaymentBody.putIfAbsent(
-          body, () => paymentOf(body, nowMs: (t['occurred_at'] as num?)?.toInt() ?? 0) != null);
+        body,
+        () =>
+            paymentOf(body, nowMs: (t['occurred_at'] as num?)?.toInt() ?? 0) !=
+            null,
+      );
     }
 
     // The first account-side sighting of a movement owns its cash, and only one row
@@ -1183,8 +1269,10 @@ class Store {
         final int aHas = a['balance'] != null ? 1 : 0;
         final int bHas = b['balance'] != null ? 1 : 0;
         if (aHas != bHas) return bHas - aHas;
-        final int aGap = (((a['occurred_at'] as num?)?.toInt() ?? 0) - paidAt).abs();
-        final int bGap = (((b['occurred_at'] as num?)?.toInt() ?? 0) - paidAt).abs();
+        final int aGap = (((a['occurred_at'] as num?)?.toInt() ?? 0) - paidAt)
+            .abs();
+        final int bGap = (((b['occurred_at'] as num?)?.toInt() ?? 0) - paidAt)
+            .abs();
         return aGap.compareTo(bGap);
       });
 
@@ -1236,8 +1324,12 @@ class Store {
       if (accountSided != null) {
         claimedMessages.add((accountSided['message_id']! as num).toInt());
       }
-      await db.update('card_payments', values,
-          where: 'id = ?', whereArgs: <Object?>[rowId]);
+      await db.update(
+        'card_payments',
+        values,
+        where: 'id = ?',
+        whereArgs: <Object?>[rowId],
+      );
     }
   }
 
@@ -1346,7 +1438,11 @@ class Store {
           if (existing != null && existing != id) {
             await _foldInto(
               txn,
-              source: <String, Object?>{'id': id, 'issuer': issuer, 'last4': null},
+              source: <String, Object?>{
+                'id': id,
+                'issuer': issuer,
+                'last4': null,
+              },
               targetId: existing,
               evidence: evidence,
             );
@@ -1365,7 +1461,9 @@ class Store {
           );
           continue;
         }
-        if (evidence.tails.length > 1) continue; // the messages disagree; no guess
+        if (evidence.tails.length > 1) {
+          continue; // the messages disagree; no guess
+        }
 
         // No tail anywhere. One tailed card at this issuer is where it belongs.
         final List<Map<String, Object?>> tailed = await txn.query(
@@ -1378,7 +1476,11 @@ class Store {
         if (tailed.length == 1) {
           await _foldInto(
             txn,
-            source: <String, Object?>{'id': id, 'issuer': issuer, 'last4': null},
+            source: <String, Object?>{
+              'id': id,
+              'issuer': issuer,
+              'last4': null,
+            },
             targetId: (tailed.single['id']! as num).toInt(),
             evidence: evidence,
           );
@@ -1430,12 +1532,15 @@ class Store {
   ///  * `kind` is repaired alongside the flag, because the two are one decision
   ///    (`kindOf` and `isCashFlow` are both functions of the same body) and fixing
   ///    half of it is how a debit spend came to be `card_payment` with cash zero.
-  static Future<void> _reconcileTransactionRules(sql.DatabaseExecutor db) async {
+  static Future<void> _reconcileTransactionRules(
+    sql.DatabaseExecutor db,
+  ) async {
     final List<Map<String, Object?>> rows = await db.rawQuery('''
       SELECT t.id AS id, t.kind AS kind, t.cash_flow AS cash_flow,
              m.body AS body, m.received_at AS received_at, m.sender AS sender,
              m.category AS category
         FROM transactions t JOIN messages m ON m.id = t.message_id
+       WHERE COALESCE(t.manual, 0) = 0
     ''');
     for (final Map<String, Object?> row in rows) {
       final String? body = row['body'] as String?;
@@ -1454,7 +1559,11 @@ class Store {
       ).transaction;
       if (today == null) {
         // Not a money movement by today's rules, so the row is not one.
-        await db.delete('transactions', where: 'id = ?', whereArgs: <Object?>[id]);
+        await db.delete(
+          'transactions',
+          where: 'id = ?',
+          whereArgs: <Object?>[id],
+        );
         continue;
       }
       final int cash = today.cashFlow ? 1 : 0;
@@ -1635,8 +1744,11 @@ class Store {
       limit: 1,
     );
     if (mine.isNotEmpty && _billWins(mine.first, existing.first)) {
-      await db.delete('card_bills',
-          where: 'id = ?', whereArgs: <Object?>[existing.first['id']]);
+      await db.delete(
+        'card_bills',
+        where: 'id = ?',
+        whereArgs: <Object?>[existing.first['id']],
+      );
       await db.update(
         'card_bills',
         <String, Object?>{'card_id': to},
@@ -1645,7 +1757,11 @@ class Store {
       );
       return;
     }
-    await db.delete('card_bills', where: 'id = ?', whereArgs: <Object?>[billId]);
+    await db.delete(
+      'card_bills',
+      where: 'id = ?',
+      whereArgs: <Object?>[billId],
+    );
   }
 
   /// Re-point one repayment, folding an exact re-sighting into the target row.
@@ -1661,12 +1777,20 @@ class Store {
       ' WHERE card_id = ? AND ABS(amount - ?) < 0.005 AND paid_at = ? AND id != ? '
       '   AND COALESCE(message_id, -1) = ? '
       ' LIMIT 1',
-      <Object?>[to, amount, await _paidAtOf(db, paymentId), paymentId,
-          messageId ?? -1],
+      <Object?>[
+        to,
+        amount,
+        await _paidAtOf(db, paymentId),
+        paymentId,
+        messageId ?? -1,
+      ],
     );
     if (existing.isNotEmpty) {
-      await db.delete('card_payments',
-          where: 'id = ?', whereArgs: <Object?>[paymentId]);
+      await db.delete(
+        'card_payments',
+        where: 'id = ?',
+        whereArgs: <Object?>[paymentId],
+      );
       return;
     }
     await db.update(
@@ -1675,7 +1799,12 @@ class Store {
         'card_id': to,
         // The card id is baked into the key, so the old one names a row that may
         // be about to disappear.
-        'dedupe_key': paymentKeyOf(to, amount, await _paidAtOf(db, paymentId), messageId),
+        'dedupe_key': paymentKeyOf(
+          to,
+          amount,
+          await _paidAtOf(db, paymentId),
+          messageId,
+        ),
       },
       where: 'id = ?',
       whereArgs: <Object?>[paymentId],
@@ -1711,8 +1840,12 @@ class Store {
   /// Order-independent on purpose: `upsertCardBill` refuses to write an echo beside
   /// a named bill, and this drops one that arrived first. A fresh database and a
   /// restored backup must agree.
-  static Future<void> _dropDuplicatedRows(sql.DatabaseExecutor db, int cardId) async {
-    await db.rawDelete('''
+  static Future<void> _dropDuplicatedRows(
+    sql.DatabaseExecutor db,
+    int cardId,
+  ) async {
+    await db.rawDelete(
+      '''
       DELETE FROM card_payments
        WHERE card_id = ?
          AND EXISTS (
@@ -1725,7 +1858,9 @@ class Store {
                   AND COALESCE(p.message_id, -1) = COALESCE(card_payments.message_id, -1)
                   AND p.card_id <> card_payments.card_id
              )
-    ''', <Object?>[cardId, cardId]);
+    ''',
+      <Object?>[cardId, cardId],
+    );
   }
 
   /// Drop the bills on a numberless row that a named card already states.
@@ -1783,8 +1918,9 @@ class Store {
   /// finds nothing to change.
   static Future<void> _applyV12(sql.Database db) async {
     // ---- threads: a stable key per real sender ---------------------------
-    final List<Map<String, Object?>> threadCols =
-        await db.rawQuery('PRAGMA table_info(threads)');
+    final List<Map<String, Object?>> threadCols = await db.rawQuery(
+      'PRAGMA table_info(threads)',
+    );
     bool hasThreadCol(String name) =>
         threadCols.any((Map<String, Object?> c) => c['name'] == name);
     if (!hasThreadCol('thread_key')) {
@@ -1792,8 +1928,9 @@ class Store {
     }
     // Messages carry their own key so a conversation query is an indexed
     // equality on the message table rather than a join per row.
-    final List<Map<String, Object?>> msgCols =
-        await db.rawQuery('PRAGMA table_info(messages)');
+    final List<Map<String, Object?>> msgCols = await db.rawQuery(
+      'PRAGMA table_info(messages)',
+    );
     bool hasMsgCol(String name) =>
         msgCols.any((Map<String, Object?> c) => c['name'] == name);
     if (!hasMsgCol('thread_key')) {
@@ -1802,8 +1939,10 @@ class Store {
 
     await db.transaction<void>((sql.Transaction txn) async {
       // Every message gets its key first, then the threads are folded.
-      final List<Map<String, Object?>> messages =
-          await txn.query('messages', columns: <String>['id', 'sender']);
+      final List<Map<String, Object?>> messages = await txn.query(
+        'messages',
+        columns: <String>['id', 'sender'],
+      );
       for (final Map<String, Object?> m in messages) {
         final int id = (m['id']! as num).toInt();
         await txn.update(
@@ -1818,8 +1957,17 @@ class Store {
       // the survivor.
       final List<Map<String, Object?>> threads = await txn.query(
         'threads',
-        columns: <String>['id', 'address', 'name', 'last_at', 'category',
-            'muted', 'archived', 'created_at', 'blocked'],
+        columns: <String>[
+          'id',
+          'address',
+          'name',
+          'last_at',
+          'category',
+          'muted',
+          'archived',
+          'created_at',
+          'blocked',
+        ],
         orderBy: 'id ASC',
       );
       final Map<String, int> survivor = <String, int>{};
@@ -1856,15 +2004,18 @@ class Store {
         // mute would start waking the owner again.
         final Map<String, Object?> keep = survivorRow[key]!;
         final Map<String, Object?> values = <String, Object?>{
-          'muted': (((keep['muted'] as num?)?.toInt() ?? 0) == 1 ||
+          'muted':
+              (((keep['muted'] as num?)?.toInt() ?? 0) == 1 ||
                   ((t['muted'] as num?)?.toInt() ?? 0) == 1)
               ? 1
               : 0,
-          'archived': (((keep['archived'] as num?)?.toInt() ?? 0) == 1 ||
+          'archived':
+              (((keep['archived'] as num?)?.toInt() ?? 0) == 1 ||
                   ((t['archived'] as num?)?.toInt() ?? 0) == 1)
               ? 1
               : 0,
-          'blocked': (((keep['blocked'] as num?)?.toInt() ?? 0) == 1 ||
+          'blocked':
+              (((keep['blocked'] as num?)?.toInt() ?? 0) == 1 ||
                   ((t['blocked'] as num?)?.toInt() ?? 0) == 1)
               ? 1
               : 0,
@@ -1876,8 +2027,12 @@ class Store {
           values['category'] = t['category'];
         }
         if ((values['blocked'] as int?) == 1) values['category'] = 'spam';
-        await txn.update('threads', values,
-            where: 'id = ?', whereArgs: <Object?>[into]);
+        await txn.update(
+          'threads',
+          values,
+          where: 'id = ?',
+          whereArgs: <Object?>[into],
+        );
         survivorRow[key] = <String, Object?>{...keep, ...values};
         await txn.delete('threads', where: 'id = ?', whereArgs: <Object?>[id]);
         // Any message rows that named the deleted thread by id are already moved,
@@ -1905,8 +2060,9 @@ class Store {
     });
 
     // ---- accounts: the bank beside the tail ------------------------------
-    final List<Map<String, Object?>> txnCols =
-        await db.rawQuery('PRAGMA table_info(transactions)');
+    final List<Map<String, Object?>> txnCols = await db.rawQuery(
+      'PRAGMA table_info(transactions)',
+    );
     bool hasTxnCol(String name) =>
         txnCols.any((Map<String, Object?> c) => c['name'] == name);
     if (!hasTxnCol('bank')) {
@@ -1946,8 +2102,99 @@ class Store {
     if (from < 9) await _applyV9(db);
     if (from < 10) await _applyV10(db);
     if (from < 11) await _applyV11(db);
-    if (from < 12) await _applyV12(db);
-    if (from < 13) await _applyV13(db);
+    if (from < 12) {
+      await _applyV12(db);
+    }
+    // Columns V13's repair reads must exist before it runs. The repair checks
+    // `transactions.manual` so a person's correction survives an upgrade.
+    if (from < 14) {
+      await _applyV14(db);
+    }
+    if (from < 13) {
+      await _applyV13(db);
+    }
+  }
+
+  /// Version 14: the columns the owner-facing corrections and reminders need.
+  ///
+  /// Every addition is checked against `PRAGMA table_info` first, so running it
+  /// on a fresh install (where [_create] calls it after v12) and on an upgrade
+  /// that somehow already has a column both end in one shape instead of a
+  /// duplicate-column error that bricks the upgrade.
+  static Future<void> _applyV14(sql.Database db) async {
+    Future<bool> hasCol(String table, String col) async {
+      final List<Map<String, Object?>> cols = await db.rawQuery(
+        'PRAGMA table_info($table)',
+      );
+      return cols.any((Map<String, Object?> c) => c['name'] == col);
+    }
+
+    if (!await hasCol('transactions', 'manual')) {
+      await db.execute(
+        'ALTER TABLE transactions ADD COLUMN manual INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+    if (!await hasCol('transactions', 'excluded')) {
+      await db.execute(
+        'ALTER TABLE transactions ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+    if (!await hasCol('card_payments', 'movement_id')) {
+      await db.execute('ALTER TABLE card_payments ADD COLUMN movement_id TEXT');
+    }
+    if (!await hasCol('card_payments', 'manual')) {
+      await db.execute(
+        'ALTER TABLE card_payments ADD COLUMN manual INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+    if (!await hasCol('reminders', 'lead_minutes')) {
+      await db.execute(
+        'ALTER TABLE reminders ADD COLUMN lead_minutes INTEGER NOT NULL DEFAULT 1440',
+      );
+    }
+    if (!await hasCol('reminders', 'recurrence')) {
+      await db.execute('ALTER TABLE reminders ADD COLUMN recurrence TEXT');
+    }
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_card_payments_movement '
+      'ON card_payments(movement_id)',
+    );
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS merchant_rules (
+        merchant_key TEXT PRIMARY KEY,
+        category     TEXT NOT NULL,
+        created_at   INTEGER NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS account_labels (
+        account_key TEXT PRIMARY KEY,
+        label       TEXT NOT NULL,
+        updated_at  INTEGER NOT NULL
+      )
+    ''');
+    // Backfill bank names for rows whose sender brand was unknown but whose body
+    // named the bank ("HDFC Bank", "ICICI Bank", ...). Idempotent: only empty
+    // banks are touched.
+    final List<Map<String, Object?>> needBank = await db.rawQuery('''
+      SELECT t.id AS id, t.account AS account, t.instrument AS instrument,
+             m.sender AS sender, m.body AS body
+        FROM transactions t JOIN messages m ON m.id = t.message_id
+       WHERE COALESCE(t.bank, '') = ''
+         AND COALESCE(t.account, '') <> ''
+         AND COALESCE(t.instrument, '') <> 'credit_card'
+    ''');
+    for (final Map<String, Object?> row in needBank) {
+      final String? bank = bankForSender('${row['sender'] ?? ''}') ??
+          bankFromBody('${row['body'] ?? ''}');
+      if (bank == null) continue;
+      await db.update(
+        'transactions',
+        <String, Object?>{'bank': bank},
+        where: 'id = ?',
+        whereArgs: <Object?>[(row['id']! as num).toInt()],
+      );
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1966,11 +2213,10 @@ class Store {
   }
 
   Future<void> setSetting(String key, String value) async {
-    await _db.insert(
-      'settings',
-      <String, Object?>{'key': key, 'value': value},
-      conflictAlgorithm: sql.ConflictAlgorithm.replace,
-    );
+    await _db.insert('settings', <String, Object?>{
+      'key': key,
+      'value': value,
+    }, conflictAlgorithm: sql.ConflictAlgorithm.replace);
   }
 
   // -------------------------------------------------------------------------
@@ -2027,7 +2273,9 @@ class Store {
         // the payment fold no longer produces a row the unique key rejects.
         await txn.execute('SAVEPOINT sgrid_record');
         try {
-          if (await _ingestInTxn(txn, record, engine, userRules, now)) inserted++;
+          if (await _ingestInTxn(txn, record, engine, userRules, now)) {
+            inserted++;
+          }
           await txn.execute('RELEASE sgrid_record');
         } catch (error) {
           await txn.execute('ROLLBACK TO sgrid_record');
@@ -2035,7 +2283,9 @@ class Store {
           final String failure =
               '${record.externalId} (${record.sender}): $error';
           lastIngestFailures.add(failure);
-          debugPrint('ingestMany: dropped one message, kept the batch — $failure');
+          debugPrint(
+            'ingestMany: dropped one message, kept the batch — $failure',
+          );
         }
       }
       return inserted;
@@ -2082,8 +2332,11 @@ class Store {
     List<UserRule> userRules,
     int now,
   ) async {
-    final Classification classification =
-        engine.classify(record.sender, record.body, userRules: userRules);
+    final Classification classification = engine.classify(
+      record.sender,
+      record.body,
+      userRules: userRules,
+    );
 
     // The owner's own words are not evidence about their money.
     //
@@ -2127,7 +2380,8 @@ class Store {
       limit: 1,
     );
     final bool threadBlocked =
-        threadRow.isNotEmpty && ((threadRow.first['blocked'] as num?)?.toInt() ?? 0) == 1;
+        threadRow.isNotEmpty &&
+        ((threadRow.first['blocked'] as num?)?.toInt() ?? 0) == 1;
 
     final int messageId = await txn.insert('messages', <String, Object?>{
       'external_id': record.externalId,
@@ -2159,6 +2413,22 @@ class Store {
 
     final Transaction? t = entities.transaction;
     if (t != null) {
+      // A category the owner taught for this merchant wins over the parser's
+      // guess on every later message from the same shop. Only the category is
+      // learned — the amount, kind and account still come from the SMS.
+      String? spendCategory = t.category;
+      if (t.merchant != null && t.merchant!.trim().isNotEmpty) {
+        final List<Map<String, Object?>> learned = await txn.query(
+          'merchant_rules',
+          columns: <String>['category'],
+          where: 'merchant_key = ?',
+          whereArgs: <Object?>[merchantKeyOf(t.merchant!)],
+          limit: 1,
+        );
+        if (learned.isNotEmpty) {
+          spendCategory = learned.first['category'] as String? ?? spendCategory;
+        }
+      }
       await txn.insert('transactions', <String, Object?>{
         'message_id': messageId,
         'direction': t.direction,
@@ -2180,9 +2450,11 @@ class Store {
         // would let one instrument appear as both a savings account and a card.
         // A null is otherwise honest — the brand is not one we can name, and
         // `accountLabel` falls back to the bare tail.
-        'bank': t.instrument == 'credit_card' ? null : bankForSender(record.sender),
+        'bank': t.instrument == 'credit_card'
+            ? null
+            : (bankForSender(record.sender) ?? bankFromBody(record.body)),
         'merchant': t.merchant,
-        'category': t.category,
+        'category': spendCategory,
         'balance': t.balance,
         'available_limit': t.availableLimit,
         'due_amount': t.dueAmount,
@@ -2209,7 +2481,10 @@ class Store {
     // Card cycles. A repayment is checked before a bill: "payment received, total
     // due is now Rs 59,500" is both, and it must move the balance down rather than
     // restate the bill.
-    final PaymentNotice? paid = paymentOf(record.body, nowMs: record.receivedAt);
+    final PaymentNotice? paid = paymentOf(
+      record.body,
+      nowMs: record.receivedAt,
+    );
     if (paid != null) {
       // `recordCardPayment` owns the cash as well as the row: it is the only place
       // that knows whether this message is a new movement, the other side of one it
@@ -2363,13 +2638,19 @@ class Store {
     final String stripped = lower.replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
     // "HDFC Bank Credit Card" and "HDFC Bank" are the same obligation.
     return stripped
-        .replaceAll(RegExp(r'\b(credit|debit|card|bank|ltd|limited|pvt|the)\b'), '')
+        .replaceAll(
+          RegExp(r'\b(credit|debit|card|bank|ltd|limited|pvt|the)\b'),
+          '',
+        )
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
   }
 
   static String _dayKey(int epochMs) {
-    final DateTime d = DateTime.fromMillisecondsSinceEpoch(epochMs, isUtc: true);
+    final DateTime d = DateTime.fromMillisecondsSinceEpoch(
+      epochMs,
+      isUtc: true,
+    );
     final String m = d.month.toString().padLeft(2, '0');
     final String day = d.day.toString().padLeft(2, '0');
     return '${d.year}-$m-$day';
@@ -2390,8 +2671,11 @@ class Store {
     required int receivedAt,
   }) async {
     final String? issuer = _issuerOf(reminder.title);
-    final String fingerprint =
-        reminderFingerprint(kind: reminder.kind, issuer: issuer, dueAt: reminder.dueAt);
+    final String fingerprint = reminderFingerprint(
+      kind: reminder.kind,
+      issuer: issuer,
+      dueAt: reminder.dueAt,
+    );
 
     final List<Map<String, Object?>> same = await txn.query(
       'reminders',
@@ -2421,9 +2705,15 @@ class Store {
       final List<Map<String, Object?>> near = await txn.query(
         'reminders',
         columns: <String>['id'],
-        where: "kind = ? AND issuer = ? AND status = 'pending' "
+        where:
+            "kind = ? AND issuer = ? AND status = 'pending' "
             'AND due_at IS NOT NULL AND ABS(due_at - ?) <= ?',
-        whereArgs: <Object?>[reminder.kind, issuer, reminder.dueAt, 3 * 86400000],
+        whereArgs: <Object?>[
+          reminder.kind,
+          issuer,
+          reminder.dueAt,
+          3 * 86400000,
+        ],
         limit: 1,
       );
       if (near.isNotEmpty) {
@@ -2470,11 +2760,12 @@ class Store {
   /// that hour, answered null — so the reminder was stored, listed, and never
   /// armed. Anything still in the future now gets a minute from now instead, which
   /// fires once and is not lost. Null is reserved for a due instant already gone.
-  static int? _notifyAt(int? dueAt, int now) {
+  static int? _notifyAt(int? dueAt, int now, {int leadMinutes = 1440}) {
     if (dueAt == null) return null;
     if (dueAt <= now) return null;
-    final int dayBefore = dueAt - 24 * 60 * 60 * 1000;
-    if (dayBefore > now) return dayBefore;
+    final int leadMs = leadMinutes.clamp(0, 60 * 24 * 30) * 60 * 1000;
+    final int wanted = dueAt - leadMs;
+    if (wanted > now) return wanted;
     final int soon = now + 60 * 60 * 1000;
     if (dueAt > soon) return soon;
     return now + 60 * 1000;
@@ -2489,7 +2780,9 @@ class Store {
   static String? _issuerOf(String? title) {
     if (title == null) return null;
     final String head = title.split('—').first.trim();
-    final String cleaned = head.replaceAll(RegExp(r'\bpayment\b', caseSensitive: false), '').trim();
+    final String cleaned = head
+        .replaceAll(RegExp(r'\bpayment\b', caseSensitive: false), '')
+        .trim();
     if (cleaned.length < 2) return null;
     // Normalise first: an issuer that normalises away to nothing ("Credit Card")
     // must not become a dedupe key or a payment match, or every card bill in the
@@ -2508,7 +2801,9 @@ class Store {
     required Transaction transaction,
     required int now,
   }) async {
-    if (transaction.direction != 'debit' && transaction.direction != 'credit') return;
+    if (transaction.direction != 'debit' && transaction.direction != 'credit') {
+      return;
+    }
     final String? merchant = transaction.merchant;
     if (merchant == null || merchant.trim().isEmpty) return;
     final String key = _normaliseIssuer(merchant);
@@ -2536,12 +2831,15 @@ class Store {
 
   /// A parcel that says "delivered" retires its own delivery reminder.
   Future<void> resolveDeliveredParcels() async {
-    await _db.rawUpdate('''
+    await _db.rawUpdate(
+      '''
       UPDATE reminders
          SET status = 'done', paid_at = ?
        WHERE status = 'pending' AND kind = 'delivery'
          AND message_id IN (SELECT message_id FROM deliveries WHERE status = 'delivered')
-    ''', <Object?>[DateTime.now().millisecondsSinceEpoch]);
+    ''',
+      <Object?>[DateTime.now().millisecondsSinceEpoch],
+    );
   }
 
   Future<int> addManualReminder({
@@ -2551,6 +2849,8 @@ class Store {
     double? amount,
     String? notes,
     int? messageId,
+    int leadMinutes = 1440,
+    String? recurrence,
   }) async {
     final int now = DateTime.now().millisecondsSinceEpoch;
     return _db.insert('reminders', <String, Object?>{
@@ -2565,20 +2865,129 @@ class Store {
       'fingerprint': 'manual|$title|$now',
       'issuer': _issuerOf(title),
       'source': 'manual',
-      'notify_at': _notifyAt(dueAt, now),
+      'notify_at': _notifyAt(dueAt, now, leadMinutes: leadMinutes),
+      'lead_minutes': leadMinutes.clamp(0, 60 * 24 * 30),
+      'recurrence': recurrence,
     });
   }
 
-  Future<void> updateReminder(int id, {String? title, int? dueAt, double? amount}) async {
+  Future<void> updateReminder(
+    int id, {
+    String? title,
+    int? dueAt,
+    double? amount,
+    int? leadMinutes,
+    String? recurrence,
+    bool clearRecurrence = false,
+  }) async {
     final Map<String, Object?> values = <String, Object?>{};
     if (title != null) values['title'] = title;
-    if (dueAt != null) {
-      values['due_at'] = dueAt;
-      values['notify_at'] = _notifyAt(dueAt, DateTime.now().millisecondsSinceEpoch);
-    }
     if (amount != null) values['amount'] = amount;
+    if (recurrence != null) values['recurrence'] = recurrence;
+    if (clearRecurrence) values['recurrence'] = null;
+    if (dueAt != null || leadMinutes != null) {
+      final List<Map<String, Object?>> current = await _db.query(
+        'reminders',
+        columns: <String>['due_at', 'lead_minutes'],
+        where: 'id = ?',
+        whereArgs: <Object?>[id],
+        limit: 1,
+      );
+      if (current.isNotEmpty) {
+        final int? effectiveDue =
+            dueAt ?? (current.first['due_at'] as num?)?.toInt();
+        final int effectiveLead =
+            leadMinutes ??
+            ((current.first['lead_minutes'] as num?)?.toInt() ?? 1440);
+        if (dueAt != null) values['due_at'] = dueAt;
+        if (leadMinutes != null) {
+          values['lead_minutes'] = effectiveLead.clamp(0, 60 * 24 * 30);
+        }
+        values['notify_at'] = _notifyAt(
+          effectiveDue,
+          DateTime.now().millisecondsSinceEpoch,
+          leadMinutes: effectiveLead,
+        );
+      }
+    }
     if (values.isEmpty) return;
-    await _db.update('reminders', values, where: 'id = ?', whereArgs: <Object?>[id]);
+    await _db.update(
+      'reminders',
+      values,
+      where: 'id = ?',
+      whereArgs: <Object?>[id],
+    );
+  }
+
+  /// Create the next occurrence of a monthly reminder once one is finished.
+  ///
+  /// The next due date is the same day next month (clamped to the month's last
+  /// day, so a 31st bill becomes the 30th in November). Fingerprint includes the
+  /// source row and the due instant, so running this twice cannot duplicate it.
+  Future<int> advanceRecurringReminders() async {
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    final List<Map<String, Object?>> rows = await _db.query(
+      'reminders',
+      where: "recurrence = 'monthly' AND status IN ('done', 'paid') AND due_at IS NOT NULL",
+    );
+    int created = 0;
+    for (final Map<String, Object?> row in rows) {
+      if (await _spawnNextMonthly(_db, row, now)) created++;
+    }
+    return created;
+  }
+
+  static Future<bool> _spawnNextMonthly(
+    sql.DatabaseExecutor db,
+    Map<String, Object?> row,
+    int now,
+  ) async {
+    final int? due = (row['due_at'] as num?)?.toInt();
+    if (due == null) return false;
+    DateTime next = _addOneMonth(DateTime.fromMillisecondsSinceEpoch(due));
+    // A reminder left finished for months jumps to the next future occurrence
+    // instead of resurrecting a year of missed months at once.
+    while (next.millisecondsSinceEpoch <= now) {
+      next = _addOneMonth(next);
+    }
+    final int nextDue = next.millisecondsSinceEpoch;
+    final String fingerprint = 'recurring|${row['id']}|$nextDue';
+    final List<Map<String, Object?>> existing = await db.query(
+      'reminders',
+      columns: <String>['id'],
+      where: 'fingerprint = ?',
+      whereArgs: <Object?>[fingerprint],
+      limit: 1,
+    );
+    if (existing.isNotEmpty) return false;
+    final int lead = ((row['lead_minutes'] as num?)?.toInt() ?? 1440).clamp(
+      0,
+      60 * 24 * 30,
+    );
+    await db.insert('reminders', <String, Object?>{
+      'message_id': row['message_id'] ?? 0,
+      'kind': row['kind'],
+      'title': row['title'],
+      'due_at': nextDue,
+      'amount': row['amount'],
+      'status': 'pending',
+      'notes': row['notes'],
+      'created_at': now,
+      'fingerprint': fingerprint,
+      'issuer': row['issuer'],
+      'source': row['source'] ?? 'manual',
+      'notify_at': _notifyAt(nextDue, now, leadMinutes: lead),
+      'lead_minutes': lead,
+      'recurrence': 'monthly',
+    });
+    return true;
+  }
+
+  static DateTime _addOneMonth(DateTime d) {
+    final DateTime first = DateTime(d.year, d.month + 1, 1);
+    final int lastDay = DateTime(first.year, first.month + 1, 0).day;
+    final int day = d.day > lastDay ? lastDay : d.day;
+    return DateTime(first.year, first.month, day, d.hour, d.minute, d.second);
   }
 
   Future<void> deleteReminder(int id) async {
@@ -2607,7 +3016,8 @@ class Store {
       'reminders',
       where: where.join(' AND '),
       whereArgs: args.isEmpty ? null : args,
-      orderBy: 'CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at ASC, id DESC',
+      orderBy:
+          'CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at ASC, id DESC',
     );
   }
 
@@ -2619,7 +3029,8 @@ class Store {
   /// stops alarming for the same reason: the owner hid the SMS, so the alarm it
   /// created is a notification about something they asked not to see.
   Future<List<Map<String, Object?>>> schedulableReminders() async {
-    return _db.rawQuery('''
+    return _db.rawQuery(
+      '''
       SELECT r.* FROM reminders r
         LEFT JOIN messages m ON m.id = r.message_id
         LEFT JOIN threads t ON t.id = m.thread_id
@@ -2628,7 +3039,9 @@ class Store {
          AND COALESCE(t.blocked, 0) = 0
          AND (r.message_id = 0 OR (m.deleted = 0 AND m.blocked = 0))
        ORDER BY r.notify_at ASC
-    ''', <Object?>[DateTime.now().millisecondsSinceEpoch]);
+    ''',
+      <Object?>[DateTime.now().millisecondsSinceEpoch],
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -2637,7 +3050,9 @@ class Store {
 
   /// Highest message row id, used to find rows a batch just added.
   Future<int> maxMessageId() async {
-    final List<Map<String, Object?>> rows = await _db.rawQuery('SELECT MAX(id) AS id FROM messages');
+    final List<Map<String, Object?>> rows = await _db.rawQuery(
+      'SELECT MAX(id) AS id FROM messages',
+    );
     return (rows.first['id'] as int?) ?? 0;
   }
 
@@ -2678,6 +3093,10 @@ class Store {
     int limit = kDefaultPageSize,
     int offset = 0,
     bool archived = false,
+    int? sinceMs,
+    int? untilMs,
+    double? minAmount,
+    double? maxAmount,
   }) async {
     final _Filter f = _Filter(
       category: category,
@@ -2685,6 +3104,10 @@ class Store {
       starred: starred,
       search: search,
       archivedOnly: archived,
+      sinceMs: sinceMs,
+      untilMs: untilMs,
+      minAmount: minAmount,
+      maxAmount: maxAmount,
     );
     final int now = DateTime.now().millisecondsSinceEpoch;
     final List<Object?> args = <Object?>[now, now, ...f.args, limit, offset];
@@ -2722,6 +3145,10 @@ class Store {
     bool? starred,
     String? search,
     bool archived = false,
+    int? sinceMs,
+    int? untilMs,
+    double? minAmount,
+    double? maxAmount,
   }) async {
     final _Filter f = _Filter(
       category: category,
@@ -2729,6 +3156,10 @@ class Store {
       starred: starred,
       search: search,
       archivedOnly: archived,
+      sinceMs: sinceMs,
+      untilMs: untilMs,
+      minAmount: minAmount,
+      maxAmount: maxAmount,
     );
     final List<Map<String, Object?>> rows = await _db.rawQuery(
       'SELECT COUNT(*) AS n FROM messages m LEFT JOIN threads t ON t.id = m.thread_id '
@@ -2750,7 +3181,9 @@ class Store {
       'WHERE ${filter.where('messages')} GROUP BY category',
       filter.args,
     );
-    final Map<String, int> counts = <String, int>{for (final String c in kCategories) c: 0};
+    final Map<String, int> counts = <String, int>{
+      for (final String c in kCategories) c: 0,
+    };
     for (final Map<String, Object?> row in rows) {
       final String? key = row['category'] as String?;
       if (key == null) continue;
@@ -2813,7 +3246,10 @@ class Store {
     await _db.transaction((sql.Transaction txn) async {
       // Chunked so a large reconcile cannot blow SQLite's variable limit.
       for (int i = 0; i < gone.length; i += 400) {
-        final List<Object?> chunk = gone.sublist(i, i + 400 > gone.length ? gone.length : i + 400);
+        final List<Object?> chunk = gone.sublist(
+          i,
+          i + 400 > gone.length ? gone.length : i + 400,
+        );
         final String marks = List<String>.filled(chunk.length, '?').join(',');
         await txn.rawUpdate(
           'UPDATE messages SET deleted = 1 WHERE id IN ($marks)',
@@ -2853,7 +3289,8 @@ class Store {
 
   /// The rank inputs for one message, for the "why is this here" panel.
   Future<RankSignals?> signalsFor(int messageId) async {
-    final List<Map<String, Object?>> rows = await _db.rawQuery('''
+    final List<Map<String, Object?>> rows = await _db.rawQuery(
+      '''
       SELECT m.*,
              (SELECT MIN(c.expires_at) FROM codes c
                WHERE c.message_id = m.id AND c.used = 0) AS next_code_expiry,
@@ -2866,7 +3303,9 @@ class Store {
         FROM messages m
        WHERE m.id = ? AND ${_Live.whereOn('m')}
        LIMIT 1
-    ''', <Object?>[DateTime.now().millisecondsSinceEpoch, messageId]);
+    ''',
+      <Object?>[DateTime.now().millisecondsSinceEpoch, messageId],
+    );
     if (rows.isEmpty) return null;
     return _signalsFromRow(rows.first);
   }
@@ -2880,10 +3319,13 @@ class Store {
       starred: ((row['starred'] as num?)?.toInt() ?? 0) == 1,
       category: (row['category'] as String?) ?? 'personal',
       codeExpiresAt: (row['next_code_expiry'] as num?)?.toInt(),
-      codeUsed: ((row['live_codes'] as num?)?.toInt() ?? 0) == 0 && row['next_code_expiry'] != null,
+      codeUsed:
+          ((row['live_codes'] as num?)?.toInt() ?? 0) == 0 &&
+          row['next_code_expiry'] != null,
       reminderDueAt: (row['next_due_at'] as num?)?.toInt(),
       reminderPending: row['next_due_at'] != null,
-      parcelOutForDelivery: (row['parcel_status'] as String?) == 'out_for_delivery',
+      parcelOutForDelivery:
+          (row['parcel_status'] as String?) == 'out_for_delivery',
     );
   }
 
@@ -2924,9 +3366,13 @@ class Store {
   /// app there is no difference at all. Listing the real `notify_at` values lets the
   /// owner check the app's work against their own memory, and an empty list means
   /// nothing will ring tonight, which is worth knowing before it happens.
-  Future<List<Map<String, Object?>>> nextAlarms({int limit = 3, int? nowMs}) async {
+  Future<List<Map<String, Object?>>> nextAlarms({
+    int limit = 3,
+    int? nowMs,
+  }) async {
     final int now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
-    return _db.rawQuery('''
+    return _db.rawQuery(
+      '''
       SELECT r.id, r.kind, r.title, r.notify_at, r.due_at, r.amount
         FROM reminders r
         LEFT JOIN messages m ON m.id = r.message_id
@@ -2937,7 +3383,9 @@ class Store {
          AND (r.message_id = 0 OR (m.deleted = 0 AND m.blocked = 0))
        ORDER BY r.notify_at ASC
        LIMIT ?
-    ''', <Object?>[now, limit]);
+    ''',
+      <Object?>[now, limit],
+    );
   }
 
   /// Journeys that have not happened yet, soonest first.
@@ -2949,8 +3397,11 @@ class Store {
   /// [reminders]: the banner is a card pointing at that message, and the owner hid
   /// it. This was the one read the hide cascade missed — a flight the user had
   /// hidden kept a boarding banner at the top of the inbox.
-  Future<List<Map<String, Object?>>> upcomingTravel({required int nowMs}) async {
-    return _db.rawQuery('''
+  Future<List<Map<String, Object?>>> upcomingTravel({
+    required int nowMs,
+  }) async {
+    return _db.rawQuery(
+      '''
       SELECT r.*, m.id AS message_id_ref, m.sender AS sender, m.body AS body,
              m.received_at AS received_at
         FROM reminders r
@@ -2962,18 +3413,23 @@ class Store {
          AND ${_Live.whereOn('m')}
        ORDER BY r.due_at ASC
        LIMIT 2
-    ''', <Object?>[nowMs - 6 * 3600000]);
+    ''',
+      <Object?>[nowMs - 6 * 3600000],
+    );
   }
 
   Future<List<Map<String, Object?>>> activeCodes({required int nowMs}) async {
-    return _db.rawQuery('''
+    return _db.rawQuery(
+      '''
       SELECT c.*, m.sender AS sender, m.body AS body, m.received_at AS received_at
         FROM codes c
         JOIN messages m ON m.id = c.message_id
        WHERE c.used = 0 AND c.expires_at IS NOT NULL AND c.expires_at > ?
          AND m.deleted = 0 AND m.blocked = 0
        ORDER BY c.expires_at ASC
-    ''', <Object?>[nowMs]);
+    ''',
+      <Object?>[nowMs],
+    );
   }
 
   /// Codes worth raising a notification for: about to expire, newest sweep first.
@@ -2992,7 +3448,8 @@ class Store {
     int windowMs = kOtpNotifyWindowMs,
     int limit = 3,
   }) async {
-    return _db.rawQuery('''
+    return _db.rawQuery(
+      '''
       SELECT c.*, m.sender AS sender, m.body AS body, m.received_at AS received_at
         FROM codes c
         JOIN messages m ON m.id = c.message_id
@@ -3003,7 +3460,9 @@ class Store {
          AND m.deleted = 0 AND m.blocked = 0
        ORDER BY c.expires_at ASC, c.id ASC
        LIMIT ?
-    ''', <Object?>[nowMs, nowMs, windowMs, limit]);
+    ''',
+      <Object?>[nowMs, nowMs, windowMs, limit],
+    );
   }
 
   /// Totals for the Money tab.
@@ -3021,10 +3480,13 @@ class Store {
     // makes the passbook unfixable.
     final String live = _Live.whereOn('m');
     final String where = sinceMs != null
-        ? 'WHERE t.occurred_at >= ? AND $live'
-        : 'WHERE $live';
-    final List<Object?> args = sinceMs != null ? <Object?>[sinceMs] : <Object?>[];
-    final List<Map<String, Object?>> rows = await _db.rawQuery('''
+        ? 'WHERE t.occurred_at >= ? AND $live AND $_kTxnLive'
+        : 'WHERE $live AND $_kTxnLive';
+    final List<Object?> args = sinceMs != null
+        ? <Object?>[sinceMs]
+        : <Object?>[];
+    final List<Map<String, Object?>> rows = await _db.rawQuery(
+      '''
       SELECT             COALESCE(SUM(CASE WHEN t.direction = 'debit' AND t.kind = 'spend' THEN t.amount END), 0) AS debit,
              COALESCE(SUM(CASE WHEN t.direction = 'credit' THEN t.amount END), 0) AS credit,
              -- The breakdown is read straight off `card_payments` — the table that has
@@ -3068,7 +3530,9 @@ class Store {
         FROM transactions t
         JOIN messages m ON m.id = t.message_id
        $where
-    ''', <Object?>[...args, sinceMs, sinceMs]);
+    ''',
+      <Object?>[...args, sinceMs, sinceMs],
+    );
     final Map<String, Object?> row = rows.first;
     final double debit = (row['debit'] as num?)?.toDouble() ?? 0;
     final double credit = (row['credit'] as num?)?.toDouble() ?? 0;
@@ -3080,7 +3544,8 @@ class Store {
       'withdrawals': (row['withdrawals'] as num?)?.toDouble() ?? 0,
       'net': credit - debit,
       'cash_net': (row['cash_net'] as num?)?.toDouble() ?? 0,
-      'count': ((row['count'] as num?)?.toInt() ?? 0) +
+      'count':
+          ((row['count'] as num?)?.toInt() ?? 0) +
           ((row['card_payment_count'] as num?)?.toInt() ?? 0),
     };
   }
@@ -3094,14 +3559,18 @@ class Store {
   /// The bucketing happens in Dart, over rows the query has already narrowed by
   /// the window, because SQLite does not know the phone's zone.
   Future<List<Map<String, Object?>>> spendByDay({required int sinceMs}) async {
-    final List<Map<String, Object?>> rows = await _db.rawQuery('''
+    final List<Map<String, Object?>> rows = await _db.rawQuery(
+      '''
       SELECT t.occurred_at AS occurred_at, t.amount AS amount
         FROM transactions t
         JOIN messages m ON m.id = t.message_id
        WHERE t.kind = 'spend' AND t.occurred_at >= ?
+         AND $_kTxnLive
          AND ${_Live.whereOn('m')}
        ORDER BY t.occurred_at ASC
-    ''', <Object?>[sinceMs]);
+    ''',
+      <Object?>[sinceMs],
+    );
     final Map<int, double> amountByDay = <int, double>{};
     final Map<int, int> countByDay = <int, int>{};
     for (final Map<String, Object?> row in rows) {
@@ -3122,44 +3591,65 @@ class Store {
     ];
   }
 
-  /// The account balance named in the most recent message that reported one.
-  ///
-  /// "Avl Bal" is the number people actually scan for in a bank SMS, and the
-  /// schema has carried it since version 1 without any screen reading it.
-  Future<Map<String, Object?>> latestBalance() async {
-    final List<Map<String, Object?>> rows = await _db.rawQuery('''
-      SELECT t.balance, t.account, t.occurred_at, t.merchant, t.instrument
-        FROM transactions t
-        JOIN messages m ON m.id = t.message_id
-       WHERE t.balance IS NOT NULL
-         AND ${_Live.whereOn('m')}
-       ORDER BY t.occurred_at DESC, t.id DESC
-       LIMIT 1
-    ''');
-    return rows.isEmpty ? <String, Object?>{} : rows.first;
+  /// Debits grouped by local calendar month from [sinceMs] on, oldest first.
+  Future<List<Map<String, Object?>>> spendByMonth({required int sinceMs}) async {
+    final List<Map<String, Object?>> dayRows =
+        await spendByDay(sinceMs: sinceMs);
+    final Map<int, double> amount = <int, double>{};
+    final Map<int, int> count = <int, int>{};
+    for (final Map<String, Object?> row in dayRows) {
+      final int d = (row['day'] as num?)?.toInt() ?? 0;
+      final DateTime dt = DateTime.fromMillisecondsSinceEpoch(d);
+      final int key = DateTime(dt.year, dt.month, 1).millisecondsSinceEpoch;
+      amount[key] = (amount[key] ?? 0) + ((row['amount'] as num?) ?? 0).toDouble();
+      count[key] = (count[key] ?? 0) + ((row['count'] as num?) ?? 0).toInt();
+    }
+    final List<int> keys = amount.keys.toList()..sort();
+    return <Map<String, Object?>>[
+      for (final int k in keys)
+        <String, Object?>{'day': k, 'amount': amount[k], 'count': count[k]},
+    ];
+  }
+
+  /// Spending movements between two instants, for a month drill-down.
+  Future<List<Map<String, Object?>>> spendBetween({
+    required int startMs,
+    required int endMs,
+  }) async {
+    return _db.rawQuery(
+      'SELECT t.*, m.id AS message_id_ref, m.sender AS sender, m.body AS body,'
+      '       m.received_at AS received_at, m.category AS message_category,'
+      '       m.starred AS starred, m.thread_id AS thread_id'
+      "  FROM transactions t JOIN messages m ON m.id = t.message_id"
+      " WHERE t.kind = 'spend' AND t.occurred_at >= ? AND t.occurred_at < ?"
+      '   AND ${_Live.whereOn('m')} AND $_kTxnLive'
+      ' ORDER BY t.occurred_at DESC, t.id DESC',
+      <Object?>[startMs, endMs],
+    );
   }
 
   /// Every account's newest balance, one row each.
   ///
-  /// `latestBalance()` answered "what is my balance?" with whichever message
-  /// spoke last, so a savings account and a credit card took turns filling the
-  /// same tile. The owner holds several accounts; grouped by the account the
-  /// message named, each keeps its own figure.
+  /// One account keeps its own latest balance; `latestBalance()` used to answer
+  /// with whichever message spoke last, so a savings account and a credit card
+  /// took turns filling the same tile. Grouped by the account the message named,
+  /// each keeps its own figure.
   ///
   /// Card limits are deliberately excluded: an available limit is credit, not
   /// money you have, and cards have their own section.
   Future<List<Map<String, Object?>>> latestBalances({int limit = 8}) async {
-    // `label` is the whole point of the row: "Kotak ••1547", not "XX1547". The
-    // bank is stored per transaction at ingest, and the tail comes from `account`;
-    // the pair is assembled here so the one place that draws an account line and
-    // the one place that labels it cannot drift apart.
-    return _db.rawQuery('''
+    // `label` is either the owner's custom name or derived: "Kotak ••1547".
+    // The bank is stored per transaction at ingest, and the tail comes from
+    // `account`; the pair is assembled here so the one place that draws an
+    // account line and the one place that labels it cannot drift apart.
+    final List<Map<String, Object?>> rows = await _db.rawQuery('''
       SELECT t.account, t.balance, t.occurred_at, t.instrument, t.merchant,
              t.bank, t.id AS txn_id
         FROM transactions t
         JOIN messages m ON m.id = t.message_id
        WHERE t.balance IS NOT NULL
          AND COALESCE(t.instrument, '') <> 'credit_card'
+         AND $_kTxnLive
          AND ${_Live.whereOn('m')}
          AND t.id = (
            SELECT t2.id FROM transactions t2
@@ -3167,26 +3657,66 @@ class Store {
             WHERE COALESCE(t2.account, '') = COALESCE(t.account, '')
               AND t2.balance IS NOT NULL
               AND COALESCE(t2.instrument, '') <> 'credit_card'
+              AND COALESCE(t2.excluded, 0) = 0
               AND ${_Live.whereOn('m2')}
             ORDER BY t2.occurred_at DESC, t2.id DESC LIMIT 1
          )
        ORDER BY t.occurred_at DESC
        LIMIT ?
-    ''', <Object?>[limit]).then((List<Map<String, Object?>> rows) {
-      // `label` is derived, not stored: a stored label would be a second copy of
-      // the rule and the first place to go stale. The rows sqflite hands back are
-      // read-only maps, so each one is copied rather than written through.
-      return <Map<String, Object?>>[
-        for (final Map<String, Object?> row in rows)
-          <String, Object?>{
-            ...row,
-            'label': accountLabel(
-              bank: row['bank'] as String?,
-              tail: row['account'] as String?,
-            ),
-          },
-      ];
-    });
+    ''', <Object?>[limit * 3]);
+    final Map<String, String> custom = await accountLabels();
+    // One row per account identity, not per spelling: "XX1234" and "1234" are
+    // the same account. The newest balance wins.
+    final Map<String, Map<String, Object?>> unique = <String, Map<String, Object?>>{};
+    for (final Map<String, Object?> row in rows) {
+      final String key = accountKeyOf(
+        bank: row['bank'] as String?,
+        tail: row['account'] as String?,
+        instrument: row['instrument'] as String?,
+      );
+      if (unique.containsKey(key)) continue;
+      final String fallback =
+          accountLabel(bank: row['bank'] as String?, tail: row['account'] as String?);
+      unique[key] = <String, Object?>{
+        ...row,
+        'account_key': key,
+        'default_label': fallback,
+        'label': (custom[key]?.trim().isNotEmpty ?? false) ? custom[key] : fallback,
+      };
+      if (unique.length >= limit) break;
+    }
+    return unique.values.toList(growable: false);
+  }
+
+  /// Custom names the owner gave accounts, keyed by [accountKeyOf].
+  Future<Map<String, String>> accountLabels() async {
+    final List<Map<String, Object?>> rows = await _db.query(
+      'account_labels',
+      columns: <String>['account_key', 'label'],
+    );
+    return <String, String>{
+      for (final Map<String, Object?> r in rows)
+        '${r['account_key']}': '${r['label']}',
+    };
+  }
+
+  /// Rename an account for display; an empty name restores the derived label.
+  Future<void> setAccountLabel(String key, String label) async {
+    final String trimmed = label.trim();
+    if (trimmed.isEmpty) {
+      await _db.delete('account_labels',
+          where: 'account_key = ?', whereArgs: <Object?>[key]);
+      return;
+    }
+    await _db.insert(
+      'account_labels',
+      <String, Object?>{
+        'account_key': key,
+        'label': trimmed,
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+      },
+      conflictAlgorithm: sql.ConflictAlgorithm.replace,
+    );
   }
 
   /// Every message from one sender, oldest first — a conversation.
@@ -3354,7 +3884,10 @@ class Store {
           final int phantomId = (adopt['id']! as num).toInt();
           await db.update(
             'cards',
-            <String, Object?>{'last4': card.last4, if (card.label != null) 'label': card.label},
+            <String, Object?>{
+              'last4': card.last4,
+              if (card.label != null) 'label': card.label,
+            },
             where: 'id = ?',
             whereArgs: <Object?>[phantomId],
           );
@@ -3431,12 +3964,15 @@ class Store {
     // size — and, on the same row, how one card's payments came to be charged
     // against another card's bill.
     if (!namedCard) {
-      final List<Map<String, Object?>> twin = await db.rawQuery('''
+      final List<Map<String, Object?>> twin = await db.rawQuery(
+        '''
         SELECT 1 FROM card_bills b JOIN cards c ON c.id = b.card_id
          WHERE c.issuer = ? AND COALESCE(c.last4, '') <> ''
            AND b.cycle_key = ? AND ABS(b.due_amount - ?) < 0.005
          LIMIT 1
-      ''', <Object?>[bill.card.issuer, cycle, bill.dueAmount]);
+      ''',
+        <Object?>[bill.card.issuer, cycle, bill.dueAmount],
+      );
       if (twin.isNotEmpty) return false;
     }
 
@@ -3487,7 +4023,8 @@ class Store {
     // numberless ₹95,818.62 restatement, so the 2000 bill vanished from 2000 and
     // the 5005 payment had no ₹95,818.62 to clear.
     if (!namedCard) {
-      final int? incumbentMessage = (existing.first['message_id'] as num?)?.toInt();
+      final int? incumbentMessage = (existing.first['message_id'] as num?)
+          ?.toInt();
       if (!await _messageNamesNoCard(db, incumbentMessage)) {
         // The row belongs to a named card's bill; a numberless echo is not its
         // correction.
@@ -3731,7 +4268,10 @@ class Store {
           if (was == null) continue;
           if (!sameAccountAs(row)) continue;
           final double? expected = walk.balanceAt(
-              from: (row['paid_at']! as num).toInt(), to: paidAt, was: was);
+            from: (row['paid_at']! as num).toInt(),
+            to: paidAt,
+            was: was,
+          );
           if (expected == null || !sameMoney(expected, balanceAfter)) continue;
           // ₹6,000 that came back is ₹6,000 that went out again, whether or not the
           // refund named the account it landed in — "credited to your account" names
@@ -3882,7 +4422,8 @@ class Store {
       }
     } else if (candidates.isNotEmpty &&
         candidates.every(
-            (Map<String, Object?> r) => r['printed_balance'] == null)) {
+          (Map<String, Object?> r) => r['printed_balance'] == null,
+        )) {
       // 4. Every sighting so far is an echo with no number — the issuer's batch
       //    landed first. This debit is that movement's first account-side sighting,
       //    so it folds in and leaves its balance behind for the next one to be
@@ -3897,7 +4438,9 @@ class Store {
       final int windowMs = await _paymentMatchWindowMs(db, cardId: cardId);
       Map<String, Object?>? waiting;
       for (final Map<String, Object?> row in candidates) {
-        if ((paidAt - (row['paid_at']! as num).toInt()).abs() > windowMs) continue;
+        if ((paidAt - (row['paid_at']! as num).toInt()).abs() > windowMs) {
+          continue;
+        }
         waiting = row;
         break;
       }
@@ -3933,6 +4476,10 @@ class Store {
       // when it moved. One payment, one cash row, wherever it was first seen.
       'cash_at': paidAt,
       'cash_message_id': null,
+      // The movement this row belongs to, written once and kept when the other
+      // side of the movement folds in. Readers trust this decision instead of
+      // guessing identity from an amount and a window ([_kPaymentOwnsCash]).
+      'movement_id': 'mv_${cardId}_${paidAt}_${messageId ?? 'manual'}',
     });
     await _ownPaymentCash(
       db,
@@ -3972,7 +4519,8 @@ class Store {
       // A row created by an echo has no number yet, so the echo's is better than
       // nothing and is stored; the account's own sighting replaces it when it lands.
       final bool keepOwnerNumber = accountSide;
-      if (keepOwnerNumber || !(await _hasAccountSidedBalance(db, rowId: rowId))) {
+      if (keepOwnerNumber ||
+          !(await _hasAccountSidedBalance(db, rowId: rowId))) {
         values['balance'] = balance;
         if (balanceAccount != null && accountSide) {
           values['balance_account'] = balanceAccount;
@@ -4038,7 +4586,9 @@ class Store {
   }) {
     for (final Map<String, Object?> row in candidates) {
       if (row['cash_message_id'] == null && row['message_id'] != null) continue;
-      if ((paidAt - (row['paid_at']! as num).toInt()).abs() > windowMs) continue;
+      if ((paidAt - (row['paid_at']! as num).toInt()).abs() > windowMs) {
+        continue;
+      }
       return row;
     }
     return null;
@@ -4058,7 +4608,9 @@ class Store {
   }) {
     for (final Map<String, Object?> row in candidates) {
       if (row['cash_message_id'] != null) continue;
-      if ((paidAt - (row['paid_at']! as num).toInt()).abs() > windowMs) continue;
+      if ((paidAt - (row['paid_at']! as num).toInt()).abs() > windowMs) {
+        continue;
+      }
       return row;
     }
     return null;
@@ -4172,8 +4724,9 @@ class Store {
       whereArgs: <Object?>[rowId],
       limit: 1,
     );
-    final int? owner =
-        rows.isEmpty ? null : (rows.first['cash_message_id'] as num?)?.toInt();
+    final int? owner = rows.isEmpty
+        ? null
+        : (rows.first['cash_message_id'] as num?)?.toInt();
 
     if (owner != null && owner != messageId) {
       // The money is already counted on the first account-side sighting. This one is
@@ -4238,7 +4791,7 @@ class Store {
       'SELECT t.occurred_at AS at, t.direction AS direction, t.amount AS amount '
       '  FROM transactions t JOIN messages m ON m.id = t.message_id '
       ' WHERE t.account = ? AND t.occurred_at >= ? AND t.occurred_at <= ? '
-      '   AND t.kind <> ? AND ${_Live.whereOn('m')} '
+      '   AND t.kind <> ? AND ${_Live.whereOn('m')} AND $_kTxnLive '
       ' ORDER BY t.occurred_at ASC, t.id ASC',
       <Object?>[
         account,
@@ -4393,6 +4946,132 @@ class Store {
     return (count: n, total: (rows.first['total'] as num?)?.toDouble() ?? 0);
   }
 
+  /// The numberless-card repayments one by one, so the owner can assign them.
+  ///
+  /// [unattributedPayments] answers "how much is invisible"; this is the list
+  /// behind the sentence, each row carrying its issuer and date so an assignment
+  /// can be made from evidence (the issuer's own card list) rather than a guess.
+  Future<List<Map<String, Object?>>> unattributedPaymentRows({
+    int limit = 300,
+  }) async {
+    return _db.rawQuery(
+      '''
+      SELECT p.*, c.issuer AS issuer, c.last4 AS last4, c.label AS label
+        FROM card_payments p JOIN cards c ON c.id = p.card_id
+       WHERE COALESCE(c.last4, '') = ''
+         AND ${_Live.childIsLive('p')}
+         AND ${_kPaymentOwnsCash('p')}
+       ORDER BY p.paid_at DESC, p.id DESC
+       LIMIT ?
+    ''',
+      <Object?>[limit],
+    );
+  }
+
+  /// Cards that carry a last four, for the "assign to" picker.
+  Future<List<Map<String, Object?>>> cardsWithTails() async {
+    return _db.rawQuery('''
+      SELECT id, issuer, last4, label
+        FROM cards
+       WHERE COALESCE(last4, '') <> ''
+       ORDER BY issuer COLLATE NOCASE, last4 COLLATE NOCASE
+    ''');
+  }
+
+  /// Move a numberless repayment onto a real card the owner chose.
+  ///
+  /// The payment's own amount and date are untouched; the cycle is re-filed
+  /// against the target card's bill nearest that date. The row is marked
+  /// `manual = 1` and its dedupe key includes its id, so a later repair cannot
+  /// move it back or collide with a payment the target card already holds.
+  Future<bool> assignCardPayment(int paymentId, int cardId) async {
+    final List<Map<String, Object?>> payments = await _db.query(
+      'card_payments',
+      columns: <String>['id', 'amount', 'paid_at', 'message_id', 'movement_id'],
+      where: 'id = ?',
+      whereArgs: <Object?>[paymentId],
+      limit: 1,
+    );
+    if (payments.isEmpty) return false;
+    final List<Map<String, Object?>> cards = await _db.query(
+      'cards',
+      columns: <String>['id', 'last4'],
+      where: "id = ? AND COALESCE(last4, '') <> ''",
+      whereArgs: <Object?>[cardId],
+      limit: 1,
+    );
+    if (cards.isEmpty) return false;
+    final Map<String, Object?> p = payments.first;
+    final double amount = (p['amount'] as num).toDouble();
+    final int paidAt = (p['paid_at'] as num).toInt();
+    final int? messageId = (p['message_id'] as num?)?.toInt();
+    final String cycle = await _paymentCycleFor(_db, cardId, paidAt);
+    final String key =
+        'assigned_${paymentId}_${paymentKeyOf(cardId, amount, paidAt, messageId)}';
+    final String movement =
+        (p['movement_id'] as String?) ?? 'mv_legacy_$paymentId';
+    final int changed = await _db.update(
+      'card_payments',
+      <String, Object?>{
+        'card_id': cardId,
+        'cycle_key': cycle,
+        'dedupe_key': key,
+        'manual': 1,
+        'movement_id': movement,
+      },
+      where: 'id = ?',
+      whereArgs: <Object?>[paymentId],
+    );
+    return changed > 0;
+  }
+
+  /// Record a manual settlement of a card cycle's remaining outstanding.
+  ///
+  /// Used when a bill was paid before SMSGrid saw the messages, or by a route
+  /// that sent no SMS. It inserts an ordinary `card_payments` row with
+  /// `source = 'manual'`, `message_id = NULL`, so every read (tile, hero, card
+  /// detail) counts it once and the audit trail says a person recorded it.
+  /// Returns the amount recorded, or null when there was nothing outstanding.
+  Future<double?> settleCardCycle(int cardId, String cycleKey) async {
+    final List<Map<String, Object?>> bills = await _db.rawQuery(
+      '''
+      SELECT b.due_amount AS due,
+             COALESCE((
+               SELECT SUM(p.amount) FROM card_payments p
+                WHERE p.card_id = b.card_id AND p.cycle_key = b.cycle_key
+                  AND ${_Live.childIsLive('p')}
+                  AND ${_kPaymentOwnsCash('p')}
+             ), 0) AS paid
+        FROM card_bills b
+       WHERE b.card_id = ? AND b.cycle_key = ? AND ${_Live.childIsLive('b')}
+       LIMIT 1
+    ''',
+      <Object?>[cardId, cycleKey],
+    );
+    if (bills.isEmpty) return null;
+    final double due = (bills.first['due'] as num).toDouble();
+    final double paid = (bills.first['paid'] as num).toDouble();
+    final double outstanding = due - paid;
+    if (outstanding <= 0.005) return null;
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    await _db.insert('card_payments', <String, Object?>{
+      'card_id': cardId,
+      'cycle_key': cycleKey,
+      'amount': outstanding,
+      'paid_at': now,
+      'source': 'manual',
+      'dedupe_key': 'manual_settle_${cardId}_${cycleKey}_$now',
+      'message_id': null,
+      'balance': null,
+      'balance_account': null,
+      'cash_at': now,
+      'cash_message_id': null,
+      'movement_id': 'mv_settle_${cardId}_${cycleKey}_$now',
+      'manual': 1,
+    });
+    return outstanding;
+  }
+
   /// Repayments for one cycle, for the card detail screen.
   ///
   /// This is the list the detail page draws and sums to decide whether a statement
@@ -4401,7 +5080,10 @@ class Store {
   /// [_kPaymentOwnsCash] guard, and the result was one screen contradicting itself:
   /// "OUTSTANDING ₹5,000" above a bill-history row marked "settled", with a list
   /// captioned "each counted once" drawing the same payment twice.
-  Future<List<Map<String, Object?>>> cardPaymentsFor(int cardId, String cycle) async {
+  Future<List<Map<String, Object?>>> cardPaymentsFor(
+    int cardId,
+    String cycle,
+  ) async {
     return _db.rawQuery(
       'SELECT p.* FROM card_payments p '
       'WHERE p.card_id = ? AND p.cycle_key = ? AND ${_Live.childIsLive('p')} '
@@ -4440,34 +5122,136 @@ class Store {
     return rows.isEmpty ? null : rows.first;
   }
 
-  /// The newest available limit for each card.
+  /// Change what a parsed transaction says, because the owner knows better.
   ///
-  /// A limit is not a balance, so it gets its own query and its own tile: a card
-  /// with ₹99,900 left of a ₹1,00,000 limit has not "got" ₹99,900.
-  Future<List<Map<String, Object?>>> cardLimits() async {
-    return _db.rawQuery('''
-      SELECT t.account, t.available_limit, t.occurred_at, t.due_amount
+  /// The row is marked `manual = 1`: the migration repair re-derives rows from
+  /// the SMS, and without the marker an upgrade would silently overwrite the
+  /// correction. The source message is never touched.
+  Future<bool> updateTransaction(
+    int id, {
+    String? category,
+    String? merchant,
+    String? kind,
+  }) async {
+    final Map<String, Object?> values = <String, Object?>{
+      'category': ?category,
+      'merchant': ?merchant,
+      'kind': ?kind,
+    };
+    if (values.isEmpty) return false;
+    values['manual'] = 1;
+    final int changed = await _db.update(
+      'transactions',
+      values,
+      where: 'id = ?',
+      whereArgs: <Object?>[id],
+    );
+    return changed > 0;
+  }
+
+  /// Remove a transaction from every total and list, reversibly.
+  ///
+  /// `excluded = 1` rather than DELETE: the source SMS stays, the parser's row
+  /// stays as evidence, and Undo is one UPDATE.
+  Future<bool> setTransactionExcluded(int id, bool excluded) async {
+    final int changed = await _db.update(
+      'transactions',
+      <String, Object?>{'excluded': excluded ? 1 : 0},
+      where: 'id = ?',
+      whereArgs: <Object?>[id],
+    );
+    return changed > 0;
+  }
+
+  /// Teach the category for every future transaction from [merchant].
+  Future<void> learnMerchantCategory(String merchant, String category) async {
+    final String key = merchantKeyOf(merchant);
+    if (key.isEmpty) return;
+    await _db.insert('merchant_rules', <String, Object?>{
+      'merchant_key': key,
+      'category': category,
+      'created_at': DateTime.now().millisecondsSinceEpoch,
+    }, conflictAlgorithm: sql.ConflictAlgorithm.replace);
+  }
+
+  Future<void> forgetMerchantCategory(String merchant) async {
+    await _db.delete(
+      'merchant_rules',
+      where: 'merchant_key = ?',
+      whereArgs: <Object?>[merchantKeyOf(merchant)],
+    );
+  }
+
+  Future<List<Map<String, Object?>>> merchantRules() =>
+      _db.query('merchant_rules', orderBy: 'merchant_key ASC');
+
+  /// Every transaction as CSV, newest first, for a spreadsheet or a tax file.
+  ///
+  /// Built from the parsed rows, not the raw SMS: one row per movement the app
+  /// knows about, with the source sender so a figure can be traced back. Values
+  /// are RFC 4180 quoted, so a merchant containing a comma cannot shift columns.
+  Future<String> transactionsCsv({int? sinceMs}) async {
+    final List<Map<String, Object?>> rows = await _db.rawQuery(
+      '''
+      SELECT t.occurred_at, t.direction, t.kind, t.amount, t.currency,
+             t.merchant, t.category, t.account, t.bank, t.instrument,
+             t.balance, t.available_limit, t.due_amount, t.cash_flow,
+             m.sender AS source
         FROM transactions t
         JOIN messages m ON m.id = t.message_id
-       WHERE t.available_limit IS NOT NULL
-         AND ${_Live.whereOn('m')}
-         AND t.id = (
-           SELECT t2.id FROM transactions t2
-            JOIN messages m2 ON m2.id = t2.message_id
-            WHERE COALESCE(t2.account, '') = COALESCE(t.account, '')
-              AND t2.available_limit IS NOT NULL
-              AND ${_Live.whereOn('m2')}
-            ORDER BY t2.occurred_at DESC, t2.id DESC LIMIT 1
-         )
-       ORDER BY t.occurred_at DESC
-       LIMIT 6
-    ''');
+       WHERE ${_Live.whereOn('m')}
+         AND $_kTxnLive
+         AND (? IS NULL OR t.occurred_at >= ?)
+       ORDER BY t.occurred_at DESC, t.id DESC
+    ''',
+      <Object?>[sinceMs, sinceMs],
+    );
+    String esc(Object? v) {
+      final String s = v == null ? '' : '$v';
+      if (s.contains(RegExp(r'[",\r\n]'))) {
+        return '"${s.replaceAll('"', '""')}"';
+      }
+      return s;
+    }
+
+    final StringBuffer out = StringBuffer(
+      'date,direction,kind,amount,currency,merchant,category,account,bank,'
+      'instrument,balance,available_limit,due_amount,cash_flow,source\n',
+    );
+    for (final Map<String, Object?> r in rows) {
+      final int? at = (r['occurred_at'] as num?)?.toInt();
+      final String date = at == null
+          ? ''
+          : DateTime.fromMillisecondsSinceEpoch(at).toIso8601String();
+      out.writeln(
+        <String>[
+          date,
+          esc(r['direction']),
+          esc(r['kind']),
+          esc(r['amount']),
+          esc(r['currency']),
+          esc(r['merchant']),
+          esc(r['category']),
+          esc(r['account']),
+          esc(r['bank']),
+          esc(r['instrument']),
+          esc(r['balance']),
+          esc(r['available_limit']),
+          esc(r['due_amount']),
+          esc(r['cash_flow']),
+          esc(r['source']),
+        ].join(','),
+      );
+    }
+    return out.toString();
   }
 
   /// Debits grouped by spend category, for the breakdown strip.
   Future<List<Map<String, Object?>>> spendByCategory({int? sinceMs}) async {
     final String where = sinceMs != null ? 'AND t.occurred_at >= ?' : '';
-    final List<Object?> args = sinceMs != null ? <Object?>[sinceMs] : <Object?>[];
+    final List<Object?> args = sinceMs != null
+        ? <Object?>[sinceMs]
+        : <Object?>[];
     return _db.rawQuery('''
       SELECT COALESCE(t.category, 'other') AS name,
              COALESCE(SUM(t.amount), 0) AS amount,
@@ -4482,7 +5266,10 @@ class Store {
     ''', args);
   }
 
-  Future<List<Map<String, Object?>>> merchantSpend({int? sinceMs, int limit = 8}) async {
+  Future<List<Map<String, Object?>>> merchantSpend({
+    int? sinceMs,
+    int limit = 8,
+  }) async {
     final String where = sinceMs != null ? 'AND t.occurred_at >= ?' : '';
     final List<Object?> args = <Object?>[?sinceMs, limit];
     return _db.rawQuery('''
@@ -4554,6 +5341,7 @@ class Store {
     } else {
       // The Movements list draws card payments from the other table, below.
       conditions.add("t.kind <> 'card_payment'");
+      conditions.add(_kTxnLive);
     }
     conditions.add(_Live.whereOn('m'));
     final String where = 'WHERE ${conditions.join(' AND ')}';
@@ -4577,8 +5365,7 @@ class Store {
     // `card_payments` where one movement is one row. Merged and ordered here because
     // the two tables have no common sort, and re-capped so a busy month still opens
     // promptly — the list is a preview, and the caption says how many there are.
-    final List<Map<String, Object?>> others =
-        await _db.rawQuery(
+    final List<Map<String, Object?>> others = await _db.rawQuery(
       'SELECT t.*, m.id AS message_id_ref, m.sender AS sender, m.body AS body,'
       '       m.received_at AS received_at, m.category AS message_category,'
       '       m.starred AS starred, m.thread_id AS thread_id'
@@ -4586,17 +5373,20 @@ class Store {
       ' $where ORDER BY t.occurred_at DESC, t.id DESC LIMIT ?',
       <Object?>[...args, limit],
     );
-    final List<Map<String, Object?>> payments =
-        await _cardPaymentMovements(sinceMs: sinceMs, limit: limit);
-    final List<Map<String, Object?>> merged = <Map<String, Object?>>[
-      ...others,
-      ...payments,
-    ]..sort((Map<String, Object?> a, Map<String, Object?> b) {
-        final int atA = ((a['occurred_at'] as num?) ?? 0).toInt();
-        final int atB = ((b['occurred_at'] as num?) ?? 0).toInt();
-        if (atA != atB) return atB.compareTo(atA);
-        return ((b['id'] as num?) ?? 0).toInt().compareTo(((a['id'] as num?) ?? 0).toInt());
-      });
+    final List<Map<String, Object?>> payments = await _cardPaymentMovements(
+      sinceMs: sinceMs,
+      limit: limit,
+    );
+    final List<Map<String, Object?>> merged =
+        <Map<String, Object?>>[...others, ...payments]
+          ..sort((Map<String, Object?> a, Map<String, Object?> b) {
+            final int atA = ((a['occurred_at'] as num?) ?? 0).toInt();
+            final int atB = ((b['occurred_at'] as num?) ?? 0).toInt();
+            if (atA != atB) return atB.compareTo(atA);
+            return ((b['id'] as num?) ?? 0).toInt().compareTo(
+              ((a['id'] as num?) ?? 0).toInt(),
+            );
+          });
     return merged.length > limit ? merged.sublist(0, limit) : merged;
   }
 
@@ -4627,8 +5417,8 @@ class Store {
       );
     }
     final String where = sinceMs != null
-        ? 'WHERE t.kind = ? AND t.occurred_at >= ? AND ${_Live.whereOn('m')}'
-        : 'WHERE t.kind = ? AND ${_Live.whereOn('m')}';
+        ? 'WHERE t.kind = ? AND t.occurred_at >= ? AND ${_Live.whereOn('m')} AND $_kTxnLive'
+        : 'WHERE t.kind = ? AND ${_Live.whereOn('m')} AND $_kTxnLive';
     final List<Map<String, Object?>> rows = await _db.rawQuery(
       'SELECT COUNT(*) AS n, COALESCE(SUM(t.amount), 0) AS total'
       '  FROM transactions t JOIN messages m ON m.id = t.message_id'
@@ -4703,10 +5493,12 @@ class Store {
     int? sinceMs,
     int limit = 400,
   }) async {
-    if (kind == 'card_payment') return _cardPaymentMovements(sinceMs: sinceMs, limit: limit);
+    if (kind == 'card_payment') {
+      return _cardPaymentMovements(sinceMs: sinceMs, limit: limit);
+    }
     final String where = sinceMs != null
-        ? 'WHERE t.kind = ? AND t.occurred_at >= ? AND ${_Live.whereOn('m')}'
-        : 'WHERE t.kind = ? AND ${_Live.whereOn('m')}';
+        ? 'WHERE t.kind = ? AND t.occurred_at >= ? AND ${_Live.whereOn('m')} AND $_kTxnLive'
+        : 'WHERE t.kind = ? AND ${_Live.whereOn('m')} AND $_kTxnLive';
     return _db.rawQuery(
       'SELECT t.*, m.id AS message_id_ref, m.sender AS sender, m.body AS body,'
       '       m.received_at AS received_at, m.category AS category,'
@@ -4762,7 +5554,7 @@ class Store {
       '  FROM transactions t'
       '  JOIN messages m ON m.id = t.message_id'
       ' WHERE t.kind = \'spend\' AND t.occurred_at >= ? AND t.occurred_at < ?'
-      '   AND ${_Live.whereOn('m')}'
+      '   AND ${_Live.whereOn('m')} AND $_kTxnLive'
       ' ORDER BY t.occurred_at DESC, t.id DESC',
       <Object?>[dayStartMs, dayEndMs],
     );
@@ -4791,38 +5583,59 @@ class Store {
   /// Mark a parcel delivered by hand, for when the courier's last SMS never
   /// arrives. Resolves its reminder in the same breath.
   Future<void> setDeliveryDelivered(int id) async {
-    await _db.update('deliveries', <String, Object?>{'status': 'delivered'},
-        where: 'id = ?', whereArgs: <Object?>[id]);
+    await _db.update(
+      'deliveries',
+      <String, Object?>{'status': 'delivered'},
+      where: 'id = ?',
+      whereArgs: <Object?>[id],
+    );
     await resolveDeliveredParcels();
     await rerank();
   }
 
   Future<void> markCodeUsed(int id) async {
-    await _db.update('codes', <String, Object?>{'used': 1},
-        where: 'id = ?', whereArgs: <Object?>[id]);
+    await _db.update(
+      'codes',
+      <String, Object?>{'used': 1},
+      where: 'id = ?',
+      whereArgs: <Object?>[id],
+    );
     await rerank();
   }
 
   Future<void> markRead(int messageId, {bool read = true}) async {
-    await _db.update('messages', <String, Object?>{'read': read ? 1 : 0},
-        where: 'id = ?', whereArgs: <Object?>[messageId]);
+    await _db.update(
+      'messages',
+      <String, Object?>{'read': read ? 1 : 0},
+      where: 'id = ?',
+      whereArgs: <Object?>[messageId],
+    );
     await rerank();
   }
 
   Future<void> markAllRead([String? category]) async {
     if (category == null || category == 'all') {
-      await _db.rawUpdate('UPDATE messages SET read = 1 WHERE read = 0 AND deleted = 0');
+      await _db.rawUpdate(
+        'UPDATE messages SET read = 1 WHERE read = 0 AND deleted = 0',
+      );
     } else {
-      await _db.update('messages', <String, Object?>{'read': 1},
-          where: 'category = ? AND read = 0',
-          whereArgs: <Object?>[category]);
+      await _db.update(
+        'messages',
+        <String, Object?>{'read': 1},
+        where: 'category = ? AND read = 0',
+        whereArgs: <Object?>[category],
+      );
     }
     await rerank();
   }
 
   Future<void> setStarred(int messageId, bool starred) async {
-    await _db.update('messages', <String, Object?>{'starred': starred ? 1 : 0},
-        where: 'id = ?', whereArgs: <Object?>[messageId]);
+    await _db.update(
+      'messages',
+      <String, Object?>{'starred': starred ? 1 : 0},
+      where: 'id = ?',
+      whereArgs: <Object?>[messageId],
+    );
     await rerank();
   }
 
@@ -4841,7 +5654,9 @@ class Store {
     await _db.transaction((sql.Transaction txn) async {
       for (int i = 0; i < list.length; i += _idChunk) {
         final List<int> part = list.sublist(
-            i, i + _idChunk > list.length ? list.length : i + _idChunk);
+          i,
+          i + _idChunk > list.length ? list.length : i + _idChunk,
+        );
         await txn.rawUpdate(
           'UPDATE messages SET read = ? WHERE id IN (${_placeholders(part.length)})',
           <Object?>[read ? 1 : 0, ...part],
@@ -4857,7 +5672,9 @@ class Store {
     await _db.transaction((sql.Transaction txn) async {
       for (int i = 0; i < list.length; i += _idChunk) {
         final List<int> part = list.sublist(
-            i, i + _idChunk > list.length ? list.length : i + _idChunk);
+          i,
+          i + _idChunk > list.length ? list.length : i + _idChunk,
+        );
         await txn.rawUpdate(
           'UPDATE messages SET starred = ? WHERE id IN (${_placeholders(part.length)})',
           <Object?>[starred ? 1 : 0, ...part],
@@ -4876,7 +5693,9 @@ class Store {
     await _db.transaction((sql.Transaction txn) async {
       for (int i = 0; i < list.length; i += _idChunk) {
         final List<int> part = list.sublist(
-            i, i + _idChunk > list.length ? list.length : i + _idChunk);
+          i,
+          i + _idChunk > list.length ? list.length : i + _idChunk,
+        );
         touched += await txn.rawUpdate(
           'UPDATE messages SET deleted = 1 WHERE id IN (${_placeholders(part.length)})',
           <Object?>[...part],
@@ -4894,7 +5713,9 @@ class Store {
     final Set<int> out = <int>{};
     for (int i = 0; i < list.length; i += _idChunk) {
       final List<int> part = list.sublist(
-          i, i + _idChunk > list.length ? list.length : i + _idChunk);
+        i,
+        i + _idChunk > list.length ? list.length : i + _idChunk,
+      );
       final List<Map<String, Object?>> rows = await _db.rawQuery(
         'SELECT DISTINCT thread_id FROM messages '
         'WHERE id IN (${_placeholders(part.length)}) AND thread_id IS NOT NULL',
@@ -4912,18 +5733,38 @@ class Store {
       'reminders',
       <String, Object?>{
         'status': status,
-        'paid_at': status == 'pending' ? null : DateTime.now().millisecondsSinceEpoch,
+        'paid_at': status == 'pending'
+            ? null
+            : DateTime.now().millisecondsSinceEpoch,
       },
       where: 'id = ?',
       whereArgs: <Object?>[id],
     );
+    if (status != 'pending') {
+      final List<Map<String, Object?>> rows = await _db.query(
+        'reminders',
+        where: "id = ? AND recurrence = 'monthly'",
+        whereArgs: <Object?>[id],
+        limit: 1,
+      );
+      if (rows.isNotEmpty) {
+        await _spawnNextMonthly(
+          _db,
+          rows.first,
+          DateTime.now().millisecondsSinceEpoch,
+        );
+      }
+    }
     await rerank();
   }
 
-
   Future<void> setMessageCategory(int messageId, String category) async {
-    await _db.update('messages', <String, Object?>{'category': category, 'confidence': 1.0},
-        where: 'id = ?', whereArgs: <Object?>[messageId]);
+    await _db.update(
+      'messages',
+      <String, Object?>{'category': category, 'confidence': 1.0},
+      where: 'id = ?',
+      whereArgs: <Object?>[messageId],
+    );
     await rerank();
   }
 
@@ -4999,12 +5840,15 @@ class Store {
   /// it cannot match a different bank.
   static String senderRulePattern(String address) {
     final String trimmed = address.trim();
-    final RegExpMatch? dlt = RegExp(r'^([A-Za-z]{2})-([A-Za-z0-9]+)$').firstMatch(trimmed);
+    final RegExpMatch? dlt = RegExp(r'^([A-Za-z]{2})-([A-Za-z0-9]+)$')
+        .firstMatch(trimmed);
     if (dlt != null) {
       final String entity = dlt.group(2)!;
       // Drop the trailing character: operators append and drop one as they
       // provision a header, and the brand stem is the part that is stable.
-      final String stem = entity.length > 6 ? entity.substring(0, entity.length - 1) : entity;
+      final String stem = entity.length > 6
+          ? entity.substring(0, entity.length - 1)
+          : entity;
       // The two-letter operator prefix is optional, so the same brand is caught
       // whichever operator delivers it — and caught at all if it ever arrives bare.
       return '^(?:[A-Za-z]{2}-)?${RegExp.escape(stem)}';
@@ -5047,20 +5891,32 @@ class Store {
 
   /// Soft-delete one message. The row stays so a re-sync cannot resurrect it.
   Future<void> deleteMessage(int messageId) async {
-    await _db.update('messages', <String, Object?>{'deleted': 1},
-        where: 'id = ?', whereArgs: <Object?>[messageId]);
+    await _db.update(
+      'messages',
+      <String, Object?>{'deleted': 1},
+      where: 'id = ?',
+      whereArgs: <Object?>[messageId],
+    );
     await rerank();
   }
 
   Future<void> archiveThread(int threadId, {bool archived = true}) async {
-    await _db.update('threads', <String, Object?>{'archived': archived ? 1 : 0},
-        where: 'id = ?', whereArgs: <Object?>[threadId]);
+    await _db.update(
+      'threads',
+      <String, Object?>{'archived': archived ? 1 : 0},
+      where: 'id = ?',
+      whereArgs: <Object?>[threadId],
+    );
   }
 
   /// Mute: keep sorting it where it is, but stop it from becoming an alarm.
   Future<void> muteThread(int threadId, {bool muted = true}) async {
-    await _db.update('threads', <String, Object?>{'muted': muted ? 1 : 0},
-        where: 'id = ?', whereArgs: <Object?>[threadId]);
+    await _db.update(
+      'threads',
+      <String, Object?>{'muted': muted ? 1 : 0},
+      where: 'id = ?',
+      whereArgs: <Object?>[threadId],
+    );
   }
 
   /// Block: treat the sender as spam from now on and learn the rule that does it.
@@ -5077,12 +5933,22 @@ class Store {
         whereArgs: <Object?>[threadId],
         limit: 1,
       );
-      await txn.update('threads', <String, Object?>{'blocked': 1, 'category': 'spam'},
-          where: 'id = ?', whereArgs: <Object?>[threadId]);
-      await txn.update('messages', <String, Object?>{'blocked': 1, 'category': 'spam'},
-          where: 'thread_id = ?', whereArgs: <Object?>[threadId]);
+      await txn.update(
+        'threads',
+        <String, Object?>{'blocked': 1, 'category': 'spam'},
+        where: 'id = ?',
+        whereArgs: <Object?>[threadId],
+      );
+      await txn.update(
+        'messages',
+        <String, Object?>{'blocked': 1, 'category': 'spam'},
+        where: 'thread_id = ?',
+        whereArgs: <Object?>[threadId],
+      );
       if (rows.isNotEmpty) {
-        final String pattern = senderRulePattern(rows.first['address']! as String);
+        final String pattern = senderRulePattern(
+          rows.first['address']! as String,
+        );
         final List<Map<String, Object?>> dup = await txn.query(
           'user_rules',
           columns: <String>['id', 'source'],
@@ -5131,13 +5997,23 @@ class Store {
         whereArgs: <Object?>[threadId],
         limit: 1,
       );
-      await txn.update('threads', <String, Object?>{'blocked': 0},
-          where: 'id = ?', whereArgs: <Object?>[threadId]);
-      await txn.update('messages', <String, Object?>{'blocked': 0},
-          where: 'thread_id = ?', whereArgs: <Object?>[threadId]);
+      await txn.update(
+        'threads',
+        <String, Object?>{'blocked': 0},
+        where: 'id = ?',
+        whereArgs: <Object?>[threadId],
+      );
+      await txn.update(
+        'messages',
+        <String, Object?>{'blocked': 0},
+        where: 'thread_id = ?',
+        whereArgs: <Object?>[threadId],
+      );
       if (rows.isEmpty) return;
 
-      final String pattern = senderRulePattern(rows.first['address']! as String);
+      final String pattern = senderRulePattern(
+        rows.first['address']! as String,
+      );
       await txn.delete(
         'user_rules',
         where: 'kind = ? AND pattern = ? AND source = ?',
@@ -5153,10 +6029,15 @@ class Store {
         'WHERE thread_id = ? AND deleted = 0 GROUP BY category ORDER BY n DESC LIMIT 1',
         <Object?>[threadId],
       );
-      final String category =
-          counts.isEmpty ? 'personal' : (counts.first['category'] as String? ?? 'personal');
-      await txn.update('threads', <String, Object?>{'category': category},
-          where: 'id = ?', whereArgs: <Object?>[threadId]);
+      final String category = counts.isEmpty
+          ? 'personal'
+          : (counts.first['category'] as String? ?? 'personal');
+      await txn.update(
+        'threads',
+        <String, Object?>{'category': category},
+        where: 'id = ?',
+        whereArgs: <Object?>[threadId],
+      );
     });
     await rerank();
   }
@@ -5219,7 +6100,12 @@ class Store {
     if (muted != null) values['muted'] = muted ? 1 : 0;
     if (archived != null) values['archived'] = archived ? 1 : 0;
     if (values.isEmpty) return;
-    await _db.update('threads', values, where: 'id = ?', whereArgs: <Object?>[threadId]);
+    await _db.update(
+      'threads',
+      values,
+      where: 'id = ?',
+      whereArgs: <Object?>[threadId],
+    );
   }
 
   /// Remove only the seeded demo messages, leaving the user's own inbox alone.
@@ -5229,7 +6115,12 @@ class Store {
     );
     if (rows.isEmpty) return 0;
     await _db.transaction((sql.Transaction txn) async {
-      for (final String table in <String>['codes', 'transactions', 'reminders', 'deliveries']) {
+      for (final String table in <String>[
+        'codes',
+        'transactions',
+        'reminders',
+        'deliveries',
+      ]) {
         await txn.rawDelete(
           'DELETE FROM $table WHERE message_id IN '
           "(SELECT id FROM messages WHERE external_id LIKE 'demo\\_%' ESCAPE '\\')",
@@ -5264,6 +6155,8 @@ class Store {
     'card_bills',
     'card_payments',
     'user_rules',
+    'merchant_rules',
+    'account_labels',
   ];
 
   /// Settings worth carrying: preferences a person would notice losing, and
@@ -5288,7 +6181,8 @@ class Store {
     }
     final List<Map<String, Object?>> settings = await _db.query(
       'settings',
-      where: 'key IN (${List<String>.filled(kBackupSettingKeys.length, '?').join(',')})',
+      where:
+          'key IN (${List<String>.filled(kBackupSettingKeys.length, '?').join(',')})',
       whereArgs: kBackupSettingKeys,
     );
     return <String, Object?>{
@@ -5321,8 +6215,12 @@ class Store {
     Map<String, Object?> payload, {
     bool replaceAll = false,
   }) async {
-    final Map<String, Object?> tables = (payload['tables'] as Map<String, Object?>?) ?? const <String, Object?>{};
-    final Map<String, int> inserted = <String, int>{for (final String t in kBackupTables) t: 0};
+    final Map<String, Object?> tables =
+        (payload['tables'] as Map<String, Object?>?) ??
+        const <String, Object?>{};
+    final Map<String, int> inserted = <String, int>{
+      for (final String t in kBackupTables) t: 0,
+    };
 
     await _db.transaction<Map<String, int>>((sql.Transaction txn) async {
       if (replaceAll) {
@@ -5347,7 +6245,8 @@ class Store {
           limit: 1,
         );
         if (found.isNotEmpty) {
-          threadIdMap[(row['id']! as num).toInt()] = (found.first['id']! as num).toInt();
+          threadIdMap[(row['id']! as num).toInt()] = (found.first['id']! as num)
+              .toInt();
           continue;
         }
         final int newId = await txn.insert('threads', _withoutId(row));
@@ -5373,12 +6272,14 @@ class Store {
           // Already here — either from an earlier restore or because the device
           // still has the SMS. Either way the children below must point at the
           // row that exists, not the one in the file.
-          messageIdMap[(row['id']! as num).toInt()] = (found.first['id']! as num).toInt();
+          messageIdMap[(row['id']! as num).toInt()] =
+              (found.first['id']! as num).toInt();
           continue;
         }
         final Map<String, Object?> values = _withoutId(row);
         values['external_id'] = externalId;
-        final int? mappedThread = threadIdMap[(row['thread_id'] as num?)?.toInt() ?? -1];
+        final int? mappedThread =
+            threadIdMap[(row['thread_id'] as num?)?.toInt() ?? -1];
         if (mappedThread != null) values['thread_id'] = mappedThread;
         final int newId = await txn.insert('messages', values);
         messageIdMap[(row['id']! as num).toInt()] = newId;
@@ -5387,24 +6288,31 @@ class Store {
 
       // Entity tables: each carries a message_id that must be remapped, and each
       // has its own natural key so a second restore is a no-op.
-      for (final String table in <String>['codes', 'transactions', 'reminders', 'deliveries']) {
+      for (final String table in <String>[
+        'codes',
+        'transactions',
+        'reminders',
+        'deliveries',
+      ]) {
         for (final Map<String, Object?> row in _rowsOf(tables, table)) {
-          final int? newMessageId = messageIdMap[(row['message_id'] as num?)?.toInt() ?? -1];
+          final int? newMessageId =
+              messageIdMap[(row['message_id'] as num?)?.toInt() ?? -1];
           // A child whose message was not in the payload cannot be attached to
           // anything. Dropping it is the only honest option; inserting it against
           // a guessed message would put a bill on a stranger's SMS.
           if (newMessageId == null) continue;
-          final Map<String, Object?> values = _withoutId(row)..['message_id'] = newMessageId;
+          final Map<String, Object?> values = _withoutId(row)
+            ..['message_id'] = newMessageId;
           final String key = table == 'reminders'
               ? 'message_id = ? AND (fingerprint IS ? OR title IS ?)'
               : table == 'codes'
-                  ? 'message_id = ? AND code = ?'
-                  : 'message_id = ? AND id = id';
+              ? 'message_id = ? AND code = ?'
+              : 'message_id = ? AND id = id';
           final List<Object?> keyArgs = table == 'reminders'
               ? <Object?>[newMessageId, row['fingerprint'], row['title']]
               : table == 'codes'
-                  ? <Object?>[newMessageId, row['code']]
-                  : <Object?>[newMessageId];
+              ? <Object?>[newMessageId, row['code']]
+              : <Object?>[newMessageId];
           final List<Map<String, Object?>> found = await txn.query(
             table,
             columns: <String>['id'],
@@ -5428,7 +6336,8 @@ class Store {
           limit: 1,
         );
         if (found.isNotEmpty) {
-          cardIdMap[(row['id']! as num).toInt()] = (found.first['id']! as num).toInt();
+          cardIdMap[(row['id']! as num).toInt()] = (found.first['id']! as num)
+              .toInt();
           continue;
         }
         final int newId = await txn.insert('cards', _withoutId(row));
@@ -5438,10 +6347,13 @@ class Store {
 
       for (final String table in <String>['card_bills', 'card_payments']) {
         for (final Map<String, Object?> row in _rowsOf(tables, table)) {
-          final int? newCardId = cardIdMap[(row['card_id'] as num?)?.toInt() ?? -1];
+          final int? newCardId =
+              cardIdMap[(row['card_id'] as num?)?.toInt() ?? -1];
           if (newCardId == null) continue;
-          final Map<String, Object?> values = _withoutId(row)..['card_id'] = newCardId;
-          final int? newMessageId = messageIdMap[(row['message_id'] as num?)?.toInt() ?? -1];
+          final Map<String, Object?> values = _withoutId(row)
+            ..['card_id'] = newCardId;
+          final int? newMessageId =
+              messageIdMap[(row['message_id'] as num?)?.toInt() ?? -1];
           if (newMessageId != null) values['message_id'] = newMessageId;
           final List<Map<String, Object?>> found = await txn.query(
             table,
@@ -5474,10 +6386,47 @@ class Store {
         inserted['user_rules'] = inserted['user_rules']! + 1;
       }
 
+      for (final Map<String, Object?> row in _rowsOf(
+        tables,
+        'merchant_rules',
+      )) {
+        final String key = '${row['merchant_key'] ?? ''}';
+        if (key.isEmpty) continue;
+        final List<Map<String, Object?>> found = await txn.query(
+          'merchant_rules',
+          columns: <String>['merchant_key'],
+          where: 'merchant_key = ?',
+          whereArgs: <Object?>[key],
+          limit: 1,
+        );
+        if (found.isNotEmpty) continue;
+        await txn.insert('merchant_rules', row);
+        inserted['merchant_rules'] = (inserted['merchant_rules'] ?? 0) + 1;
+      }
+
+      for (final Map<String, Object?> row in _rowsOf(tables, 'account_labels')) {
+        final String key = '${row['account_key'] ?? ''}';
+        if (key.isEmpty) continue;
+        final List<Map<String, Object?>> found = await txn.query(
+          'account_labels',
+          columns: <String>['account_key'],
+          where: 'account_key = ?',
+          whereArgs: <Object?>[key],
+          limit: 1,
+        );
+        if (found.isNotEmpty) continue;
+        await txn.insert('account_labels', row);
+        inserted['account_labels'] = (inserted['account_labels'] ?? 0) + 1;
+      }
+
       for (final Map<String, Object?> row in _rowsOf(payload, 'settings')) {
         final String? key = row['key'] as String?;
         if (key == null || !kBackupSettingKeys.contains(key)) continue;
-        await txn.insert('settings', row, conflictAlgorithm: sql.ConflictAlgorithm.replace);
+        await txn.insert(
+          'settings',
+          row,
+          conflictAlgorithm: sql.ConflictAlgorithm.replace,
+        );
         inserted['settings'] = (inserted['settings'] ?? 0) + 1;
       }
 
@@ -5506,14 +6455,17 @@ class Store {
   /// How many messages a payload would add, for the "restore 1,204 messages?"
   /// preview that comes before anything is written.
   Future<int> previewRestore(Map<String, Object?> payload) async {
-    final List<Map<String, Object?>> rows =
-        _rowsOf((payload['tables'] as Map<String, Object?>?) ?? const <String, Object?>{}, 'messages');
+    final List<Map<String, Object?>> rows = _rowsOf(
+      (payload['tables'] as Map<String, Object?>?) ?? const <String, Object?>{},
+      'messages',
+    );
     int missing = 0;
     for (final Map<String, Object?> row in rows) {
       final List<Map<String, Object?>> found = await _db.query(
         'messages',
         columns: <String>['id'],
-        where: 'external_id = ? OR (sender = ? AND received_at = ? AND body = ?)',
+        where:
+            'external_id = ? OR (sender = ? AND received_at = ? AND body = ?)',
         whereArgs: <Object?>[
           'restored_${row['external_id'] ?? row['id']}',
           row['sender'],
@@ -5527,7 +6479,10 @@ class Store {
     return missing;
   }
 
-  static List<Map<String, Object?>> _rowsOf(Map<String, Object?> tables, String name) {
+  static List<Map<String, Object?>> _rowsOf(
+    Map<String, Object?> tables,
+    String name,
+  ) {
     final Object? raw = tables[name];
     if (raw is! List) return const <Map<String, Object?>>[];
     return <Map<String, Object?>>[
@@ -5571,7 +6526,9 @@ class Store {
     String appVersion = '',
     int iterations = kBackupIterations,
   }) async {
-    final Map<String, Object?> payload = await exportPayload(appVersion: appVersion);
+    final Map<String, Object?> payload = await exportPayload(
+      appVersion: appVersion,
+    );
     return BackupCodec.seal(payload, passphrase, iterations: iterations);
   }
 
@@ -5580,10 +6537,17 @@ class Store {
   /// This is what makes restore safe to offer: the owner sees "1,204 messages, 340
   /// payments" before a row is touched, and a wrong passphrase or a corrupt file
   /// fails here rather than half-way through an insert.
-  Future<BackupPreview> inspectBackup(Uint8List bytes, String passphrase) async {
-    final Map<String, Object?> payload = await BackupCodec.open(bytes, passphrase);
+  Future<BackupPreview> inspectBackup(
+    Uint8List bytes,
+    String passphrase,
+  ) async {
+    final Map<String, Object?> payload = await BackupCodec.open(
+      bytes,
+      passphrase,
+    );
     final Map<String, Object?> tables =
-        (payload['tables'] as Map<String, Object?>?) ?? const <String, Object?>{};
+        (payload['tables'] as Map<String, Object?>?) ??
+        const <String, Object?>{};
     int len(String name) {
       final Object? rows = tables[name];
       return rows is List ? rows.length : 0;
@@ -5609,7 +6573,10 @@ class Store {
     Map<String, Object?> payload, {
     bool replaceAll = false,
   }) async {
-    final Map<String, int> inserted = await restorePayload(payload, replaceAll: replaceAll);
+    final Map<String, int> inserted = await restorePayload(
+      payload,
+      replaceAll: replaceAll,
+    );
     await rerank();
     return inserted;
   }
@@ -5622,9 +6589,15 @@ class Store {
   Future<void> clearAll({bool includeRules = false}) async {
     await _db.transaction((sql.Transaction txn) async {
       final List<String> tables = <String>[
-        'codes', 'deliveries', 'reminders', 'transactions',
-        'card_payments', 'card_bills', 'cards',
-        'messages', 'threads',
+        'codes',
+        'deliveries',
+        'reminders',
+        'transactions',
+        'card_payments',
+        'card_bills',
+        'cards',
+        'messages',
+        'threads',
         if (includeRules) 'user_rules',
       ];
       for (final String table in tables) {
@@ -5733,7 +6706,8 @@ class _Live {
   /// The subquery carries the live conditions itself, so `message_id = 0` finds no
   /// row and is excluded — which is why callers that must keep manual rows use
   /// [orNoMessage] instead.
-  static String exists(String messageRef) => '''
+  static String exists(String messageRef) =>
+      '''
     EXISTS (SELECT 1 FROM messages __live
              WHERE __live.id = $messageRef
                AND __live.deleted = 0 AND __live.blocked = 0)''';
@@ -5753,7 +6727,8 @@ class _Live {
 
   /// The live condition written for a caller that joins `messages` itself under
   /// its own [alias], so every query can say "live" without a second join.
-  static String whereOn(String alias) => '$alias.deleted = 0 AND $alias.blocked = 0';
+  static String whereOn(String alias) =>
+      '$alias.deleted = 0 AND $alias.blocked = 0';
 }
 
 /// What a backup file holds, read before anything is written.
@@ -5795,12 +6770,20 @@ class _Filter {
     this.starred,
     this.search,
     this.archivedOnly = false,
+    this.sinceMs,
+    this.untilMs,
+    this.minAmount,
+    this.maxAmount,
   });
 
   final String? category;
   final bool? unread;
   final bool? starred;
   final String? search;
+  final int? sinceMs;
+  final int? untilMs;
+  final double? minAmount;
+  final double? maxAmount;
 
   /// True only for the Archived pill.
   ///
@@ -5822,26 +6805,53 @@ class _Filter {
     final String? q = search?.trim();
     if (q != null && q.isNotEmpty) {
       final String like = _like(q);
-      out..add(like)..add(like)..add(like);
+      out
+        ..add(like)
+        ..add(like)
+        ..add(like);
     }
+    if (sinceMs != null) out.add(sinceMs);
+    if (untilMs != null) out.add(untilMs);
+    if (minAmount != null) out.add(minAmount);
+    if (maxAmount != null) out.add(maxAmount);
     return out;
   }
 
   String where(String alias) {
-    final List<String> clauses = <String>['$alias.deleted = 0', '$alias.blocked = 0'];
+    final List<String> clauses = <String>[
+      '$alias.deleted = 0',
+      '$alias.blocked = 0',
+    ];
     // Archived is a thread flag, so the condition has to reach `threads` through
     // the message's own thread_id rather than through the caller's join: the
     // count query has no join at all, and the two must agree about the same list.
     final String archived =
         'EXISTS (SELECT 1 FROM threads __arch WHERE __arch.id = $alias.thread_id AND __arch.archived = 1)';
     clauses.add(archivedOnly ? archived : 'NOT $archived');
-    if (category != null && category != 'all') clauses.add('$alias.category = ?');
+    if (category != null && category != 'all') {
+      clauses.add('$alias.category = ?');
+    }
     if (unread == true) clauses.add('$alias.read = 0');
     if (starred == true) clauses.add('$alias.starred = 1');
     if (search != null && search!.trim().isNotEmpty) {
-      clauses.add('($alias.body LIKE ? ESCAPE \'\\\' OR $alias.sender LIKE ? ESCAPE \'\\\' '
-          'OR EXISTS (SELECT 1 FROM transactions t WHERE t.message_id = $alias.id '
-          'AND CAST(t.amount AS TEXT) LIKE ? ESCAPE \'\\\'))');
+      clauses.add(
+        '($alias.body LIKE ? ESCAPE \'\\\' OR $alias.sender LIKE ? ESCAPE \'\\\' '
+        'OR EXISTS (SELECT 1 FROM transactions t WHERE t.message_id = $alias.id '
+        'AND CAST(t.amount AS TEXT) LIKE ? ESCAPE \'\\\'))',
+      );
+    }
+    if (sinceMs != null) clauses.add('$alias.received_at >= ?');
+    if (untilMs != null) clauses.add('$alias.received_at < ?');
+    if (minAmount != null || maxAmount != null) {
+      final String amountWhere = <String>[
+        'tt.message_id = $alias.id',
+        'COALESCE(tt.excluded, 0) = 0',
+        if (minAmount != null) 'tt.amount >= ?',
+        if (maxAmount != null) 'tt.amount <= ?',
+      ].join(' AND ');
+      clauses.add(
+        'EXISTS (SELECT 1 FROM transactions tt WHERE $amountWhere)',
+      );
     }
     return clauses.join(' AND ');
   }

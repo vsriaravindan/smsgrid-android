@@ -40,11 +40,18 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         for ((sender, bodyBuilder) in bySender) {
             val body = bodyBuilder.toString()
             persist(context, sender, body, timestamp)
-            SmsBridge.deliver(id = "${sender}_$timestamp", address = sender, body = body, date = timestamp)
-            // As the default SMS app, the system's own notifier no longer exists,
-            // so if this does not notify then nothing does.
-            Notifier.message(context, sender, body, timestamp)
+            SmsBridge.deliver(
+                context = context,
+                id = "${sender}_$timestamp",
+                address = sender,
+                body = body,
+                date = timestamp,
+            )
         }
+        // As the default SMS app the system's own notifier no longer exists;
+        // Dart posts the alert after parsing the queued SMS (in a headless engine
+        // when the UI is closed, or from the foreground drain when it is open).
+        BackgroundIngest.schedule(context)
     }
 
     /** Write the message into the system SMS store, as the default handler must. */

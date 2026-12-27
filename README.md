@@ -33,6 +33,54 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.10.0
+
+**Money rows are the owner's, not only the parser's.** Tap the pencil on any
+movement to change its category, merchant or kind (for example mark it a
+transfer), optionally remember that category for future transactions from the
+same merchant, or remove the row from every total with Undo. The source SMS is
+never edited.
+
+**Card money has an explicit identity.** Every new repayment row stores a
+`movement_id`; the reader trusts that identity instead of guessing from an amount
+twin, so two real payments of the same size both count. Unmatched numberless
+repayments are now listed one by one under Cards with an "Assign to card" action,
+and a statement can be marked settled by hand (recorded as a manual payment with
+an audit trail) when it was paid before SMSGrid saw an SMS.
+
+**Background ingest.** Incoming SMS is persisted in a native queue and, when the
+app is not on screen, parsed by a headless Flutter engine: OTP notifications,
+message notifications, reminder alarms and the OTP widget update on arrival
+instead of waiting for the next app open.
+
+**Reminders.** Choose 1 hour / 3 hours / 1 day / 3 days before due per reminder,
+repeat monthly, and use Done / Snooze 1 day actions directly on the reminder
+notification. Finished monthly reminders spawn their next occurrence once.
+
+**Backup and privacy.** Settings shows when the last encrypted backup was made
+(never / N days ago) and warns after 14 days; a successful export arms a
+two-week local reminder; the passphrase field shows a strength hint. The default
+SMS app flow now states before switching — both at launch and in Settings — that
+picture messages (MMS) are not saved, instead of only notifying after one is lost.
+
+**Search, labels and exports.** Inbox filters cover date windows and amount
+ranges. Account labels take the bank name from the message body when the sender
+brand is unknown, merge spelling variants, and can be renamed. Dual-SIM messages
+carry SIM 1 / SIM 2 labels from the provider's subscription id. Spending gets a
+month-by-month "This year" view, transactions export to CSV, and a home-screen
+widget shows the live one-time code.
+
+### Honest limits of 1.10.0
+
+- MMS is still not fetched or saved; the app now warns clearly before the role
+  switch and notifies if one arrives.
+- Emulator verification lives in `.github/workflows/android-e2e.yml` (API 34
+  Pixel 6) and must be green on the pushed commit before release; local builds
+  on this headless machine still rely on unit/widget/golden tests and Robolectric.
+- The headless background engine cannot be observed on a physical phone here;
+  its Dart logic is unit-tested and its Kotlin side is Robolectric-tested, and the
+  native fallback posts a raw notification if the engine fails.
+
 ## What changed in 1.2.0
 
 **Money now understands what it is looking at.** The old parser had one notion of
@@ -181,9 +229,9 @@ remembered.
 - **No network code.** The release manifest has no `INTERNET` permission.
 - **Backup is off.** `allowBackup="false"` plus `dataExtractionRules` exclude the message database
   from both cloud backup and device-to-device transfer.
-- **Three permissions, each asked for where it is needed.** SMS (the inbox), notifications (if you
-  want reminders), and contacts — asked only when you open the recipient picker, used only to show
-  a name instead of a number. Contacts are never stored in the database.
+- **Permissions are asked where they are needed.** SMS (the inbox), notifications (reminders and
+  alerts), and contacts — asked only when you open the recipient picker, used only to show a name
+  instead of a number. Contacts are never stored in the database. Fingerprint unlock is optional.
 - **Sends only what you wrote.** No automatic reply, no scheduled send, no invented draft. A message
   you send is also written into the phone's Sent folder when SMSGrid is the default SMS app, because
   nobody else would keep a copy. "Hide" removes a message from SMSGrid's own database only.
@@ -197,7 +245,7 @@ export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 
 flutter pub get
 flutter analyze          # clean
-flutter test             # 320 tests
+flutter test             # ~900 tests
 flutter build apk --release
 ./tool/sign_release.sh   # re-signs with real v1 + v2 + v3
 # build/app/outputs/flutter-apk/app-release-signed.apk
@@ -239,22 +287,19 @@ still records what Python produced; `test/reminder_test.dart` asserts what this 
   (`AlarmManager` → receiver → notification) compiles and is code-reviewed, but has not rung on a
   real device.
 - **Google Play distribution would need work.** Play restricts `READ_SMS`/`RECEIVE_SMS` to apps that
-  are the device's default SMS handler or that fall into a short list of exceptions (backup, a
-  companion app, OTP verification for the app's own service). An inbox organizer is not on that
-  list, and this APK declares no `SMS_DELIVER` receiver and no `SENDTO` activity, so it cannot be
-  offered as the default handler. Expect Play review to reject the permission declaration as it
-  stands — though Google does grant exceptions case by case, and Microsoft SMS Organizer shipped
-  this exact pattern for years. This is purely a distribution gate: Android itself grants the
-  permission to any app the user approves, so sideloading, F-Droid or the Galaxy Store work as-is.
-  The default-handler surface (SMS_DELIVER, WAP_PUSH_DELIVER, SENDTO, RESPOND_VIA_MESSAGE) is
-  implemented, and the app can send from the compose screen, so the exception case is a real
-  argument to make — but an inbox organizer is still not one of Play's listed exceptions.
+  are the device's default SMS handler or that fall into a short list of exceptions. SMSGrid now
+  declares the default-handler surface (SMS_DELIVER, WAP_PUSH_DELIVER, SENDTO, RESPOND_VIA_MESSAGE)
+  and sends from the compose screen, which strengthens an exception request, but an inbox organizer
+  is still not one of Play's listed exceptions. Sideloading, F-Droid and the GitHub release APK
+  work regardless.
 - **MMS is not supported.** The `WAP_PUSH_DELIVER` receiver is declared because Android
   requires it of a default SMS app, not because SMSGrid can read MMS. While SMSGrid is the
-  default app, incoming picture messages are not fetched or saved; the receiver posts a
-  notification saying so. If you receive MMS, keep another messaging app as the default.
-- **New SMS while the app is closed** are picked up by the sweep on next open. There is no background
-  isolate; the receiver's buffer only covers the app being alive.
+  default app, incoming picture messages are not fetched or saved; the app warns before the role
+  switch and the receiver posts a notification if one arrives. Keep another app as default if you
+  receive MMS.
+- **New SMS while the app is closed** are queued persistently and parsed by a headless Flutter
+  engine (`lib/src/background.dart`, `BackgroundIngest.kt`). If the engine fails, a raw message
+  notification still posts and the next inbox sweep picks the SMS up.
 - **Gradle's APK is only v2/v3 signed.** Because `minSdk` is 24, AGP writes a v1 *stub*
   (`X-Android-APK-Signed: 2, 3`). Some installers and OEM package verifiers reject that with
   "package is invalid", so `tool/sign_release.sh` re-signs with a real JAR signature too. The

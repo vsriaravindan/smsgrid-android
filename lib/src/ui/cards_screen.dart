@@ -321,16 +321,45 @@ class _CardsScreenState extends State<CardsScreen> {
                             final ({int count, double total}) u = _unattributed!;
                             return Padding(
                               padding: const EdgeInsets.fromLTRB(2, 6, 2, 0),
-                              child: Text(
-                                unattributedPaymentsLine(
-                                  u.count,
-                                  u.total,
-                                  hidden: widget.state.numbersHidden,
-                                ),
-                                style: Typo.body(
-                                  skin.textFaint,
-                                  size: 11.5,
-                                  height: 1.45,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: () async {
+                                  await Navigator.of(context).push(
+                                    MaterialPageRoute<void>(
+                                      builder: (BuildContext _) =>
+                                          UnattributedPaymentsScreen(
+                                        state: widget.state,
+                                      ),
+                                    ),
+                                  );
+                                  await _load();
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      vertical: 6, horizontal: 2),
+                                  child: Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Expanded(
+                                        child: Text(
+                                          unattributedPaymentsLine(
+                                            u.count,
+                                            u.total,
+                                            hidden: widget.state.numbersHidden,
+                                          ),
+                                          style: Typo.body(
+                                            skin.textFaint,
+                                            size: 11.5,
+                                            height: 1.45,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Icon(Icons.chevron_right_rounded,
+                                          size: 16, color: skin.textFaint),
+                                    ],
+                                  ),
                                 ),
                               ),
                             );
@@ -622,6 +651,7 @@ class CardDetailScreen extends StatefulWidget {
 }
 
 class _CardDetailScreenState extends State<CardDetailScreen> {
+  late Map<String, Object?> _row = Map<String, Object?>.from(widget.row);
   List<Map<String, Object?>> _payments = <Map<String, Object?>>[];
   List<Map<String, Object?>> _bills = <Map<String, Object?>>[];
   final Map<String, double> _paidByCycle = <String, double>{};
@@ -655,7 +685,13 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
     }
 
     if (!mounted) return;
+    final double due = ((_row['due_amount'] as num?) ?? 0).toDouble();
+    final double paidNow = paidByCycle[cycle] ?? paymentsTotal(payments);
+    final Map<String, Object?> updated = Map<String, Object?>.from(_row)
+      ..['paid'] = paidNow
+      ..['outstanding'] = due - paidNow;
     setState(() {
+      _row = updated;
       _bills = bills;
       _payments = payments;
       _paidByCycle
@@ -663,6 +699,47 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
         ..addAll(paidByCycle);
       _loading = false;
     });
+  }
+
+  Future<void> _markSettled() async {
+    final int cardId = (widget.row['id']! as num).toInt();
+    final String cycle = '${widget.row['cycle_key'] ?? ''}';
+    final double outstanding = outstandingOf(_row);
+    if (cycle.isEmpty || outstanding <= 0.005) return;
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('Mark this statement settled?'),
+        content: Text(
+          'This records a payment of ${money(outstanding)} by hand for $cycle, '
+          'with no SMS behind it. It counts once in every total and stays '
+          'traceable as a manual entry.',
+        ),
+        actions: <Widget>[
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Mark settled')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final double? recorded =
+        await widget.state.store.settleCardCycle(cardId, cycle);
+    if (!mounted) return;
+    await _load();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          recorded == null
+              ? 'That statement was already settled.'
+              : 'Recorded ${money(recorded)} paid by hand',
+        ),
+      ),
+    );
   }
 
   Future<void> _openMessage(int? messageId) async {
@@ -689,7 +766,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final Skin skin = SkinScope.of(context);
-    final Map<String, Object?> r = widget.row;
+    final Map<String, Object?> r = _row;
     final int now = DateTime.now().millisecondsSinceEpoch;
     final bool hasBill = cardHasBill(r);
     final bool awaits = cardAwaitsNextCycle(r, now);
@@ -847,6 +924,14 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                                   ),
                               ],
                             ),
+                            if (outstanding > 0.005 && due > 0) ...<Widget>[
+                              const SizedBox(height: 12),
+                              OutlinedButton.icon(
+                                onPressed: _markSettled,
+                                icon: const Icon(Icons.done_all_rounded, size: 16),
+                                label: const Text('Mark settled without an SMS'),
+                              ),
+                            ],
                           ],
                         ],
                       ),
@@ -988,9 +1073,11 @@ class _PaymentRow extends StatelessWidget {
               const SizedBox(width: 9),
               Expanded(
                 child: Text(
-                  (row['source'] as String?) == 'bank'
-                      ? 'Bank debit'
-                      : 'Card credit',
+                  (row['source'] as String?) == 'manual'
+                      ? 'Recorded by hand'
+                      : (row['source'] as String?) == 'bank'
+                          ? 'Bank debit'
+                          : 'Card credit',
                   style: Typo.body(skin.text, size: 12.5),
                 ),
               ),
@@ -1134,6 +1221,241 @@ class _BillHistoryRow extends StatelessWidget {
                   color: skin.textFaint,
                 ),
               ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+
+/// Every repayment that landed on a numberless card row, one per line.
+///
+/// The Cards list states the count and total; this is where the owner can act on
+/// it. Assignment is manual on purpose: 0 of the 178 undrawn repayments in the
+/// owner's backup named a card number, so any automatic rule would be inventing
+/// evidence. The issuer's own cards are listed first.
+class UnattributedPaymentsScreen extends StatefulWidget {
+  const UnattributedPaymentsScreen({super.key, required this.state});
+
+  final AppState state;
+
+  @override
+  State<UnattributedPaymentsScreen> createState() =>
+      _UnattributedPaymentsScreenState();
+}
+
+class _UnattributedPaymentsScreenState
+    extends State<UnattributedPaymentsScreen> {
+  List<Map<String, Object?>> _rows = <Map<String, Object?>>[];
+  List<Map<String, Object?>> _cards = <Map<String, Object?>>[];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final List<Map<String, Object?>> rows =
+        await widget.state.store.unattributedPaymentRows();
+    final List<Map<String, Object?>> cards =
+        await widget.state.store.cardsWithTails();
+    if (!mounted) return;
+    setState(() {
+      _rows = rows;
+      _cards = cards;
+      _loading = false;
+    });
+  }
+
+  Future<void> _assign(Map<String, Object?> payment) async {
+    final String issuer = '${payment['issuer'] ?? ''}'.toLowerCase();
+    final List<Map<String, Object?>> matching = <Map<String, Object?>>[
+      ..._cards.where((Map<String, Object?> c) =>
+          '${c['issuer'] ?? ''}'.toLowerCase() == issuer),
+      ..._cards.where((Map<String, Object?> c) =>
+          '${c['issuer'] ?? ''}'.toLowerCase() != issuer),
+    ];
+    final int? cardId = await showModalBottomSheet<int>(
+      context: context,
+      showDragHandle: true,
+      builder: (BuildContext ctx) {
+        final Skin skin = SkinScope.of(ctx);
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  'Assign ${money((payment['amount'] as num?) ?? 0)} repayment',
+                  style: Typo.title(skin.text, size: 17),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Pick the card this payment belongs to. It moves off the '
+                  'numberless row and is counted once.',
+                  style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                ),
+                const SizedBox(height: 10),
+                if (matching.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Text(
+                      'No card with a number is recorded yet. A card appears '
+                      'after its first statement or payment SMS names it.',
+                      style: Typo.body(skin.textFaint, size: 12),
+                    ),
+                  )
+                else
+                  Flexible(
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: <Widget>[
+                        for (final Map<String, Object?> c in matching)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.credit_card_rounded,
+                                size: 18, color: skin.accent),
+                            title: Text(cardName(c),
+                                style: Typo.body(skin.text, size: 13.5)),
+                            subtitle: Text('${c['issuer'] ?? ''}',
+                                style: Typo.body(skin.textFaint, size: 11)),
+                            onTap: () =>
+                                Navigator.of(ctx).pop((c['id'] as num).toInt()),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (cardId == null) return;
+    final int paymentId = (payment['id'] as num).toInt();
+    final bool ok = await widget.state.store.assignCardPayment(paymentId, cardId);
+    if (!mounted) return;
+    await _load();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(ok ? 'Payment assigned to the card' : 'Could not assign that payment'),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Skin skin = SkinScope.of(context);
+    return Aurora(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: PageFrame(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 16, 6),
+                child: Row(
+                  children: <Widget>[
+                    RoundButton(
+                      icon: Icons.arrow_back_rounded,
+                      tooltip: 'Back',
+                      onPressed: () => Navigator.of(context).maybePop(),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text('Unmatched repayments',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Typo.title(skin.text, size: 17)),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: _loading
+                    ? const Center(
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : _rows.isEmpty
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(28),
+                              child: Text(
+                                'Every repayment is matched to a card.',
+                                textAlign: TextAlign.center,
+                                style: Typo.body(skin.textFaint, size: 12.5),
+                              ),
+                            ),
+                          )
+                        : ListView.separated(
+                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+                            itemCount: _rows.length + 1,
+                            separatorBuilder: (BuildContext _, int _) =>
+                                const SizedBox(height: 8),
+                            itemBuilder: (BuildContext ctx, int i) {
+                              if (i == 0) {
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Text(
+                                    'These repayments named no card number, so no tile '
+                                    'counts them yet. Tap one to choose its card — the '
+                                    'row moves to that card and every total follows.',
+                                    style: Typo.body(skin.textFaint,
+                                        size: 11.5, height: 1.45),
+                                  ),
+                                );
+                              }
+                              final Map<String, Object?> p = _rows[i - 1];
+                              final int at =
+                                  ((p['paid_at'] as num?) ?? 0).toInt();
+                              return Glass(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 14, vertical: 11),
+                                onTap: () => _assign(p),
+                                child: Row(
+                                  children: <Widget>[
+                                    Icon(Icons.south_west_rounded,
+                                        size: 15, color: skin.positive),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: <Widget>[
+                                          Text(
+                                            money((p['amount'] as num?) ?? 0),
+                                            style: Typo.num(skin.text,
+                                                size: 13.5,
+                                                weight: FontWeight.w600),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            '${p['issuer'] ?? ''} · ${dayLabel(at)} · '
+                                            '${p['source'] ?? 'unknown'}',
+                                            style: Typo.body(skin.textFaint,
+                                                size: 10.5),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Text('Assign',
+                                        style: Typo.body(skin.accent, size: 12)),
+                                    const SizedBox(width: 4),
+                                    Icon(Icons.chevron_right_rounded,
+                                        size: 16, color: skin.textFaint),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+              ),
             ],
           ),
         ),

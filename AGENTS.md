@@ -17,14 +17,16 @@ notify. Everything is on-device: no account, no server, no telemetry.
 - Flutter 3.50.2, Dart, **Android only** (no iOS, no web, no desktop target)
 - minSdk 24, target/compileSdk 36
 - Repo: https://github.com/vsriaravindan/smsgrid-android (account `vsriaravindan`)
-- Current version: `1.7.0+16` (set in `pubspec.yaml`; Gradle takes it from there)
+- Current version: `1.10.0+20` (set in `pubspec.yaml`; Gradle takes it from there)
 
 ## Hard rules
 
-1. **There is no device and no emulator on this machine.** You cannot observe runtime
-   behaviour. Verification is: unit/widget tests, golden screenshots, `flutter analyze`, the
-   built APK, and auditing the APK's merged manifest with `aapt2`. Never claim something
-   "works on the phone". Say what was verified and how.
+1. **There is no device and no emulator on this machine.** Local verification is unit/widget
+   tests, golden screenshots, `flutter analyze`, the built APK, Robolectric Kotlin tests, and
+   auditing the APK's merged manifest with `aapt2`. Emulator verification is the separate
+   GitHub Actions workflow `.github/workflows/android-e2e.yml` (API 34, Pixel 6) — proof requires
+   a green run on the pushed commit plus opened artifacts. Never claim something works on a
+   physical phone. Say what was verified and how.
 2. **Do not claim MMS support.** `WAP_PUSH_DELIVER` is declared only because Android requires
    it for the SMS role. The receiver does not fetch MMS; it posts one notification saying the
    picture message was not saved. Keep it that way unless MMS is actually implemented.
@@ -48,7 +50,10 @@ export ANDROID_HOME=$HOME/android-sdk
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 
 flutter analyze                 # must be clean
-flutter test                    # ~620 tests, must all pass
+flutter test                    # ~900 tests, must all pass
+# Emulator E2E runs in GitHub Actions: .github/workflows/android-e2e.yml
+# Local Kotlin/Robolectric tests:
+cd android && ./gradlew :app:testDebugUnitTest
 
 # Screenshots (evidence, not tests — render_screens.dart is deliberately not *_test.dart
 # so `flutter test` does not run it):
@@ -86,7 +91,7 @@ lib/
       sort.dart              rank tiers + rankSql + groupRunsBySender
       role_outcome.dart      default-SMS role: device checklist + user-facing wording (tested)
     data/
-      store.dart             SQLite: schema v11, migrations, every query (the biggest file)
+      store.dart             SQLite: schema v14, migrations, every query (the biggest file)
       sms_bridge.dart        MethodChannel to Android: read inbox, send, contacts, role report
       notifications.dart     bridge for alarms/notifications
     ui/
@@ -103,8 +108,7 @@ lib/
       reminders_screen.dart  Due: overdue / today / week / later / older / settled
       compose_screen.dart    send + contact picker
       contact_picker_sheet.dart
-      codes_screen.dart      legacy standalone codes screen (codes now live at the top of the inbox)
-      settings_screen.dart   theme, ordering, message role + device checks, privacy, rules
+            settings_screen.dart   theme, ordering, message role + device checks, privacy, rules
 android/app/src/main/
   AndroidManifest.xml        the SMS-role components (see DESIGN.md); READ_CONTACTS is contextual
   kotlin/app/smsgrid/smsgrid/
@@ -112,6 +116,11 @@ android/app/src/main/
     SmsReceiver.kt           SMS_RECEIVED (non-default app) → in-process buffer
     SmsDeliverReceiver.kt    SMS_DELIVER (default app) → writes to content://sms/inbox
     WapPushDeliverReceiver.kt WAP_PUSH_DELIVER → notification only, no MMS parsing
+    BackgroundIngest.kt      persistent SMS queue + headless Flutter engine for closed-app ingest
+    ReminderActionReceiver.kt notification Done / Snooze actions update SQLite
+    BackupReminder.kt        two-week backup nudge alarm and receiver
+    OtpWidgetProvider.kt     home-screen live OTP widget
+    SimLabels.kt             stable SIM 1 / SIM 2 labels from sub_id
     HeadlessSmsSendService.kt RESPOND_VIA_MESSAGE (reply from notification)
     SmsRoles.kt              role state/request chain + the device report
     ReminderScheduler.kt / ReminderAlarmReceiver.kt / BootReceiver.kt / Notifier.kt

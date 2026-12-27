@@ -106,3 +106,49 @@ String accountLabel({String? bank, String? tail}) {
   if (last4.isEmpty) return name;
   return '$name ••$last4';
 }
+
+
+/// Bank names that appear in the message body when the sender brand is missing.
+///
+/// A message forwarded through a new DLT header or a personal-looking short code
+/// still says "HDFC Bank" or "ICICI Bank" in its text. Ordered longest-first so
+/// "IDFC FIRST" wins over a shorter alias and "AU Small Finance" over "AU".
+final List<(RegExp, String)> _kBodyBanks = <(RegExp, String)>[
+  (RegExp(r'\bidfc\s+first\b', caseSensitive: false), 'IDFC First'),
+  (RegExp(r'\bstate\s+bank\s+of\s+india\b|\bsbi\b', caseSensitive: false), 'SBI'),
+  (RegExp(r'\bhdfc\b', caseSensitive: false), 'HDFC'),
+  (RegExp(r'\bicici\b', caseSensitive: false), 'ICICI'),
+  (RegExp(r'\bkotak\b', caseSensitive: false), 'Kotak'),
+  (RegExp(r'\baxis\b', caseSensitive: false), 'Axis'),
+  (RegExp(r'\byes\s+bank\b', caseSensitive: false), 'Yes Bank'),
+  (RegExp(r'\brbl\b', caseSensitive: false), 'RBL'),
+  (RegExp(r'\bindusind\b', caseSensitive: false), 'IndusInd'),
+  (RegExp(r'\bequitas\b', caseSensitive: false), 'Equitas'),
+  (RegExp(r'\bslice\b', caseSensitive: false), 'slice'),
+  (RegExp(r'\bpaytm\b', caseSensitive: false), 'Paytm'),
+  (RegExp(r'\bjupiter\b', caseSensitive: false), 'Jupiter'),
+  (RegExp(r'\bamex\b|\bamerican\s+express\b', caseSensitive: false), 'Amex'),
+  (RegExp(r'\bfederal\b', caseSensitive: false), 'Federal'),
+  (RegExp(r'\bcanara\b', caseSensitive: false), 'Canara'),
+  (RegExp(r'\bpunjab\s+national\b|\bpnb\b', caseSensitive: false), 'PNB'),
+  (RegExp(r'\bunion\s+bank\b', caseSensitive: false), 'Union'),
+  (RegExp(r'\bbank\s+of\s+baroda\b|\bbob\b', caseSensitive: false), 'BOB'),
+  (RegExp(r'\bau\s+small\s+finance\b', caseSensitive: false), 'AU'),
+];
+
+/// The bank named inside a message body, or null when no known name appears.
+String? bankFromBody(String body) {
+  for (final (RegExp re, String name) in _kBodyBanks) {
+    if (re.hasMatch(body)) return name;
+  }
+  return null;
+}
+
+/// The stable identity of an account row for custom labels.
+String accountKeyOf({String? bank, String? tail, String? instrument}) {
+  final String digits = (tail ?? '').replaceAll(RegExp(r'[^0-9]'), '');
+  final String last4 = digits.length <= 4 ? digits : digits.substring(digits.length - 4);
+  final String b = (bank ?? '').trim().toLowerCase();
+  final String inst = (instrument ?? '').trim().toLowerCase();
+  return '$b|$last4|$inst';
+}

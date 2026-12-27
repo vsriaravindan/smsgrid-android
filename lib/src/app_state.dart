@@ -46,6 +46,9 @@ const String _kSortKey = 'sort_mode';
 const String _kNotifyKey = 'notify_enabled';
 const String _kFullSweepKey = 'last_full_sweep';
 
+/// Epoch-ms of the last successful encrypted backup export.
+const String kLastBackupKey = 'last_backup_at';
+
 /// Persisted key for hiding every figure at a glance.
 const String kHideNumbersKey = 'hide_numbers';
 
@@ -112,6 +115,9 @@ class AppState extends ChangeNotifier {
   AppThemeMode themeMode = AppThemeMode.system;
   SortMode sortMode = SortMode.smart;
   bool notificationsEnabled = true;
+
+  /// When the owner last wrote an encrypted backup; null if never.
+  int? lastBackupAt;
 
   Timer? _watchTimer;
 
@@ -181,6 +187,7 @@ class AppState extends ChangeNotifier {
       if (id == 0) continue;
       if (_notifiedCodeIds.add(id)) fresh.add(c);
     }
+    await _persistNotifiedCodes();
     if (silent || fresh.isEmpty) return;
 
     final Map<String, Object?> next = fresh.first;
@@ -197,6 +204,39 @@ class AppState extends ChangeNotifier {
       title: sender.isEmpty ? 'One-time code' : 'Code from $sender',
       body: '$code · valid for $minutes min',
     );
+  }
+
+  /// Push the soonest-expiring live code to the home-screen widget.
+  Future<void> updateOtpWidget() async {
+    try {
+      final List<Map<String, Object?>> codes =
+          await store.activeCodes(nowMs: DateTime.now().millisecondsSinceEpoch);
+      if (codes.isEmpty) {
+        await _notifications.updateOtpWidget(code: '', sender: '');
+        return;
+      }
+      final Map<String, Object?> c = codes.first;
+      await _notifications.updateOtpWidget(
+        code: '${c['code'] ?? ''}',
+        sender: '${c['sender'] ?? ''}',
+        purpose: '${c['purpose'] ?? ''}',
+        expiresAt: (c['expires_at'] as num?)?.toInt() ?? 0,
+      );
+    } catch (_) {
+      // A widget snapshot is a convenience; failure must not affect a sync.
+    }
+  }
+
+  Future<void> _loadNotifiedCodes() async {
+    final String raw = await store.getSetting('notified_codes') ?? '';
+    for (final String part in raw.split(',')) {
+      final int? id = int.tryParse(part);
+      if (id != null) _notifiedCodeIds.add(id);
+    }
+  }
+
+  Future<void> _persistNotifiedCodes() async {
+    await store.setSetting('notified_codes', _notifiedCodeIds.join(','));
   }
 
   /// Load preferences, the ruleset and the database. Safe to call repeatedly.
@@ -247,10 +287,12 @@ class AppState extends ChangeNotifier {
       await store.setSetting(_kSortKey, sortMode.name);
     }
     notificationsEnabled = (await store.getSetting(_kNotifyKey)) != 'false';
+    lastBackupAt = int.tryParse(await store.getSetting(kLastBackupKey) ?? '');
     biometricLock = (await store.getSetting(kBiometricKey)) == '1';
     // A lock that cannot be satisfied would hide the balance forever, so it is
     // switched off when the device has no enrolled fingerprint.
     hideNumbers = (await store.getSetting(kHideNumbersKey)) == '1';
+    await _loadNotifiedCodes();
     await checkBiometrics();
   }
 
@@ -281,6 +323,30 @@ class AppState extends ChangeNotifier {
     } else {
       await _notifications.cancelAll();
     }
+  }
+
+  /// Remember a successful backup and arm the two-week nudge.
+  ///
+  /// `allowBackup=false` means the phone's own backup never carries the
+  /// database, so a backup file is the only recovery path. A reminder after two
+  /// weeks is the difference between having a file and having a stale one.
+  Future<void> recordBackupNow() async {
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    lastBackupAt = now;
+    await store.setSetting(kLastBackupKey, '$now');
+    if (notificationsEnabled) {
+      await _notifications.scheduleBackupReminder(
+        now + const Duration(days: 14).inMilliseconds,
+      );
+    }
+    notifyListeners();
+  }
+
+  /// How long the encrypted backup has been waiting, in whole days.
+  int? get backupAgeDays {
+    final int? at = lastBackupAt;
+    if (at == null) return null;
+    return ((DateTime.now().millisecondsSinceEpoch - at) / 86400000).floor();
   }
 
   /// Hide balances behind a fingerprint until the owner unlocks them.
@@ -598,6 +664,7 @@ class AppState extends ChangeNotifier {
   /// Re-check permission without prompting, for resuming from the background.
   Future<void> resume() async {
     if (!isReady) return;
+    await _loadNotifiedCodes();
     await checkComposeIntent();
     await refreshDefaultSmsApp();
     if (await Permission.sms.status.isGranted) {
@@ -668,6 +735,7 @@ class AppState extends ChangeNotifier {
               receivedAt: sms.date,
               direction: 'in',
               read: sms.read,
+              sim: sms.sim,
             ),
           for (final DeviceSms sms in fromOutbox)
             SmsRecord(
@@ -718,6 +786,7 @@ class AppState extends ChangeNotifier {
       // the first sweep of a process only records what is already live (on a fresh
       // install that would otherwise ring for every unexpired code on the phone),
       // and `notifyLiveCodes` skips any code it has already rung.
+      await updateOtpWidget();
       if (notificationsEnabled) {
         final bool firstSweep = !_codeNotifyArmed;
         _codeNotifyArmed = true;
@@ -864,6 +933,34 @@ class AppState extends ChangeNotifier {
     _watchTimer = null;
   }
 
+  /// Post the alert for each arrival the foreground drain just ingested.
+  ///
+  /// OTPs are left to [notifyLiveCodes] (one high-priority code notification);
+  /// everything else gets the ordinary message notification the native receiver
+  /// used to post before parsing moved to Dart.
+  Future<void> _notifyArrivals(List<DeviceSms> arrivals) async {
+    if (!notificationsEnabled) return;
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    for (final DeviceSms sms in arrivals) {
+      final List<Map<String, Object?>> codes = await store.db.rawQuery('''
+        SELECT c.id, c.expires_at FROM codes c
+          JOIN messages m ON m.id = c.message_id
+         WHERE m.external_id = ? AND c.used = 0
+           AND c.expires_at IS NOT NULL AND c.expires_at > ?
+      ''', <Object?>['sms_${sms.id}', now]);
+      final bool hasUrgentOtp = codes.any((Map<String, Object?> c) =>
+          (((c['expires_at'] as num?) ?? now).toInt() - now) <=
+          kOtpNotifyWindowMs);
+      if (!hasUrgentOtp) {
+        await _notifications.notifyMessage(
+          sender: sms.address,
+          body: sms.body,
+          date: sms.date,
+        );
+      }
+    }
+  }
+
   /// Ingest messages the native receiver buffered.
   ///
   /// The arrivals are written directly rather than used as a hint to run a sweep.
@@ -885,6 +982,7 @@ class AppState extends ChangeNotifier {
             body: sms.body,
             receivedAt: sms.date,
             read: sms.read,
+            sim: sms.sim,
           ),
       ],
       engine: engine,
@@ -895,10 +993,12 @@ class AppState extends ChangeNotifier {
       // Tell the inbox to refresh; without this the list sat stale until the user
       // pulled it by hand, which is the complaint this whole timer exists for.
       dataVersion++;
+      await _notifyArrivals(arrivals);
     }
     await store.rerank();
     await refreshCounts();
     await scheduleReminders();
+    await updateOtpWidget();
     // A code that arrived while the app was open is the case a notification
     // helps most. Only once the process has had a real sweep (`_codeNotifyArmed`),
     // so a watcher running before the first sync cannot ring for codes that were
@@ -920,6 +1020,9 @@ class AppState extends ChangeNotifier {
   /// Push the pending reminders to the platform alarm scheduler.
   Future<void> scheduleReminders() async {
     if (!notificationsEnabled) return;
+    // A monthly reminder completed since the last pass spawns its next
+    // occurrence here, so the new date is armed with the rest.
+    await store.advanceRecurringReminders();
     // Android 13+ needs an explicit grant before a notification can be posted.
     // Asked for at the moment it becomes meaningful, not on first launch.
     await _ensureNotificationPermission();

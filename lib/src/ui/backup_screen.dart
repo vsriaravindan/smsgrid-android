@@ -48,6 +48,33 @@ import 'shell.dart';
 typedef BackupWriter = Future<String?> Function(String suggestedName, Uint8List bytes);
 typedef BackupReader = Future<({String name, Uint8List bytes})?> Function();
 
+/// How strong a backup passphrase looks, for the field on the backup screen.
+///
+/// Deliberately simple and advisory: the only hard rule is
+/// [kMinPassphraseLength]. This just tells a person whether what they typed has
+/// the length and variety a file they may need in five years deserves.
+({String label, int score}) passphraseStrength(String pass) {
+  if (pass.isEmpty) return (label: '', score: 0);
+  if (pass.length < kMinPassphraseLength) {
+    return (label: 'Too short', score: 1);
+  }
+  int classes = 0;
+  if (RegExp(r'[a-z]').hasMatch(pass)) classes++;
+  if (RegExp(r'[A-Z]').hasMatch(pass)) classes++;
+  if (RegExp(r'[0-9]').hasMatch(pass)) classes++;
+  if (RegExp(r'[^A-Za-z0-9]').hasMatch(pass)) classes++;
+  if (pass.length >= 16 && classes >= 3) {
+    return (label: 'Strong', score: 4);
+  }
+  if (pass.length >= 12 && classes >= 2) {
+    return (label: 'Good', score: 3);
+  }
+  if (classes >= 2 || pass.length >= 16) {
+    return (label: 'Fair — add length or a symbol', score: 2);
+  }
+  return (label: 'Weak — mix words, numbers or symbols', score: 1);
+}
+
 class BackupScreen extends StatefulWidget {
   const BackupScreen({
     super.key,
@@ -111,6 +138,10 @@ class _BackupScreenState extends State<BackupScreen> {
       _busyLabel = 'Writing the file…';
       setState(() {});
       final String? name = await writer(Store.backupFileName(), bytes);
+      if (!mounted) return;
+      if (name != null) {
+        await widget.state.recordBackupNow();
+      }
       if (!mounted) return;
       setState(() {
         _done = name == null
@@ -266,6 +297,17 @@ class _BackupScreenState extends State<BackupScreen> {
 
   static String _count(int n, String one, String many) => '$n ${n == 1 ? one : many}';
 
+  String _lastBackupLine() {
+    final int? at = widget.state.lastBackupAt;
+    if (at == null) return 'Never backed up yet — make your first file below.';
+    final DateTime d = DateTime.fromMillisecondsSinceEpoch(at);
+    final int age = widget.state.backupAgeDays ?? 0;
+    String two(int v) => v.toString().padLeft(2, '0');
+    final String when = '${two(d.day)}-${two(d.month)}-${d.year}';
+    final String ago = age <= 0 ? 'today' : '$age ${age == 1 ? 'day' : 'days'} ago';
+    return 'Last backup: $when ($ago).';
+  }
+
   @override
   Widget build(BuildContext context) {
     final Skin skin = SkinScope.of(context);
@@ -312,6 +354,17 @@ class _BackupScreenState extends State<BackupScreen> {
                       'That file is the only copy — lose this phone without the file '
                       'somewhere you can reach and all of it is gone.',
                       style: Typo.body(skin.textFaint, size: 11.5, height: 1.5),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      _lastBackupLine(),
+                      style: Typo.body(
+                        widget.state.lastBackupAt == null
+                            ? skin.danger
+                            : skin.textDim,
+                        size: 11.5,
+                        height: 1.4,
+                      ),
                     ),
                     const SizedBox(height: 14),
                     Glass(
@@ -374,6 +427,30 @@ class _BackupScreenState extends State<BackupScreen> {
                           style: Typo.body(skin.textFaint, size: 11.5),
                         ),
                       ),
+                    if (_pass.text.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 6),
+                      Padding(
+                        padding: const EdgeInsets.only(left: 4),
+                        child: Row(
+                          children: <Widget>[
+                            Text('Passphrase strength: ',
+                                style: Typo.body(skin.textFaint, size: 11.5)),
+                            Expanded(
+                              child: Text(
+                                passphraseStrength(_pass.text).label,
+                                style: Typo.body(
+                                  passphraseStrength(_pass.text).score >= 3
+                                      ? skin.positive
+                                      : skin.textDim,
+                                  size: 11.5,
+                                  weight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     if (_confirm.text.isNotEmpty && !_confirmOk)
                       Padding(
                         padding: const EdgeInsets.only(top: 6, left: 4),

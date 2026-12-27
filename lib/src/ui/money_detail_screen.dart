@@ -14,6 +14,7 @@ import 'design.dart';
 import 'format.dart';
 import 'inbox_screen.dart';
 import 'shell.dart';
+import 'transaction_edit_sheet.dart';
 
 class MoneyDetailScreen extends StatefulWidget {
   const MoneyDetailScreen({
@@ -227,6 +228,23 @@ class _MoneyDetailScreenState extends State<MoneyDetailScreen> {
                                         ],
                                       ),
                                     ),
+                                    if (r['card_id'] == null &&
+                                        r['id'] != null &&
+                                        r['kind'] != 'card_payment')
+                                      IconButton(
+                                        tooltip: 'Edit transaction',
+                                        visualDensity: VisualDensity.compact,
+                                        icon: Icon(Icons.edit_outlined,
+                                            size: 15, color: skin.textFaint),
+                                        onPressed: () async {
+                                          await showTransactionEditSheet(
+                                            context: context,
+                                            state: widget.state,
+                                            row: r,
+                                            onChanged: _load,
+                                          );
+                                        },
+                                      ),
                                   ],
                                 ),
                               );

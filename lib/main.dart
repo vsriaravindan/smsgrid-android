@@ -22,6 +22,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'src/app_state.dart';
 import 'src/ui/design.dart';
+import 'src/ui/role_warning.dart';
 import 'src/ui/shell.dart';
 
 void main() {
@@ -38,6 +39,7 @@ class SmsGridApp extends StatefulWidget {
 
 class _SmsGridAppState extends State<SmsGridApp> with WidgetsBindingObserver {
   final AppState _state = AppState();
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
 
   @override
   void initState() {
@@ -99,7 +101,19 @@ class _SmsGridAppState extends State<SmsGridApp> with WidgetsBindingObserver {
       // app's own first paint, and so a phone that already holds the role costs
       // one cheap check and no dialog.
       if (mounted) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          if (!mounted) return;
+          // The system role chooser says nothing about MMS, so show the
+          // consequence first. Declining leaves SMSGrid read-only with the
+          // Settings button as the manual path.
+          final BuildContext? navCtx = _navigatorKey.currentContext;
+          if (!_state.isDefaultSmsApp && navCtx != null && navCtx.mounted) {
+            final bool proceed = await confirmDefaultSmsWithMmsWarning(
+              navCtx,
+              continueLabel: 'Continue',
+            );
+            if (!proceed) return;
+          }
           if (!mounted) return;
           unawaited(_state.offerDefaultSmsRole());
         });
@@ -118,6 +132,7 @@ class _SmsGridAppState extends State<SmsGridApp> with WidgetsBindingObserver {
       builder: (BuildContext context, Widget? _) {
         final Skin skin = _resolveSkin(context);
         return MaterialApp(
+          navigatorKey: _navigatorKey,
           title: 'SMSGrid',
           debugShowCheckedModeBanner: false,
           theme: themeFor(skin),

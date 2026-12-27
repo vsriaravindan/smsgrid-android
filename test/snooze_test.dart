@@ -20,6 +20,12 @@ late RulesEngine engine;
 /// 6 December 2026, 12:00 local. Local, because snooze answers in wall time.
 final DateTime kNoon = DateTime(2026, 12, 6, 12);
 
+String _dueIn(int days) {
+  final DateTime d = DateTime.now().add(Duration(days: days));
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${two(d.day)}-${two(d.month)}-${d.year}';
+}
+
 void main() {
   setUpAll(() {
     sqfliteFfiInit();
@@ -105,7 +111,7 @@ void main() {
       await s.ingest(
         externalId: 'sms_bill',
         sender: 'VM-HDFCBK',
-        body: 'Your HDFC Bank Credit Card bill of Rs 4,286.00 is due on 15-12-2026. '
+        body: 'Your HDFC Bank Credit Card bill of Rs 4,286.00 is due on ${_dueIn(3)}. '
             'Pay now to avoid late fees.',
         receivedAt: now,
         engine: engine,
@@ -140,7 +146,7 @@ void main() {
       await s.ingest(
         externalId: 'sms_bill2',
         sender: 'VM-HDFCBK',
-        body: 'Your HDFC Bank Credit Card bill of Rs 1,000.00 is due on 15-12-2026.',
+        body: 'Your HDFC Bank Credit Card bill of Rs 1,000.00 is due on ${_dueIn(3)}.',
         receivedAt: now,
         engine: engine,
       );
@@ -162,9 +168,9 @@ void main() {
       final int now = DateTime.now().millisecondsSinceEpoch;
 
       for (final (String id, String days) in <(String, String)>[
-        ('a', '15-12-2026'),
-        ('b', '10-12-2026'),
-        ('c', '20-12-2026'),
+        ('a', _dueIn(4)),
+        ('b', _dueIn(2)),
+        ('c', _dueIn(6)),
       ]) {
         await s.ingest(
           externalId: 'sms_$id',
@@ -194,7 +200,7 @@ void main() {
       await s.ingest(
         externalId: 'sms_m',
         sender: 'VM-HDFCBK',
-        body: 'Your HDFC Bank Credit Card bill of Rs 1,000.00 is due on 15-12-2026.',
+        body: 'Your HDFC Bank Credit Card bill of Rs 1,000.00 is due on ${_dueIn(3)}.',
         receivedAt: now,
         engine: engine,
       );

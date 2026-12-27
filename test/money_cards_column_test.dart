@@ -63,7 +63,9 @@ void main() {
     // own: the tile's centre x is past the money column's right edge.
     final Finder heading = find.text('CARDS');
     expect(heading, findsOneWidget, reason: 'no Cards heading on the wide screen');
-    final Finder tile = find.textContaining('ICICI').first;
+    // Match the card's own title ("ICICI · 5005") — not the first text
+    // containing "ICICI", which can be an account label inside the money column.
+    final Finder tile = find.textContaining('ICICI · 5005').first;
     expect(tile, findsOneWidget);
     final double tileX = tester.getCenter(tile).dx;
     final double heroX = tester.getCenter(find.text('NET CASH FLOW')).dx;
@@ -118,8 +120,12 @@ void main() {
 
     // And the money side still adds up: the hero is the cash figure the store
     // returned, which is the number a layout change must not have touched.
+    // Same 30-day window the screen opens on by default.
+    final int since30 = DateTime.now()
+        .subtract(const Duration(days: 30))
+        .millisecondsSinceEpoch;
     final Map<String, Object?> summary =
-        (await tester.runAsync(() => state.store.ledgerSummary()))!;
+        (await tester.runAsync(() => state.store.ledgerSummary(sinceMs: since30)))!;
     final double cashNet = ((summary['cash_net'] as num?) ?? 0).toDouble();
     expect(text, contains(netCashFlowHero(cashNet)),
         reason: 'the net cash flow figure changed when the cards moved');

@@ -180,39 +180,71 @@ class _RemindersScreenState extends State<RemindersScreen> {
   Future<void> _addReminder() async {
     final TextEditingController title = TextEditingController();
     DateTime when = DateTime.now().add(const Duration(days: 1));
+    int leadMinutes = 1440;
+    bool monthly = false;
     final bool? ok = await showDialog<bool>(
       context: context,
       builder: (BuildContext ctx) => StatefulBuilder(
         builder: (BuildContext ctx, StateSetter setInner) => AlertDialog(
           title: const Text('New reminder'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              TextField(
-                controller: title,
-                autofocus: true,
-                decoration: const InputDecoration(labelText: 'What is it for?'),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: <Widget>[
-                  Text(absoluteTime(when.millisecondsSinceEpoch)),
-                  const Spacer(),
-                  TextButton(
-                    onPressed: () async {
-                      final DateTime? picked = await showDatePicker(
-                        context: ctx,
-                        initialDate: when,
-                        firstDate: DateTime.now().subtract(const Duration(days: 1)),
-                        lastDate: DateTime.now().add(const Duration(days: 365 * 3)),
-                      );
-                      if (picked != null) setInner(() => when = picked);
-                    },
-                    child: const Text('Change'),
-                  ),
-                ],
-              ),
-            ],
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                TextField(
+                  controller: title,
+                  autofocus: true,
+                  decoration: const InputDecoration(labelText: 'What is it for?'),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: <Widget>[
+                    Text(absoluteTime(when.millisecondsSinceEpoch)),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: () async {
+                        final DateTime? picked = await showDatePicker(
+                          context: ctx,
+                          initialDate: when,
+                          firstDate: DateTime.now().subtract(const Duration(days: 1)),
+                          lastDate: DateTime.now().add(const Duration(days: 365 * 3)),
+                        );
+                        if (picked != null) setInner(() => when = picked);
+                      },
+                      child: const Text('Change'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text('Remind me', style: TextStyle(fontSize: 12, color: Colors.grey[400])),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 6,
+                  children: <Widget>[
+                    for (final (int m, String label) in <(int, String)>[
+                      (60, '1 hour before'),
+                      (180, '3 hours before'),
+                      (1440, '1 day before'),
+                      (4320, '3 days before'),
+                    ])
+                      ChoiceChip(
+                        label: Text(label, style: const TextStyle(fontSize: 11)),
+                        selected: leadMinutes == m,
+                        onSelected: (_) => setInner(() => leadMinutes = m),
+                      ),
+                  ],
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text('Repeat monthly',
+                      style: TextStyle(fontSize: 13)),
+                  value: monthly,
+                  onChanged: (bool v) => setInner(() => monthly = v),
+                ),
+              ],
+            ),
           ),
           actions: <Widget>[
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -226,6 +258,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
       await widget.state.store.addManualReminder(
         title: title.text.trim(),
         dueAt: due.millisecondsSinceEpoch,
+        leadMinutes: leadMinutes,
+        recurrence: monthly ? 'monthly' : null,
       );
       await _afterChange();
     }
@@ -840,6 +874,10 @@ class _ReminderCard extends StatelessWidget {
                           Text('  ·  ', style: Typo.body(skin.textFaint, size: 11)),
                           Text('yours', style: Typo.body(skin.textFaint, size: 11)),
                         ],
+                        if ((row['recurrence'] as String?) == 'monthly') ...<Widget>[
+                          Text('  ·  ', style: Typo.body(skin.textFaint, size: 11)),
+                          Text('monthly', style: Typo.body(skin.textFaint, size: 11)),
+                        ],
                       ],
                     ),
                     // The absolute date and the reference: what the row needs
@@ -889,6 +927,78 @@ class _ReminderCard extends StatelessWidget {
                           await onChanged();
                         }
                         c.dispose();
+                      case 'schedule':
+                        final int currentLead =
+                            ((row['lead_minutes'] as num?)?.toInt() ?? 1440);
+                        bool monthly =
+                            (row['recurrence'] as String?) == 'monthly';
+                        int lead = currentLead;
+                        final bool? saved = await showDialog<bool>(
+                          context: context,
+                          builder: (BuildContext ctx) => StatefulBuilder(
+                            builder: (BuildContext ctx, StateSetter setInner) =>
+                                AlertDialog(
+                              title: const Text('Reminder timing'),
+                              content: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  const Text('When should it notify?',
+                                      style: TextStyle(fontSize: 12)),
+                                  const SizedBox(height: 6),
+                                  Wrap(
+                                    spacing: 6,
+                                    children: <Widget>[
+                                      for (final (int m, String label)
+                                          in <(int, String)>[
+                                        (60, '1 hour'),
+                                        (180, '3 hours'),
+                                        (1440, '1 day'),
+                                        (4320, '3 days'),
+                                      ])
+                                        ChoiceChip(
+                                          label: Text(label,
+                                              style:
+                                                  const TextStyle(fontSize: 11)),
+                                          selected: lead == m,
+                                          onSelected: (_) =>
+                                              setInner(() => lead = m),
+                                        ),
+                                    ],
+                                  ),
+                                  SwitchListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    dense: true,
+                                    title: const Text('Repeat monthly',
+                                        style: TextStyle(fontSize: 13)),
+                                    value: monthly,
+                                    onChanged: (bool v) =>
+                                        setInner(() => monthly = v),
+                                  ),
+                                ],
+                              ),
+                              actions: <Widget>[
+                                TextButton(
+                                  onPressed: () => Navigator.pop(ctx, false),
+                                  child: const Text('Cancel'),
+                                ),
+                                FilledButton(
+                                  onPressed: () => Navigator.pop(ctx, true),
+                                  child: const Text('Save'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                        if (saved == true) {
+                          await state.store.updateReminder(
+                            id,
+                            leadMinutes: lead,
+                            recurrence: monthly ? 'monthly' : null,
+                            clearRecurrence: !monthly,
+                          );
+                          await onChanged();
+                        }
                       case 'delete':
                         await state.store.deleteReminder(id);
                         await onChanged();
@@ -896,6 +1006,7 @@ class _ReminderCard extends StatelessWidget {
                   },
                   itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
                     const PopupMenuItem<String>(value: 'rename', child: Text('Rename')),
+                    const PopupMenuItem<String>(value: 'schedule', child: Text('Timing & repeat')),
                     const PopupMenuItem<String>(value: 'delete', child: Text('Delete')),
                   ],
                 ),

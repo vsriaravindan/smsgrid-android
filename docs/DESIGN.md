@@ -48,7 +48,7 @@ timestamp minus a minute of overlap (ids make re-reading harmless), with a full 
 `kFullSweepEvery` (24h) and on first run. `ingest` is keyed on `external_id` (`sms_<platformId>`),
 so overlapping sources never duplicate a message.
 
-## 3. Schema (version 8)
+## 3. Schema (version 14)
 
 `kSchemaVersion` in `lib/src/data/store.dart`. **Bump it and add a `_applyVN` branch for every
 change.** `_create` builds the current shape by running v1 + each `_applyVN`, so a fresh install
@@ -106,6 +106,29 @@ assigned by the nearest due date, so a debit at 23:50 and its confirmation at 00
 two different bills; folding on that split one payment into two, and so did a reader that asked for a
 matching `cycle_key`. `_paymentMatchWindowMs` and `_kPaymentOwnsCash` both read the one period
 expression so the writer's fold and the reader's duplicate test cannot disagree again.
+
+### v14 additions (1.10.0)
+
+- `transactions.manual` / `excluded` — owner edits and reversible removal from totals.
+  Every reading query filters `excluded = 0`; `_reconcileTransactionRules` skips `manual = 1`.
+- `card_payments.movement_id`, `manual` — explicit movement identity for new rows;
+  `assignCardPayment` sets `manual = 1`; `settleCardCycle` inserts a manual payment.
+- `reminders.lead_minutes` (default 1440) and `recurrence` (`monthly`).
+- `merchant_rules(merchant_key, category)` — learned categories applied at ingest.
+- `account_labels(account_key, label)` — custom account names (key from
+  `accountKeyOf(bank, tail, instrument)`).
+
+### Background ingest (1.10.0)
+
+`SmsReceiver` / `SmsDeliverReceiver` persist arrivals through `PendingSmsStore` and call
+`BackgroundIngest.schedule`. When `BackgroundIngest.isForeground` is false, a second headless
+`FlutterEngine` registers plugins and runs `backgroundMain()` from `lib/src/background.dart` over
+the `app.smsgrid/background` channel (`drainQueue`, `notifyCode`, `notifyMessage`, `sync`,
+`updateWidget`, `done`). It opens the same SQLite DB, ingests, notifies, syncs alarm schedules and
+updates the OTP widget; any failure invokes `done {failed:true}` so native posts a plain message
+notification. In the foreground, `AppState.drainPending` keeps draining every six seconds and
+posts the alerts from Dart. `notified_codes` in settings deduplicates OTP notifications across
+processes.
 
 ## 4. Money model (`lib/src/core/money.dart`)
 
