@@ -33,6 +33,40 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.12.0
+
+**Corpus-driven parser overhaul** (measured against the owner's full 3,267-message export):
+
+- **IRCTC tickets have seats and the right time.** Chart-prepared IRCTC messages
+  now parse PNR, train number, coach, seat/berth, class, from/to stations and
+  departure time. `P1-B5,11`, `P1-RC,B5,47`, `P1-D3,18`, `P1-S11,31` all yield the
+  seat. Dates/times are interpreted as IST (UTC+5:30), so a 13:00 train displays
+  at 1:00 PM instead of 6:30 PM. The Due card shows `departs 4 Dec 2026, 1:00 PM ·
+  Coach B5 · Seat 11 · No. 22676 · 3A · TJ → TBM`, and the Inbox travel banner
+  shows the IST time and seat too.
+- **No fake travel reminders.** Cancellations, insurance-premium notices, parcel
+  updates, RailOne password changes, food-menu messages, RWallet debits and
+  redBus card spends no longer become journeys. Travel dedupe is by PNR/train,
+  never a three-day window, so two unrelated trips stay two reminders.
+- **Bills are deduped and dated correctly.** Issuers are recognised by name
+  (ICICI Bank, HDFC Bank, IDFC FIRST Bank, SLICE, BSNL, Ind Money, ...), so
+  relayer SMS from CRED/Kotak fold into one reminder instead of three. The due
+  date is read next to the due phrase (a BSNL invoice dated 03/06 due 19/06 is
+  due 19/06, not 03/06), "today is the last day" resolves to end of today IST,
+  and promotional "bill due soon" ads, refund alerts and discount ads are not
+  bills.
+- **Failed and declined money never counts.** "did not go through", "was
+  declined due to insufficient credit limit" and failed debit alerts no longer
+  create transactions/card payments. Failed transfers whose refund *was
+  credited* still record the refund.
+- **Deliveries fixed.** India Post S10 tracking IDs (`AM003433221IN`) are
+  extracted, a successful delivery attempt marks the parcel delivered, and a
+  Swiggy food-order delivery code is not turned into a parcel.
+- **OTP noise removed.** Digits inside alphanumeric references (`CIB091036`) and
+  promo codes (`TRFWXLCUQR3107`) are no longer copied as OTPs.
+- **Bank labels fixed.** `INDBNK` is Indian Bank (not IndusInd), and SBM/Indian
+  Bank/other body-only senders are named from message text.
+
 ## What changed in 1.11.0
 
 **SMS export and import.** Settings → **Export & import messages** writes every

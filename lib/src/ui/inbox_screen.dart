@@ -1164,12 +1164,16 @@ class _TravelBanner extends StatelessWidget {
     // The booking SMS usually carries the operator's own tracking link; use it
     // when present, otherwise fall back to the PNR enquiry page.
     final RegExpMatch? url = RegExp(r'https?://[^\s]+').firstMatch(notes);
-    final String? pnr = t['pnr'] as String?;
+    final String? pnr = (t['ref_no'] as String?)?.trim().isNotEmpty == true
+        ? t['ref_no'] as String
+        : t['pnr'] as String?;
+    final String seats = travelSeatLabel(t);
     final String? link = url?.group(0) ??
         (pnr == null
             ? null
             : 'https://www.indianrail.gov.in/enquiry/PNR/PnrEnquiry.html?locale=en&inputPnrNo=$pnr');
-    final String when = '${summary.countdown} · ${absoluteTime(dueAt)}'
+    final String when = '${summary.countdown} · ${istTimeLabel(dueAt)}'
+        '${seats.isEmpty ? '' : ' · $seats'}'
         '${summary.moreCount > 0 ? ' · +${summary.moreCount} more' : ''}';
 
     // One handler shared by the ink and the semantics node: a Semantics marked

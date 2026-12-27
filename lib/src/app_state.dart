@@ -1063,7 +1063,10 @@ class AppState extends ChangeNotifier {
   }
 
   String _formatDue(int epochMs) {
-    final DateTime d = DateTime.fromMillisecondsSinceEpoch(epochMs);
+    // Ticket/statement times are IST wall times; format them on the IST clock on
+    // every device so a 13:00 train never rings as 07:30 on a UTC phone.
+    final DateTime d =
+        DateTime.fromMillisecondsSinceEpoch(epochMs + 330 * 60000, isUtc: true);
     const List<String> months = <String>[
       'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
       'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',

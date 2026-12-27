@@ -24,6 +24,10 @@ adb exec-out screencap -p > artifacts/02-money-30d.png
 adb shell input tap 675 2250
 sleep 5
 adb exec-out screencap -p > artifacts/03-due.png
+# Overdue tab inside Due carries the past IRCTC journey with its seat and time.
+adb shell input tap 850 300 || true
+sleep 2
+adb exec-out screencap -p > artifacts/03b-due-overdue.png
 adb shell input tap 945 2250
 sleep 5
 adb exec-out screencap -p > artifacts/04-settings.png

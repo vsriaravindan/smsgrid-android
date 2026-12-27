@@ -33,10 +33,11 @@ import 'sms_export.dart';
 
 /// Schema version. Bump this *and* add a branch to [_migrate] for every change.
 ///
+/// v15: travel seat/coach/class/route columns and pending-reminder rebuild.
 /// v14: manual money corrections (`transactions.manual`, `excluded`), explicit
 /// payment movement ids, card-payment attribution/manual-settle flags, reminder
 /// lead times and recurrence, and learned merchant categories.
-const int kSchemaVersion = 14;
+const int kSchemaVersion = 15;
 
 /// The lookback the account-movement replay reads.
 ///
@@ -294,6 +295,7 @@ class Store {
     // empty database its backfill has no rows, so it costs one transaction.
     await _applyV12(db);
     await _applyV14(db);
+    await _applyV15(db);
   }
 
   /// The version 1 shape, byte for byte.
@@ -2114,6 +2116,9 @@ class Store {
     if (from < 13) {
       await _applyV13(db);
     }
+    if (from < 15) {
+      await _applyV15(db);
+    }
   }
 
   /// Version 14: the columns the owner-facing corrections and reminders need.
@@ -2196,6 +2201,85 @@ class Store {
         whereArgs: <Object?>[(row['id']! as num).toInt()],
       );
     }
+  }
+
+  /// Version 15: travel ticket detail on a reminder, and a clean pending list.
+  ///
+  /// The first imports produced travel reminders titled just "Travel" for
+  /// IRCTC chart messages (no seat, no train) and folded unrelated journeys
+  /// together within three days; bill issuers were parsed as "Pay ICICI" or
+  /// "FIRST Bank" so one ICICI statement became three. The pending auto
+  /// reminders are re-derived through today's extractor once on upgrade;
+  /// settled history and manual reminders are left alone.
+  static Future<void> _applyV15(sql.Database db) async {
+    Future<bool> hasCol(String table, String col) async {
+      final List<Map<String, Object?>> cols = await db.rawQuery('PRAGMA table_info($table)');
+      return cols.any((Map<String, Object?> c) => c['name'] == col);
+    }
+
+    for (final String col in <String>[
+      'ref_no',
+      'vehicle_no',
+      'travel_class',
+      'coach',
+      'seat',
+      'from_code',
+      'to_code',
+    ]) {
+      if (!await hasCol('reminders', col)) {
+        await db.execute('ALTER TABLE reminders ADD COLUMN $col TEXT');
+      }
+    }
+    await db.transaction<void>((sql.Transaction txn) async {
+      final List<Map<String, Object?>> settled = await txn.query(
+        'reminders',
+        columns: <String>['fingerprint'],
+        where: "source = 'auto' AND status <> 'pending'",
+      );
+      final Set<String> settledFp = <String>{
+        for (final Map<String, Object?> r in settled)
+          if ((r['fingerprint'] as String?)?.isNotEmpty == true)
+            r['fingerprint']! as String,
+      };
+      await txn.delete(
+        'reminders',
+        where: "source = 'auto' AND status = 'pending' AND fingerprint IS NOT NULL",
+      );
+      final List<Map<String, Object?>> messages = await txn.query(
+        'messages',
+        columns: <String>['id', 'sender', 'body', 'received_at', 'category'],
+        where: 'deleted = 0 AND blocked = 0',
+        orderBy: 'received_at ASC, id ASC',
+      );
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      for (final Map<String, Object?> m in messages) {
+        final String cat = '${m['category'] ?? 'personal'}';
+        if (cat == 'spam' || cat == 'promotion') continue;
+        final int receivedAt = ((m['received_at'] as num?) ?? 0).toInt();
+        final Reminder? rem = extractReminder(
+          '${m['body'] ?? ''}',
+          nowMs: receivedAt,
+          category: cat,
+        );
+        if (rem == null) continue;
+        final String? issuer = rem.issuer != null
+            ? _normaliseIssuer(rem.issuer!)
+            : _issuerOf(rem.title);
+        final String fp = reminderFingerprint(
+          kind: rem.kind,
+          issuer: issuer,
+          dueAt: rem.dueAt,
+        );
+        if (settledFp.contains(fp)) continue;
+        await _upsertReminder(
+          txn,
+          messageId: ((m['id'] as num?) ?? 0).toInt(),
+          reminder: rem,
+          now: now,
+          receivedAt: receivedAt,
+        );
+      }
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -2648,10 +2732,9 @@ class Store {
   }
 
   static String _dayKey(int epochMs) {
-    final DateTime d = DateTime.fromMillisecondsSinceEpoch(
-      epochMs,
-      isUtc: true,
-    );
+    // Reminder due dates are IST wall-clock times stored as true epochs; take
+    // the IST calendar day so a 00:30 train does not key to yesterday in UTC.
+    final DateTime d = istWallClock(epochMs);
     final String m = d.month.toString().padLeft(2, '0');
     final String day = d.day.toString().padLeft(2, '0');
     return '${d.year}-$m-$day';
@@ -2664,71 +2747,86 @@ class Store {
   ///     statement was re-sent, or two messages describe the same bill;
   ///  2. same kind and issuer with a due date within three days — banks restate
   ///     a due date as "5th" in one SMS and "05-04-2026" in the next.
-  Future<void> _upsertReminder(
+  static Future<void> _upsertReminder(
     sql.Transaction txn, {
     required int messageId,
     required Reminder reminder,
     required int now,
     required int receivedAt,
   }) async {
-    final String? issuer = _issuerOf(reminder.title);
+    final String? issuer = reminder.issuer != null
+        ? _normaliseIssuer(reminder.issuer!)
+        : _issuerOf(reminder.title);
     final String fingerprint = reminderFingerprint(
       kind: reminder.kind,
       issuer: issuer,
       dueAt: reminder.dueAt,
     );
+    final Map<String, Object?> fields = <String, Object?>{
+      'message_id': messageId,
+      'title': reminder.title,
+      'amount': reminder.amount,
+      'notes': reminder.notes,
+      'due_at': reminder.dueAt,
+      'issuer': issuer,
+      'ref_no': reminder.pnr,
+      'vehicle_no': reminder.trainNo,
+      'travel_class': reminder.travelClass,
+      'coach': reminder.coach,
+      'seat': reminder.seat,
+      'from_code': reminder.fromStation,
+      'to_code': reminder.toStation,
+      'notify_at': _notifyAt(reminder.dueAt, now),
+    };
 
-    final List<Map<String, Object?>> same = await txn.query(
-      'reminders',
-      columns: <String>['id', 'due_at', 'fingerprint', 'title'],
-      where: "fingerprint = ? AND status = 'pending'",
-      whereArgs: <Object?>[fingerprint],
-      limit: 1,
-    );
+    // A journey is identified by its PNR (or train/flight), not by a three-day
+    // window: two unrelated trips two days apart are two reminders, while a
+    // restated chart message for the same PNR updates one row.
+    final List<Map<String, Object?>> same = reminder.kind == 'travel' && issuer != null
+        ? await txn.query(
+            'reminders',
+            columns: <String>['id', 'due_at', 'fingerprint', 'title'],
+            where: "kind = 'travel' AND issuer = ? AND status = 'pending'",
+            whereArgs: <Object?>[issuer],
+            limit: 1,
+          )
+        : await txn.query(
+            'reminders',
+            columns: <String>['id', 'due_at', 'fingerprint', 'title'],
+            where: 'fingerprint = ? AND status = ?',
+            whereArgs: <Object?>[fingerprint, 'pending'],
+            limit: 1,
+          );
     if (same.isNotEmpty) {
       await txn.update(
         'reminders',
-        <String, Object?>{
-          'message_id': messageId,
-          'title': reminder.title,
-          'amount': reminder.amount,
-          'notes': reminder.notes,
-          'due_at': reminder.dueAt,
-          'notify_at': _notifyAt(reminder.dueAt, now),
-        },
+        <String, Object?>{...fields, 'fingerprint': fingerprint},
         where: 'id = ?',
         whereArgs: <Object?>[same.first['id']],
       );
       return;
     }
 
-    if (issuer != null && reminder.dueAt != null) {
+    // Banks restate a due date as "5th" in one SMS and "05-04-2026" in the next;
+    // only bills with a named issuer fold within three days. Generic "bill"
+    // reminders and all travel rows never merge across unrelated obligations.
+    if (reminder.kind == 'bill' &&
+        issuer != null &&
+        issuer.isNotEmpty &&
+        issuer != 'bill' &&
+        reminder.dueAt != null) {
       final List<Map<String, Object?>> near = await txn.query(
         'reminders',
         columns: <String>['id'],
-        where:
-            "kind = ? AND issuer = ? AND status = 'pending' "
+        where: "kind = 'bill' AND issuer = ? AND status = 'pending' "
             'AND due_at IS NOT NULL AND ABS(due_at - ?) <= ?',
-        whereArgs: <Object?>[
-          reminder.kind,
-          issuer,
-          reminder.dueAt,
-          3 * 86400000,
-        ],
+        whereArgs: <Object?>[issuer, reminder.dueAt, 3 * 86400000],
         limit: 1,
       );
       if (near.isNotEmpty) {
         await txn.update(
           'reminders',
-          <String, Object?>{
-            'message_id': messageId,
-            'title': reminder.title,
-            'amount': reminder.amount,
-            'notes': reminder.notes,
-            'due_at': reminder.dueAt,
-            'fingerprint': fingerprint,
-            'notify_at': _notifyAt(reminder.dueAt, now),
-          },
+          <String, Object?>{...fields, 'fingerprint': fingerprint},
           where: 'id = ?',
           whereArgs: <Object?>[near.first['id']],
         );
@@ -2737,18 +2835,12 @@ class Store {
     }
 
     await txn.insert('reminders', <String, Object?>{
-      'message_id': messageId,
+      ...fields,
       'kind': reminder.kind,
-      'title': reminder.title,
-      'due_at': reminder.dueAt,
-      'amount': reminder.amount,
       'status': 'pending',
-      'notes': reminder.notes,
       'created_at': now,
       'fingerprint': fingerprint,
-      'issuer': issuer,
       'source': 'auto',
-      'notify_at': _notifyAt(reminder.dueAt, now),
     });
   }
 

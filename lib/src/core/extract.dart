@@ -29,7 +29,7 @@ export 'money.dart' show Transaction, merchantCategory;
 // ---------------------------------------------------------------------------
 
 final RegExp _pnrRe = RegExp(
-  r'\b(?:pnr|pnp)\s*(?:no\.?|number|:)?\s*([0-9]{8,12}|[A-Z]{2,3}[0-9]{6,8})\b',
+  r'\b(?:pnr|pnp)\s*(?:no\.?|number)?\s*[-:#.]?\s*([0-9]{8,12}|[A-Z]{2,3}[0-9]{6,8})\b',
   caseSensitive: false,
 );
 
@@ -88,18 +88,34 @@ bool _validDate(int y, int mo, int d) {
   return d <= max;
 }
 
-/// Python's `_mk` — midnight-relative UTC epoch ms, or null for an invalid date.
+/// Indian SMS print wall-clock time in IST (UTC+5:30). Parsing it as UTC put
+/// every 13:00 train at 18:30 on an Indian phone and every 00:30 delivery on
+/// the previous day; the epoch stored is therefore the true instant of the IST
+/// time the message printed. Deterministic on every device and timezone.
+const int kIstOffsetMs = 330 * 60 * 1000;
+
+int _istEpoch(int y, int mo, int d, int hh, int mm) =>
+    DateTime.utc(y, mo, d, hh, mm).millisecondsSinceEpoch - kIstOffsetMs;
+
+/// The IST civil date/time of an epoch instant, as UTC fields (for labels).
+DateTime istWallClock(int epochMs) => DateTime.fromMillisecondsSinceEpoch(
+      epochMs + kIstOffsetMs,
+      isUtc: true,
+    );
+
+/// Python's `_mk` — an IST wall time converted to epoch ms, or null invalid.
 int? _mk(int y, int mo, int d, [int hh = 9, int mm = 0]) {
   if (!_validDate(y, mo, d)) return null;
   if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
-  return DateTime.utc(y, mo, d, hh, mm).millisecondsSinceEpoch;
+  return _istEpoch(y, mo, d, hh, mm);
 }
 
 int _resolveYear(int month, int day, DateTime now, String bias) {
-  int year = now.year;
+  final DateTime ist = istWallClock(now.millisecondsSinceEpoch);
+  int year = ist.year;
   if (!_validDate(year, month, day)) return year;
   final DateTime candidate = DateTime.utc(year, month, day);
-  final DateTime today = DateTime.utc(now.year, now.month, now.day);
+  final DateTime today = DateTime.utc(ist.year, ist.month, ist.day);
   if (bias == 'past') {
     if (candidate.isAfter(today)) year -= 1;
     return year;
@@ -142,7 +158,8 @@ List<int>? _findTime(String text, int after, [int window = 48]) {
 /// for transaction timestamps (a bank SMS always describes the past).
 int? parseDate(String text, {DateTime? now, String bias = 'future'}) {
   if (text.isEmpty) return null;
-  final DateTime ref = now ?? DateTime.now().toUtc();
+  final DateTime refUtc = now ?? DateTime.now().toUtc();
+  final DateTime ref = istWallClock(refUtc.millisecondsSinceEpoch);
 
   final RegExpMatch? numeric = _numericDateRe.firstMatch(text);
   if (numeric != null) {
@@ -261,7 +278,7 @@ final RegExp _otpContext = RegExp(
   r'code)\b',
   caseSensitive: false,
 );
-final RegExp _codeRe = RegExp(r'(?<!\d)([0-9]{4,8})(?!\d)');
+final RegExp _codeRe = RegExp(r'(?<![A-Za-z0-9])([0-9]{4,8})(?![A-Za-z0-9])');
 final RegExp _purposeLogin = RegExp(
   r'\b(?:log\s?in|login|sign\s?in|signin|account access|net\s?banking)\b',
   caseSensitive: false,
@@ -438,12 +455,36 @@ int? _validUntilClock(String text, int nowMs) {
 // reminders
 // ---------------------------------------------------------------------------
 
+/// Language that names a payment obligation (not a shop discount "on a bill").
+///
+/// The old table included bare "bill of"/"bill amount", which turned every BATA
+/// and MobiKwik advertisement ("300 OFF on min bill of 2000 ... till 06 June")
+/// into a pending bill. A reminder requires an obligation phrase; the noun and
+/// amount checks below still decide whether it is real.
 final RegExp _billWords = RegExp(
-  r'\b(?:due(?:\s+on|\s+by|\s+date)?|pay\s+by|last\s+date|payment\s+due|'
-  r'bill\s+of|bill\s+amount|minimum\s+due|total\s+due|statement\s+due|recharge\s+due|'
-  r'installment\s+due|emi\s+due|premium\s+due)\b',
+  r'(?:is\s+due|are\s+due|was\s+due|were\s+due|due\s+(?:on|by|date|now|soon)|'
+  r'payment\s+due|total\s+(?:amount\s+)?due|minimum\s+(?:amount\s+)?due|'
+  r'statement\s+due|recharge\s+due|install?ment\s+due|emi\s+due|premium\s+due|'
+  r'pay\s+by|pay\s+before|pay\s+[^.\n]{0,25}\bbefore\b|last\s+day|last\s+date|'
+  r'please\s+pay\s+the\s+dues|due\s+for\s+payment|'
+  r'remaining\s+(?:bill\s+)?amount[^.\n]{0,30}\bdue\b)',
   caseSensitive: false,
 );
+
+/// A promotional bill nudge is not the owner's obligation.
+final RegExp _promoBillRe = RegExp(
+  r'\b(?:cashback|cash\s?back|coupon|use\s+code|promo|discount|flat\s+\d+|'
+  r'off\s+on|off\b|sale|offer|rewards?|shop\b|t&c)\b',
+  caseSensitive: false,
+);
+
+/// A refund notification restates a bill; it is not a bill to pay.
+final RegExp _refundBillRe = RegExp(
+  r'\b(?:refund|reversal|cashback)\b[^.\n]{0,80}\b(?:credited|received|processed)\b|'
+  r'\brevised\s+total\s+due\b',
+  caseSensitive: false,
+);
+
 /// A ticket reminder needs an actual carrier.
 ///
 /// The trigger used to be `pnr|train|flight|bus|...`, so any chat that mentioned a
@@ -452,11 +493,20 @@ final RegExp _billWords = RegExp(
 /// carrier word is the difference between a booking and a friend texting you.
 final RegExp _carrierWords = RegExp(
   // Brand names, not just transport nouns: "AbhiBus" has no standalone "bus"
-  // token, so a list that only knows the word missed the booking entirely and
+  // token, so a list that only knows the word "bus" missed the booking entirely and
   // it fell through to the appointment branch on the words "booking confirmed".
-  r'\b(?:train|flight|bus|boarding|coach|irctc|indigo|vistara|spicejet|akasa|'
-  r'redbus|abhibus|makemytrip|goibibo|ixigo|cleartrip|yatra|easemytrip|'
-  r'confirmtkt|air\s?india|railway|airlines)\b',
+  r'\b(?:train|flight|bus|boarding|coach|irctc|ir-?cris|railone|indigo|vistara|'
+  r'spicejet|akasa|redbus|abhibus|makemytrip|goibibo|ixigo|cleartrip|yatra|'
+  r'easemytrip|confirmtkt|air\s?india|railway|airlines)\b',
+  caseSensitive: false,
+);
+
+/// Messages that mention trains/IRCTC but are not a journey to attend.
+final RegExp _travelNoiseRe = RegExp(
+  r'\b(?:cancell?ed|cancel|refund(?:ed)?|insurance|policy|premium|parcel|prr\s*(?:no\.?|number)?|'
+  r'packages?\s+booked|pkgs?|food\s+menu|password|failed|declined|spent|debited|'
+  r'credited|unable|authorisation\s+to\s+travel)\b|'
+  r'\bdue\s+to\b',
   caseSensitive: false,
 );
 
@@ -485,27 +535,267 @@ String _commas(num value) {
   return out.toString();
 }
 
+/// Known bill issuers, longest/most specific first. The old regex captured the
+/// two words immediately before "Credit Card", so "Pay ICICI Credit card bill"
+/// became issuer "Pay ICICI", "IDFC FIRST Bank Credit Card" became "FIRST Bank",
+/// and the same card statement produced three separate reminders. Naming the
+/// institution directly gives one stable issuer for every relayer's wording.
+final List<(RegExp, String)> _knownIssuers = <(RegExp, String)>[
+  (RegExp(r'\bidfc\s+first\b', caseSensitive: false), 'IDFC FIRST Bank'),
+  (RegExp(r'\bamazon\s+pay\s+icici\b', caseSensitive: false), 'ICICI Bank'),
+  (RegExp(r'\bstandard\s+chartered\b', caseSensitive: false), 'Standard Chartered'),
+  (RegExp(r'\bstate\s+bank\s+of\s+india\b', caseSensitive: false), 'SBI'),
+  (RegExp(r'\bindusind\b', caseSensitive: false), 'IndusInd Bank'),
+  (RegExp(r'\bequitas\b', caseSensitive: false), 'Equitas Bank'),
+  (RegExp(r'\byes\s+bank\b', caseSensitive: false), 'Yes Bank'),
+  (RegExp(r'\bbank\s+of\s+baroda\b', caseSensitive: false), 'BOB'),
+  (RegExp(r'\bpunjab\s+national\b', caseSensitive: false), 'PNB'),
+  (RegExp(r'\bind\s*money\b|\bindmoney\b', caseSensitive: false), 'Ind Money'),
+  (RegExp(r'\bicici\b', caseSensitive: false), 'ICICI Bank'),
+  (RegExp(r'\bhdfc\b', caseSensitive: false), 'HDFC Bank'),
+  (RegExp(r'\baxis\b', caseSensitive: false), 'Axis Bank'),
+  (RegExp(r'\bkotak\b', caseSensitive: false), 'Kotak Bank'),
+  (RegExp(r'\bslice\b', caseSensitive: false), 'SLICE'),
+  (RegExp(r'\brbl\b', caseSensitive: false), 'RBL Bank'),
+  (RegExp(r'\bsbi\b', caseSensitive: false), 'SBI'),
+  (RegExp(r'\bamex\b|\bamerican\s+express\b', caseSensitive: false), 'Amex'),
+  (RegExp(r'\bhsbc\b', caseSensitive: false), 'HSBC'),
+  (RegExp(r'\bbajaj\b', caseSensitive: false), 'Bajaj'),
+  (RegExp(r'\bau\s+(?:bank|small\s+finance)\b', caseSensitive: false), 'AU'),
+  (RegExp(r'\bfederal\s+bank\b', caseSensitive: false), 'Federal'),
+  (RegExp(r'\bcanara\b', caseSensitive: false), 'Canara'),
+  (RegExp(r'\bunion\s+bank\b', caseSensitive: false), 'Union'),
+  (RegExp(r'\bpsb\b|\bpunjab\s+and\s+sind\b', caseSensitive: false), 'PSB'),
+  (RegExp(r'\bbsnl\b', caseSensitive: false), 'BSNL'),
+  (RegExp(r'\bairtel\b', caseSensitive: false), 'Airtel'),
+  (RegExp(r'\bjio\b', caseSensitive: false), 'Jio'),
+  (RegExp(r'\bvodafone\b|\bvi\s+idea\b', caseSensitive: false), 'Vi'),
+  (RegExp(r'\bact\s+fibernet\b', caseSensitive: false), 'ACT Fibernet'),
+  (RegExp(r'\btata\s+power\b', caseSensitive: false), 'Tata Power'),
+  (RegExp(r'\bbescom\b', caseSensitive: false), 'BESCOM'),
+  (RegExp(r'\btneb\b|\btangedco\b', caseSensitive: false), 'TANGEDCO'),
+  (RegExp(r'\belectricity\b', caseSensitive: false), 'Electricity'),
+  (RegExp(r'\bwater\s+(?:bill|board)\b', caseSensitive: false), 'Water'),
+  (RegExp(r'\bgas\s+(?:bill|connection)\b|\bindane\b', caseSensitive: false), 'Gas'),
+  (RegExp(r'\blic\b', caseSensitive: false), 'LIC'),
+];
+
+/// The first known institution named in the message. A relayer's footer
+/// ("use the Kotak Bank App") comes after the issuer it is relaying, so the
+/// earliest mention is the issuer and the footer is ignored.
+String? _knownIssuer(String body) {
+  int bestAt = 1 << 30;
+  String? best;
+  for (final (RegExp re, String name) in _knownIssuers) {
+    final RegExpMatch? m = re.firstMatch(body);
+    if (m != null && m.start < bestAt) {
+      bestAt = m.start;
+      best = name;
+    }
+  }
+  return best;
+}
+
+/// Extract a due date **near the due phrase**, not the first date in the SMS.
+///
+/// A BSNL bill prints "Invoice ... dtd 03/06/2026 ... is due by 19/06/2026".
+/// Taking the first date made the reminder 16 days early. Anchoring on the
+/// phrase that states the due date reads the date the bank actually means, and
+/// still handles the reverse word order ("30-Dec-2026 is the last day to pay").
+int? _billDueDate(String body, int nowMs) {
+  final DateTime now = DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true);
+  // "Today is the last day for payment" names its due date relative to the
+  // message itself; end of the IST day is the honest deadline.
+  if (RegExp(
+    r'\b(?:today\s+is\s+(?:the\s+)?last\s+day|last\s+day\s+(?:is\s+)?today|'
+    r'due\s+today|pay\s+today)\b',
+    caseSensitive: false,
+  ).hasMatch(body)) {
+    final DateTime ist = istWallClock(nowMs);
+    return _istEpoch(ist.year, ist.month, ist.day, 23, 59);
+  }
+  final List<RegExp> anchors = <RegExp>[
+    RegExp(r'due\s+date', caseSensitive: false),
+    RegExp(r'due\s+(?:by|on)\b', caseSensitive: false),
+    RegExp(r'(?:was|is|are|were)\s+due\b', caseSensitive: false),
+    RegExp(r'\bdue\b', caseSensitive: false),
+    RegExp(r'\bbefore\b', caseSensitive: false),
+    RegExp(r'\blast\s+(?:day|date)\b', caseSensitive: false),
+    RegExp(r'\bby\b', caseSensitive: false),
+  ];
+  for (final RegExp anchor in anchors) {
+    for (final RegExpMatch m in anchor.allMatches(body)) {
+      final String after = body.substring(
+        m.end,
+        m.end + 70 > body.length ? body.length : m.end + 70,
+      );
+      final int? dAfter = parseDate(after, now: now, bias: 'future');
+      if (dAfter != null) return dAfter;
+      final String before = body.substring(
+        m.start - 45 < 0 ? 0 : m.start - 45,
+        m.start,
+      );
+      final int? dBefore = parseDate(before, now: now, bias: 'future');
+      if (dBefore != null) return dBefore;
+    }
+  }
+  return parseDate(body, now: now, bias: 'future');
+}
+
+final RegExp _billIssuerRe = RegExp(
+  r'\b(?:your\s+)?([A-Za-z][A-Za-z&]{2,20}(?:\s+[A-Za-z][A-Za-z&]{2,20})?)\s+'
+  r'(?:credit\s+card|card|bill|statement)\b',
+  caseSensitive: false,
+);
+
+const Set<String> _issuerStop = <String>{
+  'the', 'your', 'our', 'total', 'minimum', 'amount', 'credit', 'debit', 'card',
+  'bill', 'statement', 'payment', 'due', 'please', 'this', 'that', 'and', 'for',
+};
+
+String? _billIssuer(String body) {
+  final String? known = _knownIssuer(body);
+  if (known != null) return known;
+  final RegExpMatch? m = _billIssuerRe.firstMatch(body);
+  if (m == null) return null;
+  final String name = m.group(1)!;
+  // Filter on the lowercased form but keep the original spelling: blanket
+  // title-casing turned "SBI" into "Sbi", which is not what the bank calls
+  // itself. A word that is entirely lowercase came from running prose ("your
+  // electricity bill"), so that one does get capitalised.
+  const Set<String> leadingVerbs = <String>{
+    'pay', 'paid', 'payment', 'total', 'minimum', 'min', 'remaining', 'your',
+    'the', 'this', 'that', 'a', 'an', 'my', 'for', 'of', 'on', 'to', 'from',
+  };
+  final List<String> words = name
+      .split(RegExp(r'\s+'))
+      .where((String w) => w.isNotEmpty && !_issuerStop.contains(w.toLowerCase()))
+      .map((String w) => w == w.toLowerCase() ? titleCaseText(w) : w)
+      .toList();
+  while (words.isNotEmpty && leadingVerbs.contains(words.first.toLowerCase())) {
+    words.removeAt(0);
+  }
+  if (words.isEmpty) return null;
+  return words.join(' ');
+}
+
+final RegExp _travelCarrierRe = RegExp(
+  r'\b(indigo|air\s?india|vistara|spicejet|akasa|redbus|abhibus|makemytrip|'
+  r'goibibo|ixigo|cleartrip|yatra|easemytrip|confirmtkt)\b',
+  caseSensitive: false,
+);
+
+String? _travelCarrier(String body) {
+  final RegExpMatch? brand = _travelCarrierRe.firstMatch(body);
+  if (brand != null) {
+    final String word = brand.group(1)!.toLowerCase();
+    if (word == 'air india' || word == 'airindia') return 'Air India';
+    return word[0].toUpperCase() + word.substring(1);
+  }
+  if (RegExp(r'\btrn\s*[:.]|\bir-?cris\b|\brailone\b|\birctc\b', caseSensitive: false)
+      .hasMatch(body)) {
+    return 'IRCTC';
+  }
+  final RegExpMatch? m = RegExp(r'\b(train|flight|bus)\b', caseSensitive: false)
+      .firstMatch(body);
+  if (m == null) return null;
+  final String word = m.group(1)!.toLowerCase();
+  return word[0].toUpperCase() + word.substring(1);
+}
+
+final RegExp _trnRe = RegExp(
+  r'\b(?:trn|train)\s*(?:no\.?|number)?\s*[:.]?\s*(\d{1,5})\b',
+  caseSensitive: false,
+);
+final RegExp _classRe = RegExp(
+  r'\b(?:cls|class)\s*[:.]?\s*([A-Z0-9]{1,5})\b',
+  caseSensitive: false,
+);
+final RegExp _irctcSeatRe = RegExp(
+  r'\bP\d+\s*[-:]\s*(?:(?:RAC|RC|W/?L|WL)\s*[,\s]\s*)?([A-Z]{1,3}\d{1,2})\s*,\s*(\d{1,3})\b',
+  caseSensitive: false,
+);
+final RegExp _coachRe = RegExp(
+  r'\bcoach\s*(?:no\.?)?\s*[:#]?\s*([A-Z0-9]{1,4})\b',
+  caseSensitive: false,
+);
+final RegExp _seatRe = RegExp(
+  r'\bseat\s*(?:no\.?|number)?\s*[:#]?\s*([A-Za-z0-9\-/]{1,8})\b',
+  caseSensitive: false,
+);
+final RegExp _frmToRe = RegExp(
+  r'\b(?:frm|from)\s+([A-Za-z]{2,18})\s+to\s+([A-Za-z]{2,18})\b',
+  caseSensitive: false,
+);
+final RegExp _plainRouteRe = RegExp(
+  r'\b([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)?)\s+to\s+([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)?)\b',
+);
+
+String? _firstGroup(RegExp re, String body) {
+  final RegExpMatch? m = re.firstMatch(body);
+  return m?.group(1);
+}
+
+/// Departure instant for a travel message, in IST. The IRCTC chart SMS has its
+/// own fixed layout (`Dt:04-12-26 Dep.Time-13:00 Hrs.`), so read that directly
+/// before falling back to a date near "journey"/"departs".
+int? _travelDue(String body, int nowMs) {
+  final RegExpMatch? ir = RegExp(
+    r'\bDt\s*[:.]?\s*(\d{1,2})-(\d{1,2})-(\d{2,4})\b[^\n]{0,60}?\bDep\.?Time\s*[-:]?\s*(\d{1,2}):(\d{2})',
+    caseSensitive: false,
+  ).firstMatch(body);
+  if (ir != null) {
+    final int day = int.parse(ir.group(1)!);
+    final int month = int.parse(ir.group(2)!);
+    final String ys = ir.group(3)!;
+    final int year = ys.length == 2 ? 2000 + int.parse(ys) : int.parse(ys);
+    final int hh = int.parse(ir.group(4)!);
+    final int mm = int.parse(ir.group(5)!);
+    if (_validDate(year, month, day) && hh < 24 && mm < 60) {
+      return _istEpoch(year, month, day, hh, mm);
+    }
+  }
+  final DateTime now = DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true);
+  final List<RegExp> anchors = <RegExp>[
+    RegExp(r'journey\s+date', caseSensitive: false),
+    RegExp(r'date\s+of\s+journey', caseSensitive: false),
+    RegExp(r'departs?', caseSensitive: false),
+    RegExp(r'departure', caseSensitive: false),
+    RegExp(r'travel\s+date', caseSensitive: false),
+  ];
+  for (final RegExp anchor in anchors) {
+    for (final RegExpMatch m in anchor.allMatches(body)) {
+      final String after = body.substring(
+        m.end,
+        m.end + 70 > body.length ? body.length : m.end + 70,
+      );
+      final int? d = parseDate(after, now: now, bias: 'future');
+      if (d != null) return d;
+    }
+  }
+  return parseDate(body, now: now, bias: 'future');
+}
+
 /// Bill / travel / appointment reminder, only when there is a real obligation.
 ///
 /// Every branch is gated on evidence that the message describes something the
 /// user will still need to act on:
 ///
-///  * a **bill** needs a due date *and* either a money amount or a word that
-///    names a bill. Without that guard, "your KYC is due for renewal" and
-///    "debited towards SIP AUTOPAY" both became pending bills — one is a nudge,
-///    the other is a payment that already happened.
-///  * a **ticket** needs a carrier *and* a PNR or a date, so a chat that mentions
-///    a booking reference is not treated as travel.
+///  * a **bill** needs an obligation phrase, a due date near that phrase, and
+///    either a money amount or a word that names a bill. Promotional "bill
+///    due soon" nudges, refunds and ads are not bills.
+///  * a **ticket** needs a carrier *and* a journey departure date, and is not a
+///    cancellation, refund, insurance, parcel or spend alert.
 ///  * anything whose due date is already a month behind the message is dropped:
 ///    a reminder for a bill that was due last month is not a reminder, it is a
 ///    stack of permanently overdue noise.
-Reminder? extractReminder(String body, {required int nowMs}) {
+Reminder? extractReminder(String body, {required int nowMs, String category = 'personal'}) {
   if (body.isEmpty) return null;
 
   const int staleAfterMs = 30 * 24 * 60 * 60 * 1000;
 
-  if (_billWords.hasMatch(body)) {
-    final int? due = _reminderDue(body, nowMs);
+  if (_billWords.hasMatch(body) && !_refundBillRe.hasMatch(body) && !_promoBillRe.hasMatch(body)) {
+    final int? due = _billDueDate(body, nowMs);
     final double? amount = _firstMoney(body);
     final bool namesABill = _billNounRe.hasMatch(body);
     if (due != null && due >= nowMs - staleAfterMs && (amount != null || namesABill)) {
@@ -518,14 +808,17 @@ Reminder? extractReminder(String body, {required int nowMs}) {
         dueAt: due,
         amount: amount,
         notes: body.length > 200 ? body.substring(0, 200) : body,
+        issuer: issuer,
       );
     }
   }
 
-  if (_carrierWords.hasMatch(body)) {
+  final bool travelSignal = _carrierWords.hasMatch(body) ||
+      RegExp(r'\btrn\s*[:.]', caseSensitive: false).hasMatch(body);
+  if (travelSignal && !_travelNoiseRe.hasMatch(body)) {
     final RegExpMatch? pnr = _pnrRe.firstMatch(body);
-    final int? due = _reminderDue(body, nowMs);
-    if (pnr != null || due != null) {
+    final int? due = _travelDue(body, nowMs);
+    if (due != null && due >= nowMs - staleAfterMs) {
       final String? carrier = _travelCarrier(body);
       final List<String> bits = <String>[carrier ?? 'Travel'];
       if (pnr != null) {
@@ -535,6 +828,34 @@ Reminder? extractReminder(String body, {required int nowMs}) {
         if (code != null) bits.add(code.group(1)!.replaceAll(' ', ''));
       }
       final String title = bits.join(' · ');
+      String? trainNo = _firstGroup(_trnRe, body);
+      if (trainNo != null && trainNo.length == 1) trainNo = null;
+      final String? travelClass = _firstGroup(_classRe, body);
+      final RegExpMatch? route = _frmToRe.firstMatch(body);
+      String? from = route?.group(1);
+      String? to = route?.group(2);
+      if (route == null) {
+        final RegExpMatch? plain = _plainRouteRe.firstMatch(body);
+        if (plain != null) {
+          from = plain.group(1);
+          to = plain.group(2);
+        }
+      }
+      String? coach = _firstGroup(_coachRe, body);
+      String? seat = _firstGroup(_seatRe, body);
+      final List<RegExpMatch> irSeats = _irctcSeatRe.allMatches(body).toList();
+      if (irSeats.isNotEmpty) {
+        final Set<String> coaches = <String>{};
+        final List<String> seats = <String>[];
+        for (final RegExpMatch sm in irSeats) {
+          coaches.add(sm.group(1)!.toUpperCase());
+          seats.add(sm.group(2)!);
+        }
+        coach ??= coaches.join(', ');
+        seat ??= seats.join(', ');
+      }
+      coach = coach?.toUpperCase();
+      final String? ref = pnr?.group(1)?.toUpperCase();
       return Reminder(
         kind: 'travel',
         title: title.length > 120 ? title.substring(0, 120) : title,
@@ -542,6 +863,15 @@ Reminder? extractReminder(String body, {required int nowMs}) {
         amount: _firstMoney(body),
         notes: body.length > 200 ? body.substring(0, 200) : body,
         pnr: pnr?.group(1),
+        issuer: ref != null
+            ? 'pnr:$ref'
+            : (trainNo != null ? 'train:$trainNo' : null),
+        coach: coach,
+        seat: seat,
+        trainNo: trainNo,
+        travelClass: travelClass?.toUpperCase(),
+        fromStation: from?.toUpperCase(),
+        toStation: to?.toUpperCase(),
       );
     }
   }
@@ -563,64 +893,25 @@ Reminder? extractReminder(String body, {required int nowMs}) {
   return null;
 }
 
+/// A flight or train number, used to tell two otherwise identical reminders
+/// apart ("Indigo" twice is not useful; "Indigo · 6E-2143" is).
+final RegExp _flightCodeRe = RegExp(r'\b(\d[A-Z]\s?-?\s?\d{3,4})\b');
+
+/// The first rupee amount in the message, if any.
+double? _firstMoney(String body) => firstRupeeAmount(body);
+
 /// A due date from a date, or from "in 3 days" / "within 2 hrs".
 int? _reminderDue(String body, int nowMs) {
-  final int? parsed = parseDate(body, now: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true));
+  final int? parsed = parseDate(
+    body,
+    now: DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+  );
   if (parsed != null) return parsed;
   final RegExpMatch? rel = _relativeDueRe.firstMatch(body);
   if (rel == null) return null;
   final int n = int.parse(rel.group(1)!);
   final bool days = rel.group(2)!.toLowerCase().startsWith('d');
   return nowMs + n * (days ? 86400000 : 3600000);
-}
-
-/// The first rupee amount in the message, if any.
-double? _firstMoney(String body) => firstRupeeAmount(body);
-
-final RegExp _billIssuerRe = RegExp(
-  r'\b(?:your\s+)?([A-Za-z][A-Za-z&]{2,20}(?:\s+[A-Za-z][A-Za-z&]{2,20})?)\s+'
-  r'(?:credit\s+card|card|bill|statement)\b',
-  caseSensitive: false,
-);
-
-const Set<String> _issuerStop = <String>{
-  'the', 'your', 'our', 'total', 'minimum', 'amount', 'credit', 'debit', 'card',
-  'bill', 'statement', 'payment', 'due', 'please', 'this', 'that', 'and', 'for',
-};
-
-/// A flight or train number, used to tell two otherwise identical reminders
-/// apart ("Indigo" twice is not useful; "Indigo · 6E-2143" is).
-final RegExp _flightCodeRe = RegExp(r'\b(\d[A-Z]\s?-?\s?\d{3,4})\b');
-
-String? _billIssuer(String body) {
-  final RegExpMatch? m = _billIssuerRe.firstMatch(body);
-  if (m == null) return null;
-  final String name = m.group(1)!;
-  // Filter on the lowercased form but keep the original spelling: blanket
-  // title-casing turned "SBI" into "Sbi", which is not what the bank calls
-  // itself. A word that is entirely lowercase came from running prose ("your
-  // electricity bill"), so that one does get capitalised.
-  final List<String> words = name
-      .split(RegExp(r'\s+'))
-      .where((String w) => w.isNotEmpty && !_issuerStop.contains(w.toLowerCase()))
-      .map((String w) => w == w.toLowerCase() ? titleCaseText(w) : w)
-      .toList();
-  if (words.isEmpty) return null;
-  return words.join(' ');
-}
-
-final RegExp _travelCarrierRe = RegExp(
-  r'\b(train|flight|bus|indigo|air india|vistara|spicejet|akasa|irctc|'
-  r'redbus|abhibus|makemytrip|goibibo|ixigo|cleartrip|yatra|easemytrip|'
-  r'confirmtkt)\b',
-  caseSensitive: false,
-);
-
-String? _travelCarrier(String body) {
-  final RegExpMatch? m = _travelCarrierRe.firstMatch(body);
-  if (m == null) return null;
-  final String word = m.group(1)!.toLowerCase();
-  return word[0].toUpperCase() + word.substring(1);
 }
 
 String _firstSentence(String body) {
@@ -652,9 +943,17 @@ const List<List<String>> _couriers = <List<String>>[
 ];
 
 const List<List<String>> _statusPatterns = <List<String>>[
-  <String>['delivered', r'\b(?:is\s+)?delivered\b|\bdelivered\s+(?:to|at)\b|\bhas\s+been\s+delivered\b'],
+  <String>[
+    'delivered',
+    r'\b(?:is\s+)?delivered\b|\bdelivered\s+(?:to|at)\b|\bhas\s+been\s+delivered\b|'
+        r'\bdelivery\s+attempt\b[^.\n]{0,60}\bsuccessful\b'
+  ],
   <String>['out_for_delivery', r'\bout\s+for\s+delivery\b|\barriving\s+today\b|\bwill\s+be\s+delivered\s+today\b'],
-  <String>['attempted', r'\bdelivery\s+attempt\b|\battempted\s+delivery\b|\bnot\s+available\s+at\s+the\s+address\b'],
+  <String>[
+    'attempted',
+    r'\bdelivery\s+failed\b|\bdelivery\s+attempt\b|\battempted\s+delivery\b|'
+        r'\bnot\s+available\s+at\s+the\s+address\b'
+  ],
   <String>['rto', r'\brto\b|\breturn(?:ing)?\s+to\s+(?:origin|seller|shipper)\b'],
   <String>['picked_up', r'\bpicked\s+up\b|\bcollected\s+from\b'],
   <String>[
@@ -670,7 +969,13 @@ final RegExp _trackingRe = RegExp(
   r'([A-Z0-9][A-Z0-9\-]{7,22})\b',
   caseSensitive: false,
 );
-final RegExp _trackingBareRe = RegExp(r'\b(?:FMPC|FMPP|AWB|DLV)[A-Z0-9]{6,16}\b');
+final RegExp _trackingBareRe = RegExp(
+  r'\b(?:FMPC|FMPP|AWB|DLV)[A-Z0-9]{6,16}\b|\b[A-Z]{2}\d{9}[A-Z]{2}\b',
+);
+final RegExp _inlandParcelNoRe = RegExp(
+  r'\bNo\s*[:.]?\s*([A-Z]{2}\d{9}[A-Z]{2})\b',
+  caseSensitive: false,
+);
 
 /// The courier and status tables, compiled once.
 ///
@@ -727,7 +1032,21 @@ Delivery? extractDelivery(String body, {required int nowMs}) {
     final RegExpMatch? bare = _trackingBareRe.firstMatch(body);
     if (bare != null) tracking = bare.group(0);
   }
+  if (tracking == null) {
+    final RegExpMatch? sp = _inlandParcelNoRe.firstMatch(body);
+    if (sp != null) tracking = sp.group(1);
+  }
 
+  // A courier-less message may still be a parcel (an aggregator's generic
+  // shipment alert), but a food-order delivery code is not a parcel: Swiggy's
+  // "PLEASE SHARE THIS CODE ... DELIVERED ORDER ... Swiggy Order 2405..."
+  // matched tracking+status and invented a parcel from a food order id.
+  if (RegExp(
+    r'\b(?:share\s+this\s+code|checking\s+all\s+the\s+items|swiggy\s+order)\b',
+    caseSensitive: false,
+  ).hasMatch(body)) {
+    return null;
+  }
   if (courier == null && !(tracking != null && status != null)) return null;
   if (status == null && tracking == null) return null;
 
@@ -790,6 +1109,13 @@ class Reminder {
     this.amount,
     this.notes,
     this.pnr,
+    this.issuer,
+    this.coach,
+    this.seat,
+    this.trainNo,
+    this.travelClass,
+    this.fromStation,
+    this.toStation,
   });
 
   final String kind; // bill | travel | appointment | delivery | custom
@@ -798,6 +1124,15 @@ class Reminder {
   final double? amount;
   final String? notes;
   final String? pnr;
+
+  /// Normalised issuer/identity used for dedupe (bank, utility, or PNR/train).
+  final String? issuer;
+  final String? coach;
+  final String? seat;
+  final String? trainNo;
+  final String? travelClass;
+  final String? fromStation;
+  final String? toStation;
 }
 
 class Delivery {
@@ -877,7 +1212,7 @@ Entities extract(
       delivery = null;
     }
     try {
-      reminder = extractReminder(body, nowMs: nowMs);
+      reminder = extractReminder(body, nowMs: nowMs, category: category);
     } catch (_) {
       reminder = null;
     }

@@ -268,7 +268,7 @@ void main() {
 
     // Front: the bill due in two days and the train, never the late HDFC bill.
     expect(find.textContaining('SBI payment'), findsOneWidget);
-    expect(find.textContaining('Train'), findsOneWidget);
+    expect(find.text('Train · PNR 4512879032'), findsOneWidget);
     expect(find.textContaining('HDFC Bank payment'), findsNothing,
         reason: 'an overdue bill is still drawn on the front strip');
     expect(find.text('Current'), findsOneWidget);
@@ -285,7 +285,7 @@ void main() {
         reason: 'the Overdue half does not draw the overdue bill');
     expect(find.textContaining('SBI payment'), findsNothing,
         reason: 'a current bill is drawn on the Overdue half');
-    expect(find.textContaining('Train'), findsNothing);
+    expect(find.textContaining('Train · PNR'), findsNothing);
     expect(find.text('OVERDUE'), findsOneWidget);
 
     // The header count is the same truth from both halves.

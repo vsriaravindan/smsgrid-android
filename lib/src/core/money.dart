@@ -459,6 +459,24 @@ final RegExp _payableNoticeRe = RegExp(
   caseSensitive: false,
 );
 
+/// A failed, declined or cancelled movement is not money that moved.
+///
+/// Some failed-transfer alerts also say the amount has been refunded/credited
+/// back; those messages are a real credit entry and are allowed through. A bare
+/// "did not go through" or "was declined due to insufficient limit" has no
+/// movement to record — and counting one moved the cash-flow hero and card
+/// totals by money that never left.
+final RegExp _failedMovementRe = RegExp(
+  r'\b(?:failed|declined|unsuccessful|did\s+not\s+go\s+through|not\s+processed|'
+  r'could\s+not\s+be\s+processed|cancelled|rejected)\b',
+  caseSensitive: false,
+);
+final RegExp _refundCreditedRe = RegExp(
+  r'\b(?:has\s+been\s+credited|credited\s+to|credited\s+back|'
+  r'refund(?:ed)?\s+(?:back\s+)?to|we\s+have\s+refunded|refund\s+has\s+been\s+(?:credited|processed))\b',
+  caseSensitive: false,
+);
+
 /// A verb that reports something as done, so the message is not merely a request.
 final RegExp _completedMoveRe = RegExp(
   r'\bspent\b|\bpurchased?\b|\bdebited\b|\bwithdrawn\b|\bpaid\s+(?:to|at|via)\b'
@@ -1064,6 +1082,11 @@ Transaction? extractTransaction(
   // Two currencies in one line and no pipe joining them: the rupee figure is a
   // guess, so there is no defensible amount to record.
   if (isAmbiguousCurrency(body)) return null;
+
+  // A failed/declined movement with no credited refund is not money that moved.
+  if (_failedMovementRe.hasMatch(body) && !_refundCreditedRe.hasMatch(body)) {
+    return null;
+  }
 
   // Read the non-amount quantities from the original text, then work on a masked
   // copy so they cannot be mistaken for the amount and instrument names cannot be

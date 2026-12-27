@@ -48,7 +48,7 @@ timestamp minus a minute of overlap (ids make re-reading harmless), with a full 
 `kFullSweepEvery` (24h) and on first run. `ingest` is keyed on `external_id` (`sms_<platformId>`),
 so overlapping sources never duplicate a message.
 
-## 3. Schema (version 14)
+## 3. Schema (version 15)
 
 `kSchemaVersion` in `lib/src/data/store.dart`. **Bump it and add a `_applyVN` branch for every
 change.** `_create` builds the current shape by running v1 + each `_applyVN`, so a fresh install
@@ -143,6 +143,16 @@ re-run `ingestMany` (classifier + entity extraction) and then `resolveDeliveredP
 `advanceRecurringReminders`, `rerank`; read/starred/SIM are copied from the file, hidden
 (`deleted=1`) rows are never exported, MMS is not included, and the system SMS provider
 is never modified.
+
+### v15 (1.12.0)
+
+Reminder travel detail columns: `ref_no`, `vehicle_no`, `travel_class`, `coach`, `seat`,
+`from_code`, `to_code`. Migration rebuilds pending fingerprinted auto reminders from the
+message table through `extractReminder` with the new rules. `extract.dart` date/time parsing
+converts Indian SMS wall times to epoch via IST (+05:30). Travel reminders are identified by
+PNR/flight (issuer `pnr:...`/`train:...`) and never near-merged across dates; bills fold by a
+known issuer and due date near the due phrase. Use `istWallClock`/`format.dart#istDateTimeLabel`
+when printing ticket times so emulator/UTC devices show the same clock as an Indian phone.
 
 ## 4. Money model (`lib/src/core/money.dart`)
 

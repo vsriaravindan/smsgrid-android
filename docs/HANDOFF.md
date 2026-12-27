@@ -6,10 +6,11 @@ do when the owner reports something.
 
 ## Where the repo stands
 
-- **Version**: `1.11.0+21` — SMS message export/import feature. Previous release: `v1.10.0`.
-- **Schema**: version 14 (`transactions.manual`/`excluded`; `card_payments.movement_id`/`manual`;
-  `reminders.lead_minutes`/`recurrence`; `merchant_rules` and `account_labels` tables). v13 was
-  the numberless-card repair, v12 sender keys and bank labels, v11 payment balance evidence.
+- **Version**: `1.12.0+22` — corpus-driven parser/reminder overhaul. Previous release: `v1.11.0`.
+- **Schema**: version 15 (v15 adds reminder travel detail columns `ref_no`, `vehicle_no`,
+  `travel_class`, `coach`, `seat`, `from_code`, `to_code` and rebuilds pending auto reminders
+  through the new extractor; v14 manual money corrections, card movement ids, reminder lead/recurrence,
+  merchant rules and account labels; v13 numberless-card repair).
 - **Tests**: ~900 Dart tests against real SQLite (`flutter test`), Robolectric Kotlin tests
   (`./gradlew :app:testDebugUnitTest`), `flutter analyze` clean, golden screenshots, plus the
   emulator workflow `.github/workflows/android-e2e.yml` (API 34 Pixel 6, integration test +
@@ -17,6 +18,37 @@ do when the owner reports something.
   physical-phone verification.
 - **Verified how**: unit/widget tests, real SQLite, Kotlin Robolectric tests, golden renders,
   release APK manifest audit (`aapt2`), `apksigner verify`, and the GitHub Actions emulator run.
+
+## What 1.12.0 changed (corpus audit on 3,267 messages)
+
+- **extract.dart**: `parseDate` now maps Indian SMS wall time to a true epoch with IST offset
+  (`kIstOffsetMs`); IRCTC chart parsing extracts PNR/train/coach/seat/class/from/to and
+  departure; travel noise filter blocks cancellations/insurance/parcel/RWallet/redBus spends/food
+  menu; travel requires a real departure date and is not merged across three days; bills use
+  due-phrase-anchored dates (`_billDueDate`), known-issuer detection (`_knownIssuers`), promo and
+  refund filtering; `today is last day` resolves to end-of-IST-day; OT P regex boundaries reject
+  alphanumeric reference fragments; India Post S10 tracking + delivery-success status fixed.
+- **money.dart**: failed/declined/cancelled movements drop unless a refund was actually credited.
+- **store.dart**: schema v15 travel columns; `_upsertReminder` static, normalises issuer, folds
+  travel by PNR/issuer only and bills by issuer within 3 days only when specific; v15 migration
+  deletes fingerprinted pending auto reminders and rebuilds them (preserves settled/manual/no-fingerprint
+  legacy rows).
+- **UI**: Due fact line shows IST departure + coach/seat/train/class/route (2 lines for travel);
+  Inbox travel banner uses `ref_no` and shows IST time + seat; `format.dart` adds IST label helpers;
+  `AppState._formatDue` formats alarms on IST.
+- **bank_names.dart**: `INDBNK` -> Indian Bank; body fallback adds SBM Bank/Indian Bank/etc.
+- **Tests**: `test/corpus_fixes_test.dart` (+16 tests) plus updated due/bank expectations. 934 tests
+  pass UTC and Asia/Kolkata. Corpus re-import: 3,267 messages -> 1,358 transactions, 29 reminders
+  (25 bills + 4 IRCTC trips with seats), 304 codes, 333 card payments (was 53 reminders incl. 11
+  travel with fake/folded ones and 3 duplicate ICICI bills; 308 codes; 1,360 transactions).
+
+What still does not hold:
+
+- Flight/booking messages without a date stay unreminded (a ticket with no journey time cannot be
+  turned into a reminder honestly).
+- IRCTC RAC/WL status is not parsed into its own field (seat/coach are still shown).
+- Historical bills older than ten days remain in the pending table but are demoted out of the
+  Current/Overdue counts (existing due-group rule).
 
 ## What 1.11.0 changed
 

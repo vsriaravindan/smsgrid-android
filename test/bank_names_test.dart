@@ -29,7 +29,7 @@ void main() {
       // account tail, with the number of transactions each one accounted for.
       const Map<String, String> expected = <String, String>{
         'VA-SLCBNK-S': 'slice', // XX1547, XX0098
-        'AD-INDBNK-T': 'IndusInd', // XX3202
+        'AD-INDBNK-T': 'Indian Bank', // XX3202
         'JX-EQUTAS-S': 'Equitas', // XX7435
         'VM-KOTAKB-S': 'Kotak', // XX7683
         'JM-KOTAKD-S': 'Kotak', // XX1590

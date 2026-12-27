@@ -139,3 +139,49 @@ String titleCase(String value) {
   final String lower = value.toLowerCase();
   return lower[0].toUpperCase() + lower.substring(1);
 }
+
+/// IST wall-clock labels for travel times.
+///
+/// Ticket times are printed in IST; formatting them through the device zone made
+/// an emulator set to UTC show 07:30 for a 13:00 train. The app is Indian-SMS
+/// first, so travel times read as the ticket prints them on every device.
+const int kIstOffset = 330 * 60000;
+
+String _two(int v) => v.toString().padLeft(2, '0');
+
+String istTimeLabel(int epochMs) {
+  final DateTime d =
+      DateTime.fromMillisecondsSinceEpoch(epochMs + kIstOffset, isUtc: true);
+  final int h12 = d.hour % 12 == 0 ? 12 : d.hour % 12;
+  return '$h12:${_two(d.minute)} ${d.hour < 12 ? 'AM' : 'PM'}';
+}
+
+String istDateTimeLabel(int epochMs) {
+  final DateTime d =
+      DateTime.fromMillisecondsSinceEpoch(epochMs + kIstOffset, isUtc: true);
+  const List<String> months = <String>[
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  return '${d.day} ${months[d.month - 1]} ${d.year}, ${istTimeLabel(epochMs)}';
+}
+
+String istDateLabel(int epochMs) {
+  final DateTime d =
+      DateTime.fromMillisecondsSinceEpoch(epochMs + kIstOffset, isUtc: true);
+  const List<String> months = <String>[
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  return '${d.day} ${months[d.month - 1]} ${d.year}';
+}
+
+/// "Coach B5 · Seat 11" (or "Seat 11" when only the seat is known).
+String travelSeatLabel(Map<String, Object?> row) {
+  final String coach = '${row['coach'] ?? ''}'.trim();
+  final String seat = '${row['seat'] ?? ''}'.trim();
+  if (seat.isEmpty && coach.isEmpty) return '';
+  if (seat.isEmpty) return 'Coach $coach';
+  if (coach.isEmpty) return 'Seat $seat';
+  return 'Coach $coach · Seat $seat';
+}

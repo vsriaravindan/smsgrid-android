@@ -57,6 +57,10 @@ String? reminderReference(Map<String, Object?> row) {
   if ((row['kind'] as String?) != 'travel') return null;
   final String title = '${row['title'] ?? ''}';
   final String notes = '${row['notes'] ?? ''}';
+  final String stored = '${row['ref_no'] ?? ''}'.trim();
+  if (stored.isNotEmpty) {
+    return title.contains(stored) ? null : 'PNR $stored';
+  }
   final RegExpMatch? pnr = _pnrInText.firstMatch(notes) ?? _pnrInText.firstMatch(title);
   if (pnr != null) {
     final String ref = 'PNR ${pnr.group(1)}';
@@ -73,14 +77,7 @@ String? reminderReference(Map<String, Object?> row) {
 /// The relative label above it ("In 2 days") answers *how soon*; this answers
 /// *which date*, which is the thing the owner matches against the bank's own
 /// wording and the thing that tells two statements apart.
-String reminderDueLine(int dueMs) {
-  final DateTime d = DateTime.fromMillisecondsSinceEpoch(dueMs);
-  const List<String> months = <String>[
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-  ];
-  return 'due ${d.day} ${months[d.month - 1]} ${d.year}';
-}
+String reminderDueLine(int dueMs) => 'due ${istDateLabel(dueMs)}';
 
 /// The small print under a reminder row, assembled from stored fields only.
 ///
@@ -90,6 +87,21 @@ String reminderFactLine(Map<String, Object?> row) {
   final int? due = (row['due_at'] as num?)?.toInt();
   final bool pending = ((row['status'] as String?) ?? 'pending') == 'pending';
   final String? reference = reminderReference(row);
+  if ((row['kind'] as String?) == 'travel') {
+    final List<String> bits = <String>[
+      if (due != null && pending) 'departs ${istDateTimeLabel(due)}',
+      if (travelSeatLabel(row).isNotEmpty) travelSeatLabel(row),
+      if ('${row['vehicle_no'] ?? ''}'.trim().isNotEmpty)
+        'No. ${row['vehicle_no']}',
+      if ('${row['travel_class'] ?? ''}'.trim().isNotEmpty)
+        '${row['travel_class']}',
+      if ('${row['from_code'] ?? ''}'.trim().isNotEmpty &&
+          '${row['to_code'] ?? ''}'.trim().isNotEmpty)
+        '${row['from_code']} → ${row['to_code']}',
+      ?reference,
+    ];
+    return bits.join('  ·  ');
+  }
   return <String>[
     if (due != null && pending) reminderDueLine(due),
     ?reference,
@@ -888,7 +900,7 @@ class _ReminderCard extends StatelessWidget {
                       const SizedBox(height: 2),
                       Text(
                         reminderFactLine(row),
-                        maxLines: 1,
+                        maxLines: kind == 'travel' ? 2 : 1,
                         overflow: TextOverflow.ellipsis,
                         style: Typo.body(skin.textFaint, size: 10.5, height: 1.3),
                       ),

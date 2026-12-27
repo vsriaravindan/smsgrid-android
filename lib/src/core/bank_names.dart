@@ -30,7 +30,7 @@ library;
 const Map<String, String> kSenderBank = <String, String>{
   // The owner's own accounts, measured from their corpus.
   'SLCBNK': 'slice',
-  'INDBNK': 'IndusInd',
+  'INDBNK': 'Indian Bank',
   'EQUTAS': 'Equitas',
   'KOTAKB': 'Kotak',
   'KOTAKD': 'Kotak',
@@ -134,6 +134,13 @@ final List<(RegExp, String)> _kBodyBanks = <(RegExp, String)>[
   (RegExp(r'\bunion\s+bank\b', caseSensitive: false), 'Union'),
   (RegExp(r'\bbank\s+of\s+baroda\b|\bbob\b', caseSensitive: false), 'BOB'),
   (RegExp(r'\bau\s+small\s+finance\b', caseSensitive: false), 'AU'),
+  (RegExp(r'\bsbm\s+bank\b', caseSensitive: false), 'SBM Bank'),
+  (RegExp(r'\bindian\s+bank\b', caseSensitive: false), 'Indian Bank'),
+  (RegExp(r'\bbank\s+of\s+india\b', caseSensitive: false), 'Bank of India'),
+  (RegExp(r'\bindian\s+overseas\b', caseSensitive: false), 'Indian Overseas'),
+  (RegExp(r'\bcentral\s+bank\b', caseSensitive: false), 'Central Bank'),
+  (RegExp(r'\buco\s+bank\b', caseSensitive: false), 'UCO'),
+  (RegExp(r'\bjupiter\b', caseSensitive: false), 'Jupiter'),
 ];
 
 /// The bank named inside a message body, or null when no known name appears.
