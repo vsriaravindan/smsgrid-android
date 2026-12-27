@@ -33,6 +33,24 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.13.0
+
+**Money and Due, rearranged around what a person actually asks.**
+
+- **Money** now opens with **what you have** — total across all bank accounts,
+  with the three largest balances shown and the rest behind "Show all N
+  accounts" — then **Cards** (total owed, only the two largest on a phone, all
+  in the right-hand column on wide screens), then **Spending** with its time
+  range, chart, categories and merchants. The old huge red `NET CASH FLOW` hero
+  is gone; money in/out, card payments and loan instalments live in a quieter
+  "Money moved" card with the net figure as a secondary fact. Only the eight
+  newest movements are drawn, with "View all" for the rest.
+- **Due** opens with a summary card: **Still to pay** total, bill/ticket counts
+  and an overdue badge with the overdue amount that jumps straight to the
+  Overdue strip. Each bill row shows its title on the left and the amount on
+  the right, with the due date below. IRCTC rows show the departure time, train,
+  class and route with a highlighted **Seat 11 / S11** badge.
+
 ## What changed in 1.12.0
 
 **Corpus-driven parser overhaul** (measured against the owner's full 3,267-message export):

@@ -6,7 +6,7 @@ do when the owner reports something.
 
 ## Where the repo stands
 
-- **Version**: `1.12.0+22` — corpus-driven parser/reminder overhaul. Previous release: `v1.11.0`.
+- **Version**: `1.13.0+23` — Money/Due UX reorganization. Previous release: `v1.12.0`.
 - **Schema**: version 15 (v15 adds reminder travel detail columns `ref_no`, `vehicle_no`,
   `travel_class`, `coach`, `seat`, `from_code`, `to_code` and rebuilds pending auto reminders
   through the new extractor; v14 manual money corrections, card movement ids, reminder lead/recurrence,
@@ -18,6 +18,23 @@ do when the owner reports something.
   physical-phone verification.
 - **Verified how**: unit/widget tests, real SQLite, Kotlin Robolectric tests, golden renders,
   release APK manifest audit (`aapt2`), `apksigner verify`, and the GitHub Actions emulator run.
+
+## What 1.13.0 changed (Money and Due UX)
+
+- **MoneyScreen**: reordered to Accounts total (sum of latest balances, top 3
+  shown sorted by balance, expand all) → Cards (total owed caption, top 2 tiles
+  on phone + View all, full column on wide) → Spending (range pills moved here,
+  neutral `SPENT` figure, chart, categories, merchants) → Money moved (money in,
+  paid to cards, loan instalments, net cash flow secondary) → Recent movements
+  (8 rows + View all). Old `NET CASH FLOW` hero removed; helper `netCashFlowHero`
+  stays for tests/consumers.
+- **RemindersScreen**: `dueOverviewOf` pure summary + `_DueOverviewCard`
+  (Still to pay total, active counts, overdue badge/amount tap → Overdue strip);
+  header caption no longer duplicates counts; bill cards strip trailing amount
+  from title and show amount right-aligned; travel rows get a Seat/Coach badge
+  and fact line without duplicate seat text.
+- Tests updated (`money_ui_test`, `money_cards_column_test`, `due_open_test`)
+  and `dueOverviewOf` test added.
 
 ## What 1.12.0 changed (corpus audit on 3,267 messages)
 

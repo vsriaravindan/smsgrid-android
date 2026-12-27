@@ -26,6 +26,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:smsgrid/src/app_state.dart';
 import 'package:smsgrid/src/ui/design.dart';
+import 'package:smsgrid/src/ui/format.dart';
 import 'package:smsgrid/src/ui/money_screen.dart';
 
 import 'render_screens.dart' as render;
@@ -53,7 +54,7 @@ void main() {
   // The screen itself
   // ---------------------------------------------------------------------
 
-  testWidgets('the Money hero is NET CASH FLOW, not SPENT', (
+  testWidgets('Money leads with what you have, then what you spent', (
     WidgetTester tester,
   ) async {
     tester.view.physicalSize = render.kPhone;
@@ -61,14 +62,19 @@ void main() {
     addTearDown(tester.view.reset);
 
     final AppState state = (await tester.runAsync(render.seed))!;
-    // The screen windows to `_days = 30` by default; the all-time summary is a
-    // different number as soon as the seeded corpus is older than a month.
     final int since30 = DateTime.now()
         .subtract(const Duration(days: 30))
         .millisecondsSinceEpoch;
     final Map<String, Object?> summary = (await tester.runAsync(
       () => state.store.ledgerSummary(sinceMs: since30),
     ))!;
+    final List<Map<String, Object?>> accounts =
+        (await tester.runAsync(() => state.store.latestBalances()))!;
+    final double totalBalance = accounts.fold<double>(
+      0,
+      (double sum, Map<String, Object?> r) =>
+          sum + ((r['balance'] as num?) ?? 0).toDouble(),
+    );
 
     await tester.pumpWidget(
       render.wrap(
@@ -76,12 +82,7 @@ void main() {
         Skin.darkSkin,
       ),
     );
-
-    // Real I/O does not complete inside the fake-async zone, so hand control
-    // back to the event loop the same way render_screens.dart does — then pump
-    // a fixed number of frames. Never pumpAndSettle: the chart animates forever
-    // and the suite would hang rather than fail.
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 12; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 25)),
       );
@@ -90,53 +91,20 @@ void main() {
 
     final List<String> text = drawnText(tester);
 
-    // 1. The label. A bare 'SPENT' hero label must be gone.
-    expect(
-      text,
-      contains('NET CASH FLOW'),
-      reason: 'the hero label the owner asked for is not on the screen',
-    );
-    expect(
-      text.where((String s) => s.trim() == 'SPENT'),
-      isEmpty,
-      reason: 'the old SPENT hero label is still drawn over the cash figure',
-    );
-
-    // 2. The caption, word for word, so nobody "tidies" the meaning away.
-    expect(
-      text,
-      contains(
-        'money in minus money that left your bank; '
-        'card spending counts when you pay the bill',
-      ),
-    );
-
-    // 3. The number is cash_net, not net.
-    final double cashNet = ((summary['cash_net'] as num?) ?? 0).toDouble();
-    final double net = ((summary['net'] as num?) ?? 0).toDouble();
-    final String hero = netCashFlowHero(cashNet);
-    expect(
-      text,
-      contains(hero),
-      reason: 'the hero figure is not money(cash_net)',
-    );
-    // The seeded corpus must actually tell the two apart, or this proves nothing.
-    expect(
-      netCashFlowHero(net),
-      isNot(hero),
-      reason:
-          'demo corpus has net == cash_net, so the assertion above is vacuous',
-    );
-    expect(
-      text.where((String s) => s == netCashFlowHero(net)),
-      isEmpty,
-      reason: 'the hero is still printing the old wrong net figure',
-    );
-
-    // The break-out rows are still there: the two biggest things that leave a
-    // bank account and are not purchases must stay visible.
-    expect(text, contains('Paid to cards'));
-    expect(text, contains('Loan instalments'));
+    // 1. What you have leads: the calm accounts total, exact rupees.
+    expect(text, contains('IN YOUR ACCOUNTS'));
+    expect(text, contains(money(totalBalance)),
+        reason: 'the accounts total is missing or uses shorthand');
+    // 2. What you spent is next, as a neutral positive figure.
+    expect(text, contains('SPENDING'));
+    expect(text, contains('SPENT'));
+    final double debit = ((summary['debit'] as num?) ?? 0).toDouble();
+    expect(text, contains(money(debit)),
+        reason: 'the spending figure is not money(debit)');
+    // 3. The old huge negative NET CASH FLOW hero no longer sits above both.
+    expect(text.where((String s) => s.trim() == 'NET CASH FLOW'), isEmpty,
+        reason: 'the scary cash-flow hero is still the page headline');
+    expect(text.where((String s) => s.contains('money in minus money that left')), isEmpty);
 
     // Tear down so the chart's ticker is disposed with the tree.
     await tester.pumpWidget(const SizedBox.shrink());

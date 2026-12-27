@@ -309,6 +309,25 @@ void main() {
     });
   });
 
+  group('due overview', () {
+    test('sums active bills, separates overdue, ignores old and settled', () {
+      final int now = DateTime.utc(2026, 12, 27, 6).millisecondsSinceEpoch;
+      const int day = 86400000;
+      final DueOverview o = dueOverviewOf(<Map<String, Object?>>[
+        <String, Object?>{'status': 'pending', 'due_at': now + 2 * day, 'amount': 100.0},
+        <String, Object?>{'status': 'pending', 'due_at': now - 2 * day, 'amount': 50.0},
+        <String, Object?>{'status': 'pending', 'due_at': now - 20 * day, 'amount': 300.0},
+        <String, Object?>{'status': 'paid', 'due_at': now + day, 'amount': 999.0},
+        <String, Object?>{'status': 'pending', 'due_at': now + day, 'amount': null},
+      ], nowMs: now);
+      expect(o.activeCount, 3);
+      expect(o.overdueCount, 1);
+      expect(o.totalAmount, 150.0);
+      expect(o.overdueAmount, 50.0);
+      expect(o.ticketCount, 1);
+    });
+  });
+
   group('codes and labels', () {
     test('alphanumeric reference digits and promo codes are not OTPs', () {
       final int now = DateTime.utc(2026, 12, 10).millisecondsSinceEpoch;

@@ -68,7 +68,7 @@ void main() {
     final Finder tile = find.textContaining('ICICI · 5005').first;
     expect(tile, findsOneWidget);
     final double tileX = tester.getCenter(tile).dx;
-    final double heroX = tester.getCenter(find.text('NET CASH FLOW')).dx;
+    final double heroX = tester.getCenter(find.text('IN YOUR ACCOUNTS')).dx;
     expect(tileX, greaterThan(heroX),
         reason: 'the cards are not to the right of the money column');
     expect(tileX, greaterThan(900),
@@ -126,9 +126,9 @@ void main() {
         .millisecondsSinceEpoch;
     final Map<String, Object?> summary =
         (await tester.runAsync(() => state.store.ledgerSummary(sinceMs: since30)))!;
-    final double cashNet = ((summary['cash_net'] as num?) ?? 0).toDouble();
-    expect(text, contains(netCashFlowHero(cashNet)),
-        reason: 'the net cash flow figure changed when the cards moved');
+    final double debit = ((summary['debit'] as num?) ?? 0).toDouble();
+    expect(text, contains(money(debit)),
+        reason: 'the spending figure changed when the cards moved');
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 50));

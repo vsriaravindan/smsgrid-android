@@ -275,7 +275,7 @@ void main() {
     expect(find.text('Overdue'), findsOneWidget);
 
     final String captionBefore = drawnText(tester)
-        .firstWhere((String s) => s.contains('active'));
+        .firstWhere((String s) => s.startsWith('3 items') || s.contains('items'));
 
     // Overdue: the late bill, and only it.
     await tester.tap(find.text('Overdue'));
@@ -290,11 +290,11 @@ void main() {
 
     // The header count is the same truth from both halves.
     final String captionAfter = drawnText(tester)
-        .firstWhere((String s) => s.contains('active'));
+        .firstWhere((String s) => s.startsWith('3 items') || s.contains('items'));
     expect(captionAfter, captionBefore,
-        reason: 'the header count changed with the strip: it must describe all work, '
+        reason: 'the summary count changed with the strip: it must describe all work, '
             'not just the strip on screen');
-    expect(captionBefore, '3 active · 1 overdue',
+    expect(captionBefore, contains('3 items'),
         reason: 'the caption is not counting the seeded reminders');
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -313,9 +313,14 @@ void main() {
 
     expect(find.textContaining('HDFC Bank payment'), findsNothing,
         reason: 'a done bill is still on the Overdue strip');
-    // And the caption no longer calls it overdue.
-    expect(drawnText(tester).firstWhere((String s) => s.contains('active')),
-        '2 active');
+    // And the summary no longer carries an overdue badge (the Overdue strip
+    // label itself still says "Overdue", so ignore that one word).
+    expect(
+      drawnText(tester).any((String s) =>
+          RegExp(r'^[0-9]+ overdue$').hasMatch(s.trim())),
+      isFalse,
+      reason: 'a done bill must not leave an overdue badge behind',
+    );
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 50));

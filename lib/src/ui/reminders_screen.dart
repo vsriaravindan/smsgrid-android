@@ -83,14 +83,14 @@ String reminderDueLine(int dueMs) => 'due ${istDateLabel(dueMs)}';
 ///
 /// Empty for kinds that have neither a date to restate nor a reference, so the
 /// widget can skip the line rather than draw a blank one.
-String reminderFactLine(Map<String, Object?> row) {
+String reminderFactLine(Map<String, Object?> row, {bool includeSeat = true}) {
   final int? due = (row['due_at'] as num?)?.toInt();
   final bool pending = ((row['status'] as String?) ?? 'pending') == 'pending';
   final String? reference = reminderReference(row);
   if ((row['kind'] as String?) == 'travel') {
     final List<String> bits = <String>[
       if (due != null && pending) 'departs ${istDateTimeLabel(due)}',
-      if (travelSeatLabel(row).isNotEmpty) travelSeatLabel(row),
+      if (includeSeat && travelSeatLabel(row).isNotEmpty) travelSeatLabel(row),
       if ('${row['vehicle_no'] ?? ''}'.trim().isNotEmpty)
         'No. ${row['vehicle_no']}',
       if ('${row['travel_class'] ?? ''}'.trim().isNotEmpty)
@@ -287,7 +287,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
           ScreenHeader(
             title: 'Due',
             caption: _tab == 0
-                ? dueCaption(_items, nowMs: DateTime.now().millisecondsSinceEpoch)
+                ? 'Bills, tickets and appointments'
                 : '${_parcels.length} parcels',
             actions: <Widget>[
               RoundButton(
@@ -306,6 +306,13 @@ class _RemindersScreenState extends State<RemindersScreen> {
               ),
             ],
           ),
+          if (_tab == 0 && !_loading)
+            _DueOverviewCard(
+              rows: _items,
+              skin: skin,
+              hidden: widget.state.numbersHidden,
+              onShowOverdue: () => setState(() => _showOverdue = true),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: Row(
@@ -713,6 +720,183 @@ String dueCaption(List<Map<String, Object?>> rows, {required int nowMs}) {
   return overdue == 0 ? '$active active' : '$active active · $overdue overdue';
 }
 
+/// The numbers a person needs before reading the list: how much is still to
+/// pay, how many items are active, and how much of it is already late.
+class DueOverview {
+  const DueOverview({
+    required this.activeCount,
+    required this.overdueCount,
+    required this.totalAmount,
+    required this.overdueAmount,
+    required this.ticketCount,
+  });
+
+  final int activeCount;
+  final int overdueCount;
+  final double totalAmount;
+  final double overdueAmount;
+  final int ticketCount;
+
+  bool get isEmpty => activeCount == 0;
+}
+
+DueOverview dueOverviewOf(List<Map<String, Object?>> rows, {required int nowMs}) {
+  int active = 0;
+  int overdue = 0;
+  int tickets = 0;
+  double total = 0;
+  double overdueAmt = 0;
+  for (final Map<String, Object?> row in rows) {
+    final DueGroup group = dueGroupOf(
+      status: (row['status'] as String?) ?? '',
+      dueAt: (row['due_at'] as num?)?.toInt(),
+      nowMs: nowMs,
+    );
+    if (group.isHistory || group == DueGroup.none) continue;
+    active++;
+    final double? amount = (row['amount'] as num?)?.toDouble();
+    if (amount != null && amount > 0) {
+      total += amount;
+      if (group == DueGroup.overdue) overdueAmt += amount;
+    } else {
+      tickets++;
+    }
+    if (group == DueGroup.overdue) overdue++;
+  }
+  return DueOverview(
+    activeCount: active,
+    overdueCount: overdue,
+    totalAmount: total,
+    overdueAmount: overdueAmt,
+    ticketCount: tickets,
+  );
+}
+
+/// Compact overview card at the top of Due: money first, counts second.
+class _DueOverviewCard extends StatelessWidget {
+  const _DueOverviewCard({
+    required this.rows,
+    required this.skin,
+    required this.hidden,
+    required this.onShowOverdue,
+  });
+
+  final List<Map<String, Object?>> rows;
+  final Skin skin;
+  final bool hidden;
+  final VoidCallback onShowOverdue;
+
+  @override
+  Widget build(BuildContext context) {
+    final DueOverview o =
+        dueOverviewOf(rows, nowMs: DateTime.now().millisecondsSinceEpoch);
+    if (o.isEmpty) return const SizedBox.shrink();
+    final String amount = hidden ? kHiddenMoney : money(o.totalAmount);
+    final String activeText = o.totalAmount > 0
+        ? '${o.activeCount} ${o.activeCount == 1 ? 'item' : 'items'} · ${_rangeText(o)}'
+        : '${o.activeCount} ${o.activeCount == 1 ? 'item' : 'items'} to do';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      child: Glass(
+        padding: const EdgeInsets.fromLTRB(16, 13, 14, 13),
+        glow: o.overdueCount > 0 ? skin.warning : skin.accent,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: <Widget>[
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    o.totalAmount > 0 ? 'STILL TO PAY' : 'STILL TO DO',
+                    style: Typo.label(skin.textFaint),
+                  ),
+                  const SizedBox(height: 3),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      o.totalAmount > 0 ? amount : '${o.activeCount}',
+                      maxLines: 1,
+                      style: Typo.hero(skin.text, size: 30),
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(activeText,
+                      style: Typo.body(skin.textFaint, size: 11, height: 1.35)),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            if (o.overdueCount > 0)
+              InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: onShowOverdue,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: skin.danger.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: skin.danger.withValues(alpha: 0.32)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: <Widget>[
+                      Icon(Icons.error_outline_rounded, size: 16, color: skin.danger),
+                      const SizedBox(height: 3),
+                      Text(
+                        '${o.overdueCount} overdue',
+                        style: Typo.body(skin.danger, size: 11.5,
+                            weight: FontWeight.w600),
+                      ),
+                      if (o.overdueAmount > 0)
+                        Text(
+                          hidden ? kHiddenMoney : money(o.overdueAmount),
+                          style: Typo.num(skin.danger, size: 11,
+                              weight: FontWeight.w600),
+                        ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: skin.positive.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: skin.positive.withValues(alpha: 0.28)),
+                ),
+                child: Column(
+                  children: <Widget>[
+                    Icon(Icons.check_circle_outline_rounded,
+                        size: 16, color: skin.positive),
+                    const SizedBox(height: 3),
+                    Text('On track',
+                        style: Typo.body(skin.positive, size: 11.5,
+                            weight: FontWeight.w600)),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static String _rangeText(DueOverview o) {
+    final int bills = o.activeCount - o.ticketCount;
+    final String b = bills == 0
+        ? ''
+        : '$bills ${bills == 1 ? 'bill' : 'bills'}';
+    final String t = o.ticketCount == 0
+        ? ''
+        : '${o.ticketCount} ${o.ticketCount == 1 ? 'ticket' : 'tickets'}';
+    final String joined = <String>[if (b.isNotEmpty) b, if (t.isNotEmpty) t].join(' + ');
+    return joined.isEmpty ? '${o.activeCount} active' : joined;
+  }
+}
+
 class _ReminderCard extends StatelessWidget {
   const _ReminderCard({
     required this.row,
@@ -753,6 +937,17 @@ class _ReminderCard extends StatelessWidget {
   bool get _titleCarriesAmount {
     final String title = '${row['title'] ?? ''}'.trim();
     return RegExp(r'₹\s*[\d,]+(\.\d+)?$').hasMatch(title);
+  }
+
+  /// The title without the trailing amount when the amount is shown at the
+  /// right edge: "ICICI Bank payment — ₹4,044" becomes "ICICI Bank payment".
+  String get _displayTitle {
+    final String raw = '${row['title'] ?? 'Reminder'}'.trim();
+    if (!_titleCarriesAmount || row['amount'] == null) return raw;
+    final String stripped = raw
+        .replaceFirst(RegExp(r'\s*[—\-–]\s*₹\s*[\d,]+(?:\.\d+)?\s*$'), '')
+        .trim();
+    return stripped.isEmpty ? raw : stripped;
   }
 
   Future<void> _openSource(BuildContext context) async {
@@ -854,12 +1049,12 @@ class _ReminderCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
-                      '${row['title'] ?? 'Reminder'}',
+                      _displayTitle,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: Typo.body(
                         pending ? skin.text : skin.textDim,
-                        size: 13.5,
+                        size: 14,
                         weight: FontWeight.w600,
                         height: 1.3,
                       ),
@@ -899,15 +1094,59 @@ class _ReminderCard extends StatelessWidget {
                     if (reminderFactLine(row).isNotEmpty) ...<Widget>[
                       const SizedBox(height: 2),
                       Text(
-                        reminderFactLine(row),
+                        reminderFactLine(row,
+                            includeSeat: !(kind == 'travel' &&
+                                travelSeatLabel(row).isNotEmpty)),
                         maxLines: kind == 'travel' ? 2 : 1,
                         overflow: TextOverflow.ellipsis,
-                        style: Typo.body(skin.textFaint, size: 10.5, height: 1.3),
+                        style: Typo.body(
+                          kind == 'travel' ? skin.textDim : skin.textFaint,
+                          size: kind == 'travel' ? 11 : 10.5,
+                          height: 1.35,
+                          weight: kind == 'travel' ? FontWeight.w500 : FontWeight.w400,
+                        ),
                       ),
                     ],
                   ],
                 ),
               ),
+              if (amount != null && amount > 0)
+                Padding(
+                  padding: const EdgeInsets.only(left: 8, right: 2),
+                  child: Text(
+                    state.numbersHidden ? kHiddenMoney : money(amount),
+                    textAlign: TextAlign.right,
+                    style: Typo.num(
+                      overdue ? skin.danger : (pending ? skin.text : skin.textDim),
+                      size: 14.5,
+                      weight: FontWeight.w700,
+                    ),
+                  ),
+                )
+              else if (kind == 'travel' && travelSeatLabel(row).isNotEmpty)
+                Container(
+                  margin: const EdgeInsets.only(left: 8, right: 2),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: tint.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(color: tint.withValues(alpha: 0.28)),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        'Seat ${row['seat'] ?? ''}',
+                        style: Typo.num(tint, size: 11.5, weight: FontWeight.w700),
+                      ),
+                      if ('${row['coach'] ?? ''}'.trim().isNotEmpty)
+                        Text(
+                          '${row['coach']}',
+                          style: Typo.body(tint, size: 10, weight: FontWeight.w600),
+                        ),
+                    ],
+                  ),
+                ),
               if (pending)
                 PopupMenuButton<String>(
                   color: skin.surface,
@@ -1039,7 +1278,7 @@ class _ReminderCard extends StatelessWidget {
                       await state.store.setReminderStatus(id, 'done');
                       await onChanged();
                     },
-                    child: Text('Done', style: Typo.body(skin.accent, size: 12)),
+                    child: Text('Done', style: Typo.body(skin.accent, size: 12, weight: FontWeight.w600)),
                   ),
                   TextButton(
                     style: TextButton.styleFrom(

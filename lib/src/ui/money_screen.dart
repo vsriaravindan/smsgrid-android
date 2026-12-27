@@ -40,8 +40,6 @@ String _short(num value) => money(value);
 
 String _masked(bool hidden, String text) => hidden ? kHiddenMoney : text;
 
-String _tile(num value) => _short(value);
-
 String _tileSigned(num value) {
   final String prefix = value >= 0 ? '+' : '−';
   return '$prefix${_short(value.abs())}';
@@ -264,6 +262,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
       : DateTime.now().millisecondsSinceEpoch - _days * 86400000;
 
   int _days = 30;
+  bool _showAllAccounts = false;
   Map<String, Object?> _summary = <String, Object?>{};
   List<Map<String, Object?>> _byCategory = <Map<String, Object?>>[];
   List<Map<String, Object?>> _byDay = <Map<String, Object?>>[];
@@ -319,37 +318,468 @@ class _MoneyScreenState extends State<MoneyScreen> {
   /// quiet days as gaps rather than compressing them away.
   List<double> _dailySeries() => dailySpendSeries(_byDay, span: _days == 0 ? 90 : _days);
 
+  String get _rangeLabel {
+    switch (_days) {
+      case 7:
+        return 'Last 7 days';
+      case 30:
+        return 'Last 30 days';
+      case 90:
+        return 'Last 90 days';
+      default:
+        return 'All time';
+    }
+  }
+
+  List<Map<String, Object?>> get _accountsByBalance {
+    final List<Map<String, Object?>> sorted = List<Map<String, Object?>>.from(_accounts);
+    sorted.sort((Map<String, Object?> a, Map<String, Object?> b) {
+      final double ba = ((a['balance'] as num?) ?? 0).toDouble();
+      final double bb = ((b['balance'] as num?) ?? 0).toDouble();
+      return bb.compareTo(ba);
+    });
+    return sorted;
+  }
+
+  double get _totalBalance => _accounts.fold<double>(
+        0,
+        (double sum, Map<String, Object?> r) =>
+            sum + ((r['balance'] as num?) ?? 0).toDouble(),
+      );
+
+  Future<void> _openAllMovements() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => MoneyDetailScreen(
+          state: widget.state,
+          title: 'All movements',
+          caption: '$_rangeLabel · newest first. Tap a movement for its SMS.',
+          loader: () => widget.state.store.transactions(sinceMs: _sinceMs()),
+        ),
+      ),
+    );
+    await _load();
+  }
+
   @override
   Widget build(BuildContext context) {
     final Skin skin = SkinScope.of(context);
     final AppState state = widget.state;
     final double debit = ((_summary['debit'] as num?) ?? 0).toDouble();
     final double credit = ((_summary['credit'] as num?) ?? 0).toDouble();
-    // The hero is money that actually moved in or out of a bank account.
-    // `net` (credit − card spend) is still returned by the store for old callers
-    // but it is the wrong figure: it never sees a card bill payment, a loan
-    // instalment or an ATM withdrawal, the three largest things that hit a
-    // balance. Reading it here is what printed a wrong number under a label that
-    // said SPENT.
     final double cashNet = ((_summary['cash_net'] as num?) ?? 0).toDouble();
     final double cardPayments = ((_summary['card_payments'] as num?) ?? 0).toDouble();
     final double loanPayments = ((_summary['loan_payments'] as num?) ?? 0).toDouble();
-    final int count = ((_summary['count'] as num?) ?? 0).toInt();
     final List<double> series = _dailySeries();
+    final List<Map<String, Object?>> accounts = _accountsByBalance;
+    final bool collapsedAccounts = accounts.length > 3 && !_showAllAccounts;
+    final List<Map<String, Object?>> visibleAccounts =
+        collapsedAccounts ? accounts.sublist(0, 3) : accounts;
+    final bool wide =
+        MediaQuery.sizeOf(context).width >= 900 && _cardCycles.isNotEmpty;
+    final int spendCount = _byCategory.fold<int>(
+      0,
+      (int sum, Map<String, Object?> r) => sum + (((r['count'] as num?) ?? 0).toInt()),
+    );
+
+    final List<Widget> moneyColumn = <Widget>[
+      // 1. What you have: calm total first, details behind a fold.
+      if (accounts.isNotEmpty)
+        Glass(
+          padding: const EdgeInsets.all(18),
+          glow: skin.positive,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Text('IN YOUR ACCOUNTS', style: Typo.label(skin.textFaint)),
+                  const Spacer(),
+                  Icon(Icons.account_balance_rounded, size: 15, color: skin.positive),
+                ],
+              ),
+              const SizedBox(height: 4),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  _masked(state.numbersHidden, money(_totalBalance)),
+                  maxLines: 1,
+                  style: Typo.hero(
+                    _totalBalance >= 0 ? skin.text : skin.danger,
+                    size: 38,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                accounts.length == 1
+                    ? 'Balance across 1 bank account, from your latest bank SMS.'
+                    : 'Balance across ${accounts.length} bank accounts, from your latest bank SMS.',
+                style: Typo.body(skin.textFaint, size: 11, height: 1.4),
+              ),
+              if (state.biometricLock && !state.balanceUnlocked) ...<Widget>[
+                const SizedBox(height: 10),
+                TextButton.icon(
+                  onPressed: () async => state.unlockBalance(),
+                  icon: const Icon(Icons.fingerprint_rounded, size: 16),
+                  label: const Text('Reveal balances'),
+                ),
+              ],
+            ],
+          ),
+        )
+      else
+        Glass(
+          padding: const EdgeInsets.all(16),
+          child: Text(
+            'No account balance has arrived yet. Bank SMS that mentions "Avl Bal" will fill this in.',
+            style: Typo.body(skin.textDim, size: 12.5, height: 1.45),
+          ),
+        ),
+
+      if (accounts.isNotEmpty) ...<Widget>[
+        const SizedBox(height: 12),
+        Glass(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Column(
+            children: <Widget>[
+              for (int i = 0; i < visibleAccounts.length; i++)
+                _AccountRow(
+                  row: visibleAccounts[i],
+                  skin: skin,
+                  hidden: state.numbersHidden,
+                  last: i == visibleAccounts.length - 1 && accounts.length <= 3,
+                  onTap: () => _renameAccount(visibleAccounts[i]),
+                ),
+              if (accounts.length > 3)
+                InkWell(
+                  onTap: () => setState(() => _showAllAccounts = !_showAllAccounts),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                    child: Row(
+                      children: <Widget>[
+                        Text(
+                          _showAllAccounts
+                              ? 'Show fewer accounts'
+                              : 'Show all ${accounts.length} accounts',
+                          style: Typo.body(skin.accent, size: 11.5),
+                        ),
+                        const Spacer(),
+                        Icon(
+                          _showAllAccounts
+                              ? Icons.keyboard_arrow_up_rounded
+                              : Icons.keyboard_arrow_down_rounded,
+                          size: 16,
+                          color: skin.textFaint,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(top: 6, left: 4),
+          child: Text(
+            'Savings and current accounts only. Tap an account to rename it.',
+            style: Typo.body(skin.textFaint, size: 10, height: 1.4),
+          ),
+        ),
+      ],
+
+      // 2. What you owe on cards (phone; the wide layout has the column).
+      if (_cardCycles.isNotEmpty && !wide) ...<Widget>[
+        const SizedBox(height: 20),
+        _CardsColumn(
+          cycles: _cardCycles,
+          skin: skin,
+          hidden: state.numbersHidden,
+          onOpenAll: _openCards,
+          onOpenCard: _openCardDetail,
+          maxTiles: 2,
+        ),
+      ],
+
+      // 3. What you spent.
+      const SizedBox(height: 20),
+      SectionHeader(title: 'Spending', caption: _rangeLabel),
+      const SizedBox(height: 4),
+      Row(
+        children: <Widget>[
+          for (final MapEntry<String, int> entry in <String, int>{
+            '7 days': 7,
+            '30 days': 30,
+            '90 days': 90,
+            'All': 0,
+          }.entries)
+            Padding(
+              padding: const EdgeInsets.only(right: 7),
+              child: FilterPill(
+                label: entry.key,
+                selected: _days == entry.value,
+                onTap: () {
+                  setState(() => _days = entry.value);
+                  _load();
+                },
+              ),
+            ),
+        ],
+      ),
+      const SizedBox(height: 12),
+      Glass(
+        padding: const EdgeInsets.all(18),
+        glow: skin.accent,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Text('SPENT', style: Typo.label(skin.textFaint)),
+                const Spacer(),
+                if (credit > 0)
+                  Text(
+                    'received ${_masked(state.numbersHidden, money(credit))}',
+                    style: Typo.body(skin.positive, size: 11),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                _masked(state.numbersHidden, money(debit)),
+                maxLines: 1,
+                style: Typo.hero(skin.text, size: 36),
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              debit <= 0
+                  ? 'No card or UPI spending in this range.'
+                  : '$spendCount ${spendCount == 1 ? 'payment' : 'payments'} on cards and UPI · ${_rangeLabel.toLowerCase()}',
+              style: Typo.body(skin.textFaint, size: 11, height: 1.4),
+            ),
+            if (debit > 0 && series.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 12),
+              SpendChart(values: series, labels: <String>[], skin: skin, height: 140),
+              const SizedBox(height: 8),
+              InkWell(
+                onTap: _openDaily,
+                borderRadius: BorderRadius.circular(8),
+                child: Row(
+                  children: <Widget>[
+                    Text('Tap for day by day',
+                        style: Typo.body(skin.textFaint, size: 10.5)),
+                    const Spacer(),
+                    Text('See all spending',
+                        style: Typo.body(skin.accent, size: 11)),
+                    const SizedBox(width: 4),
+                    Icon(Icons.chevron_right_rounded,
+                        size: 15, color: skin.textFaint),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+
+      // 3b. Where it went + top merchants.
+      if (_byCategory.isNotEmpty) ...<Widget>[
+        const SizedBox(height: 18),
+        const SectionHeader(title: 'Where it went'),
+        Glass(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            children: <Widget>[
+              for (int i = 0; i < _byCategory.length && i < 6; i++)
+                _CategoryRow(
+                  row: _byCategory[i],
+                  peak: ((_byCategory.first['amount'] as num?) ?? 1).toDouble(),
+                  skin: skin,
+                  index: i,
+                  onTap: () => _openCategory('${_byCategory[i]['name'] ?? 'other'}'),
+                ),
+            ],
+          ),
+        ),
+      ],
+      if (_merchants.isNotEmpty) ...<Widget>[
+        const SizedBox(height: 18),
+        const SectionHeader(title: 'Top merchants'),
+        Glass(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Column(
+            children: <Widget>[
+              for (int i = 0; i < _merchants.length && i < 6; i++)
+                _MerchantRow(
+                  index: i,
+                  row: _merchants[i],
+                  skin: skin,
+                  onTap: () => _openMerchant('${_merchants[i]['name'] ?? 'Unknown'}'),
+                ),
+            ],
+          ),
+        ),
+      ],
+
+      // 4. Money moved through bank accounts (secondary, still drillable).
+      const SizedBox(height: 20),
+      const SectionHeader(
+        title: 'Money moved',
+        caption: 'Savings and current accounts only',
+      ),
+      const SizedBox(height: 8),
+      Glass(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        child: Column(
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(Icons.south_west_rounded, size: 14, color: skin.positive),
+                const SizedBox(width: 8),
+                Expanded(child: Text('Money in', style: Typo.body(skin.textDim, size: 12))),
+                Text(
+                  _masked(state.numbersHidden, money(credit)),
+                  style: Typo.num(skin.positive, size: 13, weight: FontWeight.w600),
+                ),
+              ],
+            ),
+            if (cardPayments > 0) ...<Widget>[
+              const SizedBox(height: 8),
+              _MovedRow(
+                icon: Icons.credit_card_rounded,
+                label: 'Paid to cards',
+                value: _masked(state.numbersHidden, money(cardPayments)),
+                skin: skin,
+                onTap: () => _openKind(
+                  'card_payment',
+                  'Paid to cards',
+                  'Card bill payments are money out, but not spending.',
+                ),
+              ),
+            ],
+            if (loanPayments > 0) ...<Widget>[
+              const SizedBox(height: 8),
+              _MovedRow(
+                icon: Icons.account_balance_rounded,
+                label: 'Loan instalments',
+                value: _masked(state.numbersHidden, money(loanPayments)),
+                skin: skin,
+                onTap: () => _openKind(
+                  'loan_payment',
+                  'Loan instalments',
+                  'An EMI pays down a loan; it is not a purchase.',
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+            Divider(height: 1, color: skin.lineSoft),
+            const SizedBox(height: 10),
+            Row(
+              children: <Widget>[
+                Icon(Icons.swap_horiz_rounded, size: 15, color: skin.textDim),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text('Net cash flow', style: Typo.body(skin.textDim, size: 12.5)),
+                      Text(
+                        'Money in minus money out of your bank accounts.',
+                        style: Typo.body(skin.textFaint, size: 10.5, height: 1.3),
+                      ),
+                    ],
+                  ),
+                ),
+                Text(
+                  _masked(state.numbersHidden, _tileSigned(cashNet)),
+                  style: Typo.num(
+                    cashNet >= 0 ? skin.positive : skin.danger,
+                    size: 14,
+                    weight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+
+      // 5. Recent movements.
+      const SizedBox(height: 20),
+      SectionHeader(
+        title: 'Recent movements',
+        caption: _transactions.isEmpty
+            ? 'Bank SMS with an amount and a debit or credit word are picked up automatically.'
+            : 'Newest ${_transactions.length > 8 ? 8 : _transactions.length} of ${_transactions.length} in $_rangeLabel',
+        trailing: _transactions.length > 8
+            ? TextButton(
+                onPressed: _openAllMovements,
+                child: Text('See all', style: Typo.body(skin.accent, size: 11.5)),
+              )
+            : null,
+      ),
+      if (_transactions.isEmpty)
+        Glass(
+          padding: const EdgeInsets.all(20),
+          child: Text(
+            'Nothing parsed in this range. Try a wider window, or sync the device inbox from Settings.',
+            style: Typo.body(skin.textDim, size: 12.5, height: 1.5),
+          ),
+        )
+      else ...<Widget>[
+        Glass(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Column(
+            children: <Widget>[
+              for (int i = 0; i < _transactions.length && i < 8; i++)
+                _TxnRow(
+                  row: _transactions[i],
+                  skin: skin,
+                  first: i == 0,
+                  onTap: () => _openTxnMessage(context, _transactions[i]),
+                  onEdit: _transactions[i]['card_id'] == null
+                      ? () => showTransactionEditSheet(
+                            context: context,
+                            state: widget.state,
+                            row: _transactions[i],
+                            onChanged: _load,
+                          )
+                      : null,
+                ),
+            ],
+          ),
+        ),
+        if (_transactions.length > 8)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Center(
+              child: TextButton(
+                onPressed: _openAllMovements,
+                child: Text('View all ${_transactions.length} movements',
+                    style: Typo.body(skin.accent, size: 12)),
+              ),
+            ),
+          ),
+      ],
+    ];
+
+    final Widget moneyList = ListView(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+      children: moneyColumn,
+    );
 
     return PageFrame(
       child: Column(
         children: <Widget>[
           ScreenHeader(
             title: 'Money',
-            caption: count == 0
-                ? 'No bank messages parsed yet'
-                : count == 1
-                    ? '1 movement parsed from bank SMS'
-                    : '$count movements parsed from bank SMS',
+            caption: 'Accounts, cards and spending',
             actions: <Widget>[
-              // One tap hides every figure; it is the difference between showing
-              // someone a message and showing them your spending.
               RoundButton(
                 icon: widget.state.numbersHidden
                     ? Icons.visibility_off_rounded
@@ -357,8 +787,6 @@ class _MoneyScreenState extends State<MoneyScreen> {
                 tooltip: widget.state.numbersHidden ? 'Show figures' : 'Hide figures',
                 color: widget.state.numbersHidden ? skin.accent : null,
                 onPressed: () async {
-                  // With the fingerprint lock armed, the eye asks for the
-                  // fingerprint instead of simply revealing.
                   if (widget.state.biometricLock && !widget.state.balanceUnlocked) {
                     await widget.state.unlockBalance();
                   } else {
@@ -371,380 +799,8 @@ class _MoneyScreenState extends State<MoneyScreen> {
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-                : LayoutBuilder(builder: (BuildContext bctx, BoxConstraints box) {
-                    // Two columns need room for both: at 900 the money column
-                    // still gets ~660px beside a 320px card column. Below that
-                    // the cards stay a section inside the money list, exactly
-                    // where they were — a column is a responsive intention, not
-                    // a reason to squeeze either side.
-                    final bool wide = box.maxWidth >= 900 && _cardCycles.isNotEmpty;
-                    final List<Widget> moneyColumn = <Widget>[
-                      Row(
-                        children: <Widget>[
-                          for (final MapEntry<String, int> entry in <String, int>{
-                            '7 days': 7,
-                            '30 days': 30,
-                            '90 days': 90,
-                            'All': 0,
-                          }.entries)
-                            Padding(
-                              padding: const EdgeInsets.only(right: 7),
-                              child: FilterPill(
-                                label: entry.key,
-                                selected: _days == entry.value,
-                                onTap: () {
-                                  setState(() => _days = entry.value);
-                                  _load();
-                                },
-                              ),
-                            ),
-                        ],
-                      ),
-                      // A wide screen has room for the cards beside the money,
-                      // so they lead the column. On a phone they stay inline
-                      // further down, exactly as before. One widget, one set of
-                      // figures.
-                      const SizedBox(height: 14),
-                      Glass(
-                        padding: const EdgeInsets.all(18),
-                        glow: skin.accent,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(kNetCashFlowLabel, style: Typo.label(skin.textFaint)),
-                            const SizedBox(height: 4),
-                            // The hero is now an exact rupee figure, which can be
-                            // nine characters longer than "₹19.4Cr". Scale it down
-                            // rather than abbreviate: the number is the point.
-                            FittedBox(
-                              fit: BoxFit.scaleDown,
-                              alignment: Alignment.centerLeft,
-                              child: Text(
-                                  _masked(state.numbersHidden,
-                                      netCashFlowHero(cashNet)),
-                                  maxLines: 1,
-                                  style: Typo.hero(
-                                      cashNet >= 0 ? skin.text : skin.danger,
-                                      size: 38)),
-                            ),
-                            const SizedBox(height: 6),
-                            // The number the owner asked for is "what happened to
-                            // my money", not "what did I spend on a card". Saying
-                            // so under it stops the hero being read as spend —
-                            // and stops someone concluding the app lost a
-                            // payment.
-                            Text(kNetCashFlowCaption,
-                                style: Typo.body(skin.textFaint, size: 11)),
-                            const SizedBox(height: 12),
-                            Row(
-                              children: <Widget>[
-                                Expanded(
-                                  child: StatTile(
-                                    value: _masked(state.numbersHidden, _tile(credit)),
-                                    label: 'received',
-                                    color: skin.positive,
-                                    icon: Icons.south_west_rounded,
-                                  ),
-                                ),
-                                Expanded(
-                                  child: StatTile(
-                                    value: _masked(state.numbersHidden, _tileSigned(cashNet)),
-                                    label: 'net cash flow',
-                                    color: cashNet >= 0 ? skin.positive : skin.danger,
-                                    icon: Icons.balance_rounded,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            // Spending did not disappear when the hero changed:
-                            // the card purchases are still here, and still
-                            // tappable to their own SMS, because a figure you
-                            // cannot drill into is a figure you have to trust.
-                            if (debit > 0) ...<Widget>[
-                              const SizedBox(height: 12),
-                              InkWell(
-                                onTap: () => _openKind('spend', 'Spent',
-                                    'Card and UPI purchases. They reach the cash '
-                                    'total above only when the card bill is paid.'),
-                                borderRadius: BorderRadius.circular(8),
-                                child: Row(
-                                  children: <Widget>[
-                                    Icon(Icons.shopping_bag_rounded,
-                                        size: 14, color: skin.accent2),
-                                    const SizedBox(width: 7),
-                                    Text('Spent on cards & UPI',
-                                        style: Typo.body(skin.textFaint, size: 11.5)),
-                                    const Spacer(),
-                                    Text(
-                                      _masked(state.numbersHidden, money(debit)),
-                                      style: Typo.num(skin.textDim, size: 13,
-                                          weight: FontWeight.w600),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Icon(Icons.chevron_right_rounded,
-                                        size: 15, color: skin.textFaint),
-                                  ],
-                                ),
-                              ),
-                            ],
-                            if (cardPayments > 0) ...<Widget>[
-                              const SizedBox(height: 12),
-                              InkWell(
-                                onTap: () => _openKind('card_payment',
-                                    'Paid to cards',
-                                    'Card bill payments are money out, but not spending.'),
-                                borderRadius: BorderRadius.circular(8),
-                                child: Row(
-                                children: <Widget>[
-                                  Icon(Icons.credit_card_rounded, size: 14, color: skin.accent2),
-                                  const SizedBox(width: 7),
-                                  Text('Paid to cards',
-                                      style: Typo.body(skin.textFaint, size: 11.5)),
-                                  const Spacer(),
-                                  Text(
-                                    _masked(state.numbersHidden, money(cardPayments)),
-                                    style: Typo.num(skin.textDim, size: 13, weight: FontWeight.w600),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Icon(Icons.chevron_right_rounded,
-                                      size: 15, color: skin.textFaint),
-                                ],
-                              ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                'Card bill payments are money out, but not spending.',
-                                style: Typo.body(skin.textFaint, size: 10.5),
-                              ),
-                            ],
-                            if (loanPayments > 0) ...<Widget>[
-                              const SizedBox(height: 10),
-                              InkWell(
-                                onTap: () => _openKind('loan_payment',
-                                    'Loan instalments',
-                                    'An EMI pays down a loan; it is not a purchase.'),
-                                borderRadius: BorderRadius.circular(8),
-                                child: Row(
-                                children: <Widget>[
-                                  Icon(Icons.account_balance_rounded,
-                                      size: 14, color: skin.accent2),
-                                  const SizedBox(width: 7),
-                                  Text('Loan instalments',
-                                      style: Typo.body(skin.textFaint, size: 11.5)),
-                                  const Spacer(),
-                                  Text(
-                                    _masked(state.numbersHidden, money(loanPayments)),
-                                    style: Typo.num(skin.textDim, size: 13,
-                                        weight: FontWeight.w600),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Icon(Icons.chevron_right_rounded,
-                                      size: 15, color: skin.textFaint),
-                                ],
-                              ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                'An EMI pays down a loan; it is not a purchase.',
-                                style: Typo.body(skin.textFaint, size: 10.5),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      // Balances live outside the hero card, as their own
-                      // section: they are a different question from "what did I
-                      // spend", and there can be more than one.
-                      if (_accounts.isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 18),
-                        SectionHeader(
-                          title: 'Accounts',
-                          caption: _accounts.length == 1
-                              ? 'Balance from your bank messages'
-                              : '${_accounts.length} accounts, each with its own balance',
-                          trailing: widget.state.biometricLock &&
-                                  !widget.state.balanceUnlocked
-                              ? TextButton.icon(
-                                  onPressed: () async {
-                                    await widget.state.unlockBalance();
-                                  },
-                                  icon: const Icon(Icons.fingerprint_rounded, size: 15),
-                                  label: Text('Reveal',
-                                      style: Typo.body(skin.accent, size: 11.5)),
-                                )
-                              : null,
-                        ),
-                        Glass(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          child: Column(
-                            children: <Widget>[
-                              for (final Map<String, Object?> account in _accounts)
-                                _AccountRow(
-                                  row: account,
-                                  skin: skin,
-                                  hidden: state.numbersHidden,
-                                  last: account == _accounts.last,
-                                  onTap: () => _renameAccount(account),
-                                ),
-                            ],
-                          ),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.only(top: 6, left: 4),
-                          child: Text(
-                            'Savings and current accounts only — card limits and '
-                            'statement dues are below, under Cards.',
-                            style: Typo.body(skin.textFaint, size: 10, height: 1.4),
-                          ),
-                        ),
-                      ],
-                      // Cards sit under Money but are their own kind of thing: a
-                      // statement is a debt with a date, a balance is money you
-                      // hold. Each tile opens the card's own page.
-                      // On a phone the cards are a section here; on a wide
-                      // screen they are the top-right column above. One widget,
-                      // so the figures cannot differ.
-                      if (_cardCycles.isNotEmpty && !wide) ...<Widget>[
-                        const SizedBox(height: 18),
-                        _CardsColumn(
-                          cycles: _cardCycles,
-                          skin: skin,
-                          hidden: state.numbersHidden,
-                          onOpenAll: _openCards,
-                          onOpenCard: _openCardDetail,
-                        ),
-                      ],
-                      if (debit > 0) ...<Widget>[
-                        const SizedBox(height: 18),
-                        SectionHeader(
-                          title: 'Daily spend',
-                          caption: _days == 0 ? 'Last 90 days' : 'Last $_days days',
-                        ),
-                        Glass(
-                          padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-                          child: InkWell(
-                            onTap: _openDaily,
-                            child: Column(
-                              children: <Widget>[
-                                // The detailed chart comes first: how much, when,
-                                // and whether that is unusual for you.
-                                SpendChart(
-                                  values: series,
-                                  labels: <String>[],
-                                  skin: skin,
-                                  height: 148,
-                                ),
-                                const SizedBox(height: 8),
-                                Row(
-                                  children: <Widget>[
-                                    Text('Tap for day by day',
-                                        style: Typo.body(skin.textFaint, size: 10.5)),
-                                    const Spacer(),
-                                    Icon(Icons.chevron_right_rounded,
-                                        size: 15, color: skin.textFaint),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                      if (_byCategory.isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 18),
-                        const SectionHeader(title: 'Where it went'),
-                        Glass(
-                          padding: const EdgeInsets.all(16),
-                          child: Column(
-                            children: <Widget>[
-                              // Indexed, not indexOf: identical map literals from
-                              // the query are distinct objects, and a -1 index
-                              // silently selected the last palette entry for
-                              // every row.
-                              for (int i = 0; i < _byCategory.length && i < 6; i++)
-                                _CategoryRow(
-                                  row: _byCategory[i],
-                                  peak: ((_byCategory.first['amount'] as num?) ?? 1).toDouble(),
-                                  skin: skin,
-                                  index: i,
-                                  onTap: () => _openCategory(
-                                      '${_byCategory[i]['name'] ?? 'other'}'),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ],
-                      if (_merchants.isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 18),
-                        const SectionHeader(title: 'Top merchants'),
-                        Glass(
-                          padding: const EdgeInsets.symmetric(vertical: 6),
-                          child: Column(
-                            children: <Widget>[
-                              for (int i = 0; i < _merchants.length; i++)
-                                _MerchantRow(
-                                  index: i,
-                                  row: _merchants[i],
-                                  skin: skin,
-                                  onTap: () =>
-                                      _openMerchant('${_merchants[i]['name'] ?? 'Unknown'}'),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 18),
-                      SectionHeader(
-                        title: 'Movements',
-                        caption: _transactions.isEmpty
-                            ? 'Bank SMS with an amount and a debit or credit word are picked up automatically.'
-                            : '${_transactions.length} parsed',
-                      ),
-                      if (_transactions.isEmpty)
-                        Glass(
-                          padding: const EdgeInsets.all(20),
-                          child: Text(
-                            'Nothing parsed in this range. Try a wider window, or sync the device inbox from Settings.',
-                            style: Typo.body(skin.textDim, size: 12.5, height: 1.5),
-                          ),
-                        )
-                      else
-                        Glass(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          child: Column(
-                            children: <Widget>[
-                              for (int i = 0; i < _transactions.length && i < 80; i++)
-                                _TxnRow(
-                                  row: _transactions[i],
-                                  skin: skin,
-                                  first: i == 0,
-                                  // Never a dead tap: a row with no message id
-                                  // still has parsed fields worth showing.
-                                  onTap: () => _openTxnMessage(context, _transactions[i]),
-                                  onEdit: _transactions[i]['card_id'] == null
-                                      ? () => showTransactionEditSheet(
-                                            context: context,
-                                            state: widget.state,
-                                            row: _transactions[i],
-                                            onChanged: _load,
-                                          )
-                                      : null,
-                                ),
-                            ],
-                          ),
-                        ),
-                    ];
-                    // The money column: the range pills, the hero, accounts,
-                    // the chart, where it went, merchants, movements.
-                    final Widget moneyList = ListView(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
-                      children: moneyColumn,
-                    );
+                : Builder(builder: (BuildContext bctx) {
                     if (!wide) return moneyList;
-                    // Wide: the cards get their own column beside the money.
-                    // Nothing about what they compute changes — this is the same
-                    // _CardsColumn widget drawing the same `cardCycles` rows it
-                    // drew inside the list, so a figure cannot differ between
-                    // the two layouts.
                     return Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
@@ -775,6 +831,40 @@ class _MoneyScreenState extends State<MoneyScreen> {
   }
 }
 
+class _MovedRow extends StatelessWidget {
+  const _MovedRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.skin,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+  final Skin skin;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Row(
+        children: <Widget>[
+          Icon(icon, size: 14, color: skin.accent2),
+          const SizedBox(width: 8),
+          Expanded(child: Text(label, style: Typo.body(skin.textDim, size: 12))),
+          Text(value, style: Typo.num(skin.text, size: 13, weight: FontWeight.w600)),
+          const SizedBox(width: 4),
+          Icon(Icons.chevron_right_rounded, size: 15, color: skin.textFaint),
+        ],
+      ),
+    );
+  }
+}
+
 /// The cards, as their own block.
 ///
 /// One widget for both layouts: on a phone it is a section inside the money
@@ -787,6 +877,7 @@ class _CardsColumn extends StatelessWidget {
     required this.hidden,
     required this.onOpenAll,
     required this.onOpenCard,
+    this.maxTiles,
   });
 
   final List<Map<String, Object?>> cycles;
@@ -795,6 +886,28 @@ class _CardsColumn extends StatelessWidget {
   final VoidCallback onOpenAll;
   final void Function(Map<String, Object?> card) onOpenCard;
 
+  /// On a phone, show the two largest dues and let the Cards screen carry the
+  /// rest; a wall of five cards pushed Spending below the fold.
+  final int? maxTiles;
+
+  String _caption() {
+    double owed = 0;
+    int? nextDue;
+    int dueCount = 0;
+    for (final Map<String, Object?> c in cycles) {
+      final double o = ((c['outstanding'] as num?) ?? 0).toDouble();
+      final int? at = (c['due_at'] as num?)?.toInt();
+      if (o > 0.005) {
+        owed += o;
+        dueCount++;
+        if (at != null && (nextDue == null || at < nextDue)) nextDue = at;
+      }
+    }
+    if (dueCount == 0) return 'Nothing outstanding right now.';
+    final String amount = hidden ? kHiddenMoney : money(owed);
+    return '$amount owed · $dueCount ${dueCount == 1 ? 'card' : 'cards'}';
+  }
+
   @override
   Widget build(BuildContext context) {
     return Column(
@@ -802,7 +915,7 @@ class _CardsColumn extends StatelessWidget {
       children: <Widget>[
         SectionHeader(
           title: 'Cards',
-          caption: 'Statement dues — not spending, and not a balance.',
+          caption: _caption(),
           trailing: TextButton(
             onPressed: onOpenAll,
             child: Text('Bills & due dates',
@@ -813,12 +926,29 @@ class _CardsColumn extends StatelessWidget {
           padding: const EdgeInsets.symmetric(vertical: 4),
           child: Column(
             children: <Widget>[
-              for (final Map<String, Object?> card in cycles)
-                _CardTile(
-                  row: card,
-                  skin: skin,
-                  hidden: hidden,
-                  onTap: () => onOpenCard(card),
+              for (int i = 0; i < cycles.length; i++)
+                if (maxTiles == null || i < maxTiles!)
+                  _CardTile(
+                    row: cycles[i],
+                    skin: skin,
+                    hidden: hidden,
+                    onTap: () => onOpenCard(cycles[i]),
+                  ),
+              if (maxTiles != null && cycles.length > maxTiles!)
+                InkWell(
+                  onTap: onOpenAll,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                    child: Row(
+                      children: <Widget>[
+                        Text('View all ${cycles.length} cards',
+                            style: Typo.body(skin.accent, size: 11.5)),
+                        const Spacer(),
+                        Icon(Icons.chevron_right_rounded,
+                            size: 16, color: skin.textFaint),
+                      ],
+                    ),
+                  ),
                 ),
             ],
           ),
