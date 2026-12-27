@@ -57,8 +57,9 @@ void main() {
 
     // Due tab.
     await tester.tap(find.text('Due').last);
-    await waitFor(tester, find.textContaining('Overall'));
+    await waitFor(tester, find.textContaining('active'));
     await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('active'), findsWidgets);
     expect(tester.takeException(), isNull);
 
     // Settings tab and the MMS disclosure.
