@@ -17,11 +17,17 @@ adb shell "run-as app.smsgrid.smsgrid sh -c 'mkdir -p databases && rm -f databas
 adb shell am start -W -n app.smsgrid.smsgrid/.MainActivity
 # Cold Flutter debug start + 3267 messages to load; stay generous.
 sleep 14
-# Close the MMS pre-flight dialog ("Not now") if present, with back as fallback.
-adb shell input tap 545 1498 || true
-sleep 1
-adb shell input keyevent 4 || true
-sleep 2
+# Close the MMS pre-flight dialog ("Not now") only if it is actually on screen.
+# Never press Back here: at the root of the app that leaves to the launcher and
+# every later tap lands on the home screen.
+adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+if adb shell cat /sdcard/ui.xml 2>/dev/null | grep -q 'Not now'; then
+  adb shell input tap 545 1498 || true
+  sleep 2
+fi
+adb shell am start -W -n app.smsgrid.smsgrid/.MainActivity >/dev/null 2>&1 || true
+sleep 3
+adb shell dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -2 > artifacts/focus-before-shot.txt || true
 adb exec-out screencap -p > artifacts/01-inbox.png
 # Bottom navigation on 1080x2400: Money x=405, Due x=675, Settings x=945, y=2250.
 adb shell input tap 405 2250
