@@ -404,11 +404,11 @@ class _ComposeScreenState extends State<ComposeScreen> {
                     ),
                     if (_error != null) ...<Widget>[
                       const SizedBox(height: 10),
-                      Text(_error!, style: Typo.body(skin.danger, size: 12)),
+                      Text(_error!, style: Typo.body(Neon.red, size: 12)),
                     ],
                     if (blocker != null) ...<Widget>[
                       const SizedBox(height: 10),
-                      Text(blocker, style: Typo.body(skin.danger, size: 12)),
+                      Text(blocker, style: Typo.body(Neon.red, size: 12)),
                     ],
                     const SizedBox(height: 16),
                     SizedBox(
@@ -416,13 +416,31 @@ class _ComposeScreenState extends State<ComposeScreen> {
                       child: FilledButton(
                         onPressed: _canSend ? _send : null,
                         style: FilledButton.styleFrom(
+                          backgroundColor: Neon.cyan,
+                          foregroundColor: Neon.ink,
+                          disabledBackgroundColor: skin.line,
+                          disabledForegroundColor: skin.textFaint,
+                          elevation: _canSend ? 6 : 0,
+                          shadowColor: Neon.cyan.withValues(alpha: 0.85),
                           padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            side: _canSend
+                                ? BorderSide(
+                                    color: Colors.white.withValues(alpha: 0.5),
+                                    width: 0.8,
+                                  )
+                                : BorderSide.none,
+                          ),
                         ),
                         child: _sending
                             ? const SizedBox(
                                 width: 18,
                                 height: 18,
-                                child: CircularProgressIndicator(strokeWidth: 2),
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Neon.ink,
+                                ),
                               )
                             : const Text('Send'),
                       ),

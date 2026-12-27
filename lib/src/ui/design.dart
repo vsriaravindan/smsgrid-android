@@ -47,6 +47,26 @@ String categoryLabel(String category) => kCategoryLabel[category] ?? category;
 
 /// A resolved palette. One instance per theme; handed down through [SkinScope].
 @immutable
+/// Neon accents used for the Jio data space and sending (compose, send button,
+/// outgoing bubbles). Kept separately from the calm base skin so neon is a
+/// deliberate highlight, not the whole app.
+class Neon {
+  const Neon._();
+
+  static const Color cyan = Color(0xFF00E5FF);
+  static const Color violet = Color(0xFF8B5CFF);
+  static const Color pink = Color(0xFFFF3D9A);
+  static const Color amber = Color(0xFFFFC928);
+  static const Color red = Color(0xFFFF2D6F);
+  static const Color ink = Color(0xFF031016);
+
+  static const LinearGradient sweep = LinearGradient(
+    colors: <Color>[cyan, violet, pink],
+    begin: Alignment.centerLeft,
+    end: Alignment.centerRight,
+  );
+}
+
 class Skin {
   const Skin({
     required this.dark,

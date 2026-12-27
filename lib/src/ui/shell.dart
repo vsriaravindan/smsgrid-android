@@ -423,16 +423,24 @@ class _BarComposeButton extends StatelessWidget {
               height: 38,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                gradient: skin.accentSweep,
+                gradient: Neon.sweep,
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.5),
+                  width: 0.9,
+                ),
                 boxShadow: <BoxShadow>[
                   BoxShadow(
-                    color: skin.accent.withValues(alpha: 0.28),
-                    blurRadius: 12,
-                    offset: const Offset(0, 3),
+                    color: Neon.cyan.withValues(alpha: 0.55),
+                    blurRadius: 15,
+                    spreadRadius: 0.5,
+                  ),
+                  BoxShadow(
+                    color: Neon.pink.withValues(alpha: 0.32),
+                    blurRadius: 22,
                   ),
                 ],
               ),
-              child: Icon(Icons.add_rounded, size: 23, color: skin.bg),
+              child: const Icon(Icons.add_rounded, size: 23, color: Neon.ink),
             ),
           ),
         ),

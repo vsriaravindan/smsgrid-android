@@ -230,6 +230,16 @@ and Tamil twins share the day), keeps the plan quota, and returns today's readin
 history. The inbox strip and history sheet only read from that summary; with no alert today the
 bar sits at 0 after the daily reset and names the last alert.
 
+### Contacts and refresh rate
+
+`ContactPickerSheet` loads the complete phonebook (`searchContacts('', limit: 0)`;
+native treats a non-positive limit as unlimited) and filters in Dart by name or
+number. The A–Z rail (`_AlphabetRail`) maps touch Y to the nearest present letter
+and jumps the fixed-extent (`58 px`) `ListView` to that contact's index.
+`MainActivity.requestHighestRefreshRate()` requests the display mode with the
+highest refresh rate (`preferredDisplayModeId` + `preferredRefreshRate`) in
+`onCreate`.
+
 ### Outgoing messages and sending
 
 `ComposeScreen` and the composer at the bottom of `SenderThreadScreen` share

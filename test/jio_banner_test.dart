@@ -94,4 +94,62 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 50));
   });
+
+  testWidgets('the Jio strip is part of the inbox list and scrolls out of view', (
+    WidgetTester tester,
+  ) async {
+    late AppState state;
+    await tester.runAsync(() async {
+      final Directory dir = await Directory.systemTemp.createTemp('jio_scroll');
+      addTearDown(() => dir.delete(recursive: true));
+      final Store store = await Store.open(path: '${dir.path}/j.db');
+      addTearDown(store.close);
+      final RulesEngine engine =
+          RulesEngine.fromJsonString(File('assets/rules.json').readAsStringSync());
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await store.ingest(
+        externalId: 'jio_50',
+        sender: 'JT-JioPay-S',
+        body: 'Data usage Alert!\n50% of your daily data used as of 03-Jun-26 15:10\n'
+            'Jio Number: 8610097064\nDaily Quota: 2.50 GB',
+        receivedAt: now - 60000,
+        engine: engine,
+      );
+      for (int i = 0; i < 24; i++) {
+        await store.ingest(
+          externalId: 'bank_$i',
+          sender: 'VM-HDFCBK',
+          body: 'Rs ${100 + i}.00 debited from A/c XX4321 at CAFE. Avl Bal INR 9,500.',
+          receivedAt: now - 120000 - i * 60000,
+          engine: engine,
+        );
+      }
+      state = AppState(store: store, engine: engine);
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: themeFor(Skin.darkSkin),
+        home: SkinScope(skin: Skin.darkSkin, child: InboxScreen(state: state)),
+      ),
+    );
+    for (int i = 0; i < 10; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+
+    expect(find.text('JIO DAILY DATA'), findsOneWidget);
+    final Finder verticalList = find.byWidgetPredicate(
+      (Widget w) => w is ListView && w.scrollDirection == Axis.vertical,
+    );
+    expect(verticalList, findsOneWidget);
+    await tester.drag(verticalList, const Offset(0, -1200));
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.text('JIO DAILY DATA').hitTestable(), findsNothing,
+        reason: 'the Jio strip must scroll with the inbox, not stay pinned on top');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 50));
+  });
 }

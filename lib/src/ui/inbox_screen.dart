@@ -661,6 +661,7 @@ class _InboxScreenState extends State<InboxScreen> {
               RoundButton(
                 icon: Icons.edit_rounded,
                 tooltip: 'New message',
+                color: Neon.cyan,
                 onPressed: () async {
                   await Navigator.of(context).push(
                     MaterialPageRoute<void>(
@@ -743,8 +744,6 @@ class _InboxScreenState extends State<InboxScreen> {
                 await _load(silent: true);
               },
             ),
-          if (_jio.hasData && !_selecting)
-            _JioDataBanner(summary: _jio, skin: skin),
           _StatusStrip(state: state, skin: skin),
           if (_selecting)
             _SelectionBar(
@@ -834,6 +833,12 @@ class _InboxScreenState extends State<InboxScreen> {
                             : null,
                       )
                     : _MessageList(
+                        leading: _jio.hasData && !_selecting
+                            ? Padding(
+                                padding: const EdgeInsets.only(top: 2, bottom: 4),
+                                child: _JioDataBanner(summary: _jio, skin: skin),
+                              )
+                            : null,
                         selectedIds: _selecting ? _selected : null,
                         onSelect: (int id) => setState(() {
                           if (_selected.contains(id)) {
@@ -1140,14 +1145,12 @@ class _JioDataBanner extends StatelessWidget {
   final JioDataSummary summary;
   final Skin skin;
 
-  static const Color _jioBlue = Color(0xFF5B8CFF);
-
   Color get _barColor {
     final int p = summary.percent;
-    if (summary.today == null) return _jioBlue;
-    if (p >= 100) return skin.danger;
-    if (p >= 80) return skin.warning;
-    return _jioBlue;
+    if (summary.today == null) return Neon.cyan;
+    if (p >= 100) return Neon.red;
+    if (p >= 80) return Neon.amber;
+    return Neon.cyan;
   }
 
   String _detail(int nowMs) {
@@ -1171,11 +1174,22 @@ class _JioDataBanner extends StatelessWidget {
     final String spoken = 'Jio daily data: $headline. $detail. Tap for history.';
     void open() => _openJioHistory(context, summary, skin);
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 2, 14, 8),
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        gradient: Neon.sweep,
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: bar.withValues(alpha: 0.32),
+            blurRadius: 18,
+            spreadRadius: 0.5,
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.all(1.3),
       child: Glass(
+        radius: 20,
         padding: const EdgeInsets.fromLTRB(14, 11, 12, 11),
-        glow: bar,
         child: Semantics(
           button: true,
           label: spoken,
@@ -1190,24 +1204,30 @@ class _JioDataBanner extends StatelessWidget {
                   Row(
                     children: <Widget>[
                       const Icon(Icons.signal_cellular_alt_rounded,
-                          size: 15, color: _jioBlue),
+                          size: 15, color: Neon.cyan),
                       const SizedBox(width: 7),
                       Text('JIO DAILY DATA',
-                          style: Typo.label(skin.textFaint)),
+                          style: Typo.label(Neon.cyan, size: 10)),
                       const Spacer(),
                       Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 8, vertical: 3),
                         decoration: BoxDecoration(
-                          color: _jioBlue.withValues(alpha: 0.12),
+                          color: Neon.cyan.withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(8),
                           border: Border.all(
-                              color: _jioBlue.withValues(alpha: 0.28)),
+                              color: Neon.cyan.withValues(alpha: 0.6)),
+                          boxShadow: <BoxShadow>[
+                            BoxShadow(
+                              color: Neon.cyan.withValues(alpha: 0.25),
+                              blurRadius: 8,
+                            ),
+                          ],
                         ),
                         child: Text(
                           '${summary.quotaLabel} / day',
-                          style: Typo.body(bar, size: 10.5,
-                              weight: FontWeight.w600),
+                          style: Typo.body(Neon.cyan, size: 10.5,
+                              weight: FontWeight.w700),
                         ),
                       ),
                     ],
@@ -1234,18 +1254,29 @@ class _JioDataBanner extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 4),
-                      Icon(Icons.chevron_right_rounded,
-                          size: 16, color: skin.textFaint),
+                      const Icon(Icons.chevron_right_rounded,
+                          size: 16, color: Neon.cyan),
                     ],
                   ),
                   const SizedBox(height: 7),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(5),
-                    child: LinearProgressIndicator(
-                      value: summary.fraction,
-                      minHeight: 7,
-                      backgroundColor: skin.line,
-                      valueColor: AlwaysStoppedAnimation<Color>(bar),
+                  Container(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(6),
+                      boxShadow: <BoxShadow>[
+                        BoxShadow(
+                          color: bar.withValues(alpha: 0.55),
+                          blurRadius: 10,
+                        ),
+                      ],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(5),
+                      child: LinearProgressIndicator(
+                        value: summary.fraction,
+                        minHeight: 7,
+                        backgroundColor: skin.line.withValues(alpha: 0.7),
+                        valueColor: AlwaysStoppedAnimation<Color>(bar),
+                      ),
                     ),
                   ),
                 ],
@@ -1282,10 +1313,10 @@ class _JioHistorySheet extends StatelessWidget {
 
   Color _colorFor(int percent, {bool today = false}) {
     if (today) {
-      if (percent >= 100) return skin.danger;
-      if (percent >= 80) return skin.warning;
+      if (percent >= 100) return Neon.red;
+      if (percent >= 80) return Neon.amber;
     }
-    return _JioDataBanner._jioBlue;
+    return Neon.cyan;
   }
 
   @override
@@ -1308,7 +1339,7 @@ class _JioHistorySheet extends StatelessWidget {
               Row(
                 children: <Widget>[
                   const Icon(Icons.signal_cellular_alt_rounded,
-                      size: 19, color: _JioDataBanner._jioBlue),
+                      size: 19, color: Neon.cyan),
                   const SizedBox(width: 8),
                   Text('Jio daily data',
                       style: Typo.title(skin.text, size: 18)),
@@ -1351,7 +1382,7 @@ class _JioHistorySheet extends StatelessWidget {
                         minHeight: 9,
                         backgroundColor: skin.line,
                         valueColor: AlwaysStoppedAnimation<Color>(
-                          today == null ? _JioDataBanner._jioBlue : todayColor,
+                          today == null ? Neon.cyan : todayColor,
                         ),
                       ),
                     ),
@@ -1858,11 +1889,14 @@ class _MessageList extends StatelessWidget {
     required this.onRefresh,
     required this.contactNameFor,
     required this.onOpenThread,
+    this.leading,
     this.onSenderSheet,
     this.selectedIds,
     this.onSelect,
   });
 
+  /// A widget shown as the first scrollable item (the Jio data strip).
+  final Widget? leading;
   final List<Map<String, Object?>> rows;
   final ScrollController scroll;
   final bool loadingMore;
@@ -1943,6 +1977,7 @@ class _MessageList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final List<_Item> items = _buckets();
+    final bool hasLeading = leading != null;
     return RefreshIndicator(
       color: skin.accent,
       backgroundColor: skin.surface,
@@ -1950,18 +1985,20 @@ class _MessageList extends StatelessWidget {
       child: ListView.builder(
         controller: scroll,
         padding: const EdgeInsets.fromLTRB(14, 0, 14, 24),
-        itemCount: items.length + 1,
+        itemCount: items.length + (hasLeading ? 2 : 1),
         itemBuilder: (BuildContext context, int index) {
-          if (index == items.length) {
+          if (hasLeading && index == 0) return leading!;
+          final int itemIndex = hasLeading ? index - 1 : index;
+          if (itemIndex == items.length) {
             return _Footer(loadingMore: loadingMore, shown: rows.length, total: total, skin: skin);
           }
-          final _Item item = items[index];
+          final _Item item = items[itemIndex];
           if (item.headerTitle != null) {
             return _BucketHeader(
               title: item.headerTitle!,
               caption: item.headerCaption,
               skin: skin,
-              first: index == 0,
+              first: itemIndex == 0,
             );
           }
           if (item.group != null) {
@@ -1976,7 +2013,7 @@ class _MessageList extends StatelessWidget {
           final Map<String, Object?> row = item.row!;
           final String sender = (row['sender'] as String?) ?? '';
           return Stagger(
-            index: index,
+            index: itemIndex,
             child: _MessageRow(
               row: row,
               skin: skin,

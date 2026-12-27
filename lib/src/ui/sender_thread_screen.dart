@@ -188,98 +188,125 @@ class _SenderThreadScreenState extends State<SenderThreadScreen> {
   }
 
   Widget _composer(Skin skin, String title) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Color.alphaBlend(skin.surface.withValues(alpha: 0.94), skin.bg),
-        border: Border(top: BorderSide(color: skin.line)),
-      ),
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              if (_sendError != null)
-                Padding(
-                  padding: const EdgeInsets.only(left: 4, bottom: 6),
-                  child: Text(
-                    _sendError!,
-                    style: Typo.body(skin.danger, size: 11.5, height: 1.3),
-                  ),
-                ),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: <Widget>[
-                  Expanded(
-                    child: TextField(
-                      controller: _input,
-                      minLines: 1,
-                      maxLines: 4,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _sendInline(),
-                      style: Typo.body(skin.text, size: 14),
-                      decoration: InputDecoration(
-                        hintText: 'Message $title',
-                        hintStyle: Typo.body(skin.textFaint, size: 13.5),
-                        filled: true,
-                        fillColor: skin.surface.withValues(alpha: 0.75),
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 11),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(22),
-                          borderSide: BorderSide(color: skin.line),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(22),
-                          borderSide: BorderSide(color: skin.line),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(22),
-                          borderSide: BorderSide(
-                              color: skin.accent.withValues(alpha: 0.6)),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: _input,
-                    builder: (BuildContext _, TextEditingValue value, Widget?_ ) {
-                      final bool canSend =
-                          value.text.trim().isNotEmpty && !_sending;
-                      return IconButton(
-                        key: const Key('thread-send'),
-                        tooltip: 'Send message',
-                        onPressed: canSend ? _sendInline : null,
-                        style: IconButton.styleFrom(
-                          backgroundColor: skin.accent,
-                          foregroundColor: skin.bg,
-                          disabledBackgroundColor: skin.line,
-                          disabledForegroundColor: skin.textFaint,
-                          minimumSize: const Size(46, 46),
-                        ),
-                        icon: _sending
-                            ? SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: skin.bg,
-                                ),
-                              )
-                            : const Icon(Icons.send_rounded, size: 18),
-                      );
-                    },
-                  ),
-                ],
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Container(height: 1.4, decoration: const BoxDecoration(gradient: Neon.sweep)),
+        Container(
+          decoration: BoxDecoration(
+            color: Color.alphaBlend(
+              skin.surface.withValues(alpha: 0.94),
+              skin.bg,
+            ),
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: Neon.cyan.withValues(alpha: 0.10),
+                blurRadius: 14,
+                spreadRadius: 0.5,
               ),
             ],
           ),
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  if (_sendError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 4, bottom: 6),
+                      child: Text(
+                        _sendError!,
+                        style: Typo.body(Neon.red, size: 11.5, height: 1.3),
+                      ),
+                    ),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: <Widget>[
+                      Expanded(
+                        child: TextField(
+                          controller: _input,
+                          minLines: 1,
+                          maxLines: 4,
+                          textInputAction: TextInputAction.send,
+                          onSubmitted: (_) => _sendInline(),
+                          style: Typo.body(skin.text, size: 14),
+                          decoration: InputDecoration(
+                            hintText: 'Message $title',
+                            hintStyle: Typo.body(skin.textFaint, size: 13.5),
+                            filled: true,
+                            fillColor: skin.surface.withValues(alpha: 0.75),
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 14, vertical: 11),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(22),
+                              borderSide: BorderSide(color: skin.line),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(22),
+                              borderSide: BorderSide(
+                                color: Neon.cyan.withValues(alpha: 0.28),
+                              ),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(22),
+                              borderSide: const BorderSide(
+                                color: Neon.cyan,
+                                width: 1.4,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: _input,
+                        builder: (BuildContext _, TextEditingValue value, Widget? _) {
+                          final bool canSend =
+                              value.text.trim().isNotEmpty && !_sending;
+                          return IconButton(
+                            key: const Key('thread-send'),
+                            tooltip: 'Send message',
+                            onPressed: canSend ? _sendInline : null,
+                            style: IconButton.styleFrom(
+                              backgroundColor: Neon.cyan,
+                              foregroundColor: Neon.ink,
+                              disabledBackgroundColor: skin.line,
+                              disabledForegroundColor: skin.textFaint,
+                              elevation: canSend ? 6 : 0,
+                              shadowColor: Neon.cyan.withValues(alpha: 0.85),
+                              side: canSend
+                                  ? BorderSide(
+                                      color: Colors.white.withValues(alpha: 0.5),
+                                      width: 0.8,
+                                    )
+                                  : null,
+                              minimumSize: const Size(46, 46),
+                            ),
+                            icon: _sending
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Neon.ink,
+                                    ),
+                                  )
+                                : const Icon(Icons.send_rounded, size: 18),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
-      ),
+      ],
     );
   }
 
@@ -444,7 +471,7 @@ class SenderBubble extends StatelessWidget {
     // An outbound row is never "unread" — the owner wrote it — so the unread
     // emphasis is skipped outright rather than trusting the stored flag.
     final Color? border = outbound
-        ? skin.accent.withValues(alpha: 0.38)
+        ? Neon.cyan.withValues(alpha: 0.58)
         : (unread ? accent.withValues(alpha: 0.32) : null);
 
     return Align(
@@ -457,7 +484,7 @@ class SenderBubble extends StatelessWidget {
             radius: 16,
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
             borderColor: border,
-            glow: outbound ? skin.accent : null,
+            glow: outbound ? Neon.cyan : null,
             onTap: onTap,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -473,9 +500,15 @@ class SenderBubble extends StatelessWidget {
                     // this app's guess about what a *sender* is telling the
                     // owner, and nobody classified the owner's own words.
                     if (outbound)
-                      Text(
+                      const Text(
                         'You',
-                        style: Typo.label(skin.accent, size: 10.5),
+                        style: TextStyle(
+                          fontFamily: Typo.mono,
+                          color: Neon.cyan,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.1,
+                        ),
                       )
                     else
                       CategoryChip(category, dense: true),

@@ -115,8 +115,10 @@ class SmsBridge {
   }
 
   /// Contacts matching [query], for the compose screen's picker.
+  /// Fetch matching contacts. A [limit] of 0 (the default) returns every
+  /// contact — the phonebook picker must not silently stop at the first 30.
   Future<List<({String name, String number})>> searchContacts(String query,
-      {int limit = 30}) async {
+      {int limit = 0}) async {
     try {
       final List<Object?>? raw = await _channel.invokeMethod<List<Object?>>(
         'searchContacts',

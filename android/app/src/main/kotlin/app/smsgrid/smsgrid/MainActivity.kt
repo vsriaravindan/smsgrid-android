@@ -12,6 +12,7 @@ import android.provider.ContactsContract
 import android.provider.Settings
 import android.provider.Telephony
 import android.telephony.SmsManager
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -74,7 +75,31 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
+        requestHighestRefreshRate()
         captureComposeIntent(intent)
+    }
+
+    /**
+     * Ask the window for the display mode with the highest refresh rate (120 Hz
+     * and up on phones that support it). Android otherwise lets an app stay on
+     * the 60 Hz default; this only expresses a preference and silently keeps the
+     * default on a display that does not support anything faster.
+     */
+    private fun requestHighestRefreshRate() {
+        try {
+            @Suppress("DEPRECATION")
+            val display = windowManager.defaultDisplay
+            val best = display.supportedModes.maxByOrNull { it.refreshRate } ?: return
+            if (best.refreshRate <= 60f) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val lp = window.attributes
+                lp.preferredDisplayModeId = best.modeId
+                lp.preferredRefreshRate = best.refreshRate
+                window.attributes = lp
+            }
+        } catch (_: Exception) {
+            // A device that refuses the hint keeps its default refresh rate.
+        }
     }
 
     override fun onResume() {
@@ -370,7 +395,7 @@ class MainActivity : FlutterFragmentActivity() {
 
                     "searchContacts" -> {
                         val query = call.argument<String>("query").orEmpty()
-                        val limit = call.argument<Int>("limit") ?: 30
+                        val limit = call.argument<Int>("limit") ?: 0
                         result.success(searchContacts(query, limit))
                     }
 
@@ -680,7 +705,7 @@ class MainActivity : FlutterFragmentActivity() {
                 args,
                 "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC",
             )?.use { cursor ->
-                while (cursor.moveToNext() && out.size < limit) {
+                while (cursor.moveToNext() && (limit <= 0 || out.size < limit)) {
                     val name = cursor.getString(0) ?: continue
                     val number = cursor.getString(1) ?: continue
                     val key = normalizeNumber(number)

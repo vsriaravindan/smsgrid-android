@@ -6,7 +6,7 @@ do when the owner reports something.
 
 ## Where the repo stands
 
-- **Version**: `1.16.0+26` — bottom compose button, instant sent messages, in-thread message box. Previous release: `v1.15.0`.
+- **Version**: `1.17.0+27` — all contacts + A–Z rail, scrolling Jio strip, neon sending/Jio, 120 Hz request. Previous release: `v1.16.0`.
 - **Schema**: version 16 (v16 re-derives stored transactions + pending reminders; v15 added reminder travel detail columns `ref_no`, `vehicle_no`,
   `travel_class`, `coach`, `seat`, `from_code`, `to_code` and rebuilds pending auto reminders
   through the new extractor; v14 manual money corrections, card movement ids, reminder lead/recurrence,
@@ -18,6 +18,27 @@ do when the owner reports something.
   physical-phone verification.
 - **Verified how**: unit/widget tests, real SQLite, Kotlin Robolectric tests, golden renders,
   release APK manifest audit (`aapt2`), `apksigner verify`, and the GitHub Actions emulator run.
+
+## What 1.17.0 changed (contacts, scrolling Jio, neon, 120 Hz)
+
+- **Contacts picker** (`contact_picker_sheet.dart`, `sms_bridge.dart`,
+  `MainActivity.kt`): bridge default limit 30 → 0; native `searchContacts` treats
+  `limit <= 0` as unlimited; picker loads all contacts once and filters in Dart
+  (`filterContacts`), 46-contact test proves no truncation; header count; fixed
+  row extent 58; A–Z + `#` rail (`_AlphabetRail`, keys `alpha-<letter>`) jumps on
+  tap/slide with letter bubble; queries with letters don't match digits.
+- **Jio strip scrolls**: `_MessageList` takes `leading`, inbox passes
+  `_JioDataBanner` there; removed from pinned Column. Neon styling on
+  `_JioDataBanner`/`_JioHistorySheet` via `Neon` palette in `design.dart`.
+- **Neon sending**: bottom compose plus (`shell.dart`), inbox compose icon,
+  compose Send button, thread composer top hairline + send button, outgoing
+  bubble border/glow + "You" label.
+- **120 Hz**: `MainActivity.requestHighestRefreshRate()` sets
+  `preferredDisplayModeId` and `preferredRefreshRate` to the highest supported
+  display mode in `onCreate`. Compiles in release; no local 120 Hz device to
+  measure.
+- Tests: `contact_picker_test.dart` (46 contacts, C rail, name/number search,
+  buckets), second Jio test (banner scrolls out of view); full suite green.
 
 ## What 1.16.0 changed (send flow)
 

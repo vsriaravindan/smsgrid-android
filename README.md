@@ -33,6 +33,38 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.17.0
+
+**All contacts with an A–Z fast rail, a scrolling Jio strip, neon accents and
+high-refresh-rate scrolling.**
+
+- **All 3,000+ contacts load.** The picker was capped at 30 by the bridge's
+  default `limit: 30` and the native `searchContacts` loop — only the first 30
+  ever came back when the search box was empty. The picker now asks for the whole
+  phonebook (`limit: 0`, native treats `<= 0` as unlimited), filters locally as
+  you type (names, raw numbers and pure-digit queries — a query with letters no
+  longer matches random phone numbers), sorts A–Z with `#` last, and shows the
+  count (`3,214 contacts`, or `12 of 3,214` while searching).
+- **A–Z rail on the right.** Only the letters present are shown; tap or slide
+  down the rail to jump to the first contact for that letter, with a small neon
+  letter bubble while sliding. Rows are fixed-height (`itemExtent: 58`) and built
+  lazily so thousands of contacts scroll smoothly.
+- **Jio banner scrolls with the inbox.** The strip moved from the pinned header
+  column into the inbox list as its leading item, so it scrolls away with the
+  messages instead of staying fixed on top.
+- **Neon accents for Jio and sending.** The Jio strip/sheet use a cyan–violet–
+  pink neon border, glowing progress bar and note colours; the bottom **+**, the
+  compose icon/Send button, the conversation composer's top line and send
+  button, and outgoing “You” bubbles use the same neon treatment.
+- **120 Hz scrolling.** `MainActivity` asks Android for the display mode with the
+  highest refresh rate (`preferredDisplayModeId` + `preferredRefreshRate`) on
+  create, so phones with 90/120 Hz panels run the app above 60 Hz; devices with
+  only 60 Hz keep their default. (Native build verified; a physical 120 Hz panel
+  is not available on this machine to measure.)
+- Tests: new `contact_picker_test.dart` (46 contacts not truncated at 30, C-rail
+  jump, name and number search, bucket sorting) and a Jio scroll test; all tests
+  green UTC and Asia/Kolkata.
+
 ## What changed in 1.16.0
 
 **A plus button at the bottom, sent messages that actually show, and a message box
