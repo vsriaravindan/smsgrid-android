@@ -1145,12 +1145,14 @@ class _JioDataBanner extends StatelessWidget {
   final JioDataSummary summary;
   final Skin skin;
 
+  static const Color _jioBlue = Color(0xFF5B8CFF);
+
   Color get _barColor {
     final int p = summary.percent;
-    if (summary.today == null) return Neon.cyan;
-    if (p >= 100) return Neon.red;
-    if (p >= 80) return Neon.amber;
-    return Neon.cyan;
+    if (summary.today == null) return _jioBlue;
+    if (p >= 100) return skin.danger;
+    if (p >= 80) return skin.warning;
+    return _jioBlue;
   }
 
   String _detail(int nowMs) {
@@ -1174,22 +1176,11 @@ class _JioDataBanner extends StatelessWidget {
     final String spoken = 'Jio daily data: $headline. $detail. Tap for history.';
     void open() => _openJioHistory(context, summary, skin);
 
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(22),
-        gradient: Neon.sweep,
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: bar.withValues(alpha: 0.32),
-            blurRadius: 18,
-            spreadRadius: 0.5,
-          ),
-        ],
-      ),
-      padding: const EdgeInsets.all(1.3),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(0, 2, 0, 8),
       child: Glass(
-        radius: 20,
         padding: const EdgeInsets.fromLTRB(14, 11, 12, 11),
+        glow: bar,
         child: Semantics(
           button: true,
           label: spoken,
@@ -1204,30 +1195,24 @@ class _JioDataBanner extends StatelessWidget {
                   Row(
                     children: <Widget>[
                       const Icon(Icons.signal_cellular_alt_rounded,
-                          size: 15, color: Neon.cyan),
+                          size: 15, color: _jioBlue),
                       const SizedBox(width: 7),
                       Text('JIO DAILY DATA',
-                          style: Typo.label(Neon.cyan, size: 10)),
+                          style: Typo.label(skin.textFaint)),
                       const Spacer(),
                       Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 8, vertical: 3),
                         decoration: BoxDecoration(
-                          color: Neon.cyan.withValues(alpha: 0.12),
+                          color: _jioBlue.withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(8),
                           border: Border.all(
-                              color: Neon.cyan.withValues(alpha: 0.6)),
-                          boxShadow: <BoxShadow>[
-                            BoxShadow(
-                              color: Neon.cyan.withValues(alpha: 0.25),
-                              blurRadius: 8,
-                            ),
-                          ],
+                              color: _jioBlue.withValues(alpha: 0.28)),
                         ),
                         child: Text(
                           '${summary.quotaLabel} / day',
-                          style: Typo.body(Neon.cyan, size: 10.5,
-                              weight: FontWeight.w700),
+                          style: Typo.body(bar, size: 10.5,
+                              weight: FontWeight.w600),
                         ),
                       ),
                     ],
@@ -1254,29 +1239,18 @@ class _JioDataBanner extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 4),
-                      const Icon(Icons.chevron_right_rounded,
-                          size: 16, color: Neon.cyan),
+                      Icon(Icons.chevron_right_rounded,
+                          size: 16, color: skin.textFaint),
                     ],
                   ),
                   const SizedBox(height: 7),
-                  Container(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(6),
-                      boxShadow: <BoxShadow>[
-                        BoxShadow(
-                          color: bar.withValues(alpha: 0.55),
-                          blurRadius: 10,
-                        ),
-                      ],
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(5),
-                      child: LinearProgressIndicator(
-                        value: summary.fraction,
-                        minHeight: 7,
-                        backgroundColor: skin.line.withValues(alpha: 0.7),
-                        valueColor: AlwaysStoppedAnimation<Color>(bar),
-                      ),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(5),
+                    child: LinearProgressIndicator(
+                      value: summary.fraction,
+                      minHeight: 7,
+                      backgroundColor: skin.line,
+                      valueColor: AlwaysStoppedAnimation<Color>(bar),
                     ),
                   ),
                 ],
@@ -1313,10 +1287,10 @@ class _JioHistorySheet extends StatelessWidget {
 
   Color _colorFor(int percent, {bool today = false}) {
     if (today) {
-      if (percent >= 100) return Neon.red;
-      if (percent >= 80) return Neon.amber;
+      if (percent >= 100) return skin.danger;
+      if (percent >= 80) return skin.warning;
     }
-    return Neon.cyan;
+    return _JioDataBanner._jioBlue;
   }
 
   @override
@@ -1339,7 +1313,7 @@ class _JioHistorySheet extends StatelessWidget {
               Row(
                 children: <Widget>[
                   const Icon(Icons.signal_cellular_alt_rounded,
-                      size: 19, color: Neon.cyan),
+                      size: 19, color: _JioDataBanner._jioBlue),
                   const SizedBox(width: 8),
                   Text('Jio daily data',
                       style: Typo.title(skin.text, size: 18)),
@@ -1382,7 +1356,7 @@ class _JioHistorySheet extends StatelessWidget {
                         minHeight: 9,
                         backgroundColor: skin.line,
                         valueColor: AlwaysStoppedAnimation<Color>(
-                          today == null ? Neon.cyan : todayColor,
+                          today == null ? _JioDataBanner._jioBlue : todayColor,
                         ),
                       ),
                     ),
