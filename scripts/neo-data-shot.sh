@@ -3,6 +3,9 @@
 set -euo pipefail
 mkdir -p artifacts
 adb wait-for-device
+# Suppress Pixel Launcher's own ANR dialog on the slow software-rendered
+# emulator; it sits on top of the app and hides the screens we came to see.
+adb shell settings put global hide_error_dialogs 1 || true
 adb shell wm size > artifacts/screen-size.txt
 adb install -r build/app/outputs/flutter-apk/app-debug.apk
 for p in READ_SMS RECEIVE_SMS SEND_SMS POST_NOTIFICATIONS READ_CONTACTS; do
@@ -14,6 +17,9 @@ adb shell "run-as app.smsgrid.smsgrid sh -c 'mkdir -p databases && rm -f databas
 adb shell am start -W -n app.smsgrid.smsgrid/.MainActivity
 # Cold Flutter debug start + 3267 messages to load; stay generous.
 sleep 14
+# Close the MMS pre-flight dialog ("Not now") if present, with back as fallback.
+adb shell input tap 545 1498 || true
+sleep 1
 adb shell input keyevent 4 || true
 sleep 2
 adb exec-out screencap -p > artifacts/01-inbox.png
