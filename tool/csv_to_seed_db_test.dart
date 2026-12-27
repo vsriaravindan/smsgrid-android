@@ -94,8 +94,8 @@ void main() {
         'name': 'CSV export',
         'last_at': now,
         'category': 'transaction',
-        'muted': 1,
-        'archived': 1,
+        'muted': 0,
+        'archived': 0,
         'blocked': 0,
         'created_at': now,
         'thread_key': 'imported-csv',
@@ -115,7 +115,7 @@ void main() {
         final String body =
             '${direction == 'credit' ? 'Credit' : 'Debit'} of INR '
             '${col(r, 'amount').trim()}${merchant.isEmpty ? '' : ' at $merchant'}'
-            '${col(r, 'kind').trim().isEmpty ? '' : ' (${col(r, 'kind').trim()})'}';
+            '${col(r, 'kind').trim().isEmpty ? '' : ' · ${col(r, 'kind').trim()}'}';
         final int messageId = await txn.insert('messages', <String, Object?>{
           'external_id': 'csv_$i',
           'thread_id': threadId,
@@ -127,7 +127,7 @@ void main() {
           'category': 'transaction',
           'confidence': 1.0,
           'starred': 0,
-          'read': 1,
+          'read': i % 4 == 0 ? 0 : 1,
           'archived': 0,
           'blocked': 0,
           'deleted': 0,
