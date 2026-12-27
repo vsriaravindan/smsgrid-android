@@ -6,7 +6,7 @@ do when the owner reports something.
 
 ## Where the repo stands
 
-- **Version**: `1.14.0+24` — full-corpus accuracy audit. Previous release: `v1.13.0`.
+- **Version**: `1.15.0+25` — smart order removed + Jio daily data strip. Previous release: `v1.14.0`.
 - **Schema**: version 16 (v16 re-derives stored transactions + pending reminders; v15 added reminder travel detail columns `ref_no`, `vehicle_no`,
   `travel_class`, `coach`, `seat`, `from_code`, `to_code` and rebuilds pending auto reminders
   through the new extractor; v14 manual money corrections, card movement ids, reminder lead/recurrence,
@@ -18,6 +18,28 @@ do when the owner reports something.
   physical-phone verification.
 - **Verified how**: unit/widget tests, real SQLite, Kotlin Robolectric tests, golden renders,
   release APK manifest audit (`aapt2`), `apksigner verify`, and the GitHub Actions emulator run.
+
+## What 1.15.0 changed (Smart order removed, Jio daily data)
+
+- **Smart order removed entirely**: deleted `SortMode` / `sort_mode` preference and
+  `setSortMode` from `AppState`; removed the Settings → Ordering section and the
+  inbox sort toggle; removed `Store.rerank()`, `Store.criticalCount()`,
+  `Store.signalsFor()`, `rankSql`/`RankTier`/`RankSignals` from `core/sort.dart`
+  (file kept for `groupRunsBySender()` and `kOverdueGraceMs`), and the
+  "need you today" status tile. `Store.messages()` always orders
+  `received_at DESC, id DESC`. `test/sort_test.dart` and
+  `test/ordering_corpus_test.dart` were deleted; `store_test`, `qa_findings_test`,
+  `render_screens.dart` and `tool/corpus_report.dart` updated.
+- **Jio daily data**: new `lib/src/core/jio_data.dart` parser/summary and
+  `Store.jioDataMessages()` query. `_JioDataBanner` + `_JioHistorySheet` in
+  `inbox_screen.dart` show a compact strip at the top of the inbox with the
+  printed daily quota, the percentage the latest alert states on a progress bar,
+  used/left GB and last alert; tapping opens today + 14-day daily history.
+  Verified against the export: 336 daily alerts parsed out of 353 JioPay
+  messages (English + Tamil 50/90/100%); 17 non-daily (recharges, plan expiry,
+  six 10 GB total-data-pack alerts) rejected. Tests in `test/jio_data_test.dart`
+  and `test/jio_banner_test.dart`. Schema stays 16; no migration needed.
+- **Tests**: 925 pass UTC and Asia/Kolkata; `flutter analyze` clean.
 
 ## What 1.14.0 changed (full-corpus accuracy audit on 3,267 messages)
 

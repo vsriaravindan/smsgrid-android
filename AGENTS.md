@@ -17,7 +17,7 @@ notify. Everything is on-device: no account, no server, no telemetry.
 - Flutter 3.50.2, Dart, **Android only** (no iOS, no web, no desktop target)
 - minSdk 24, target/compileSdk 36
 - Repo: https://github.com/vsriaravindan/smsgrid-android (account `vsriaravindan`)
-- Current version: `1.14.0+24` (set in `pubspec.yaml`; Gradle takes it from there)
+- Current version: `1.15.0+25` (set in `pubspec.yaml`; Gradle takes it from there)
 
 ## Hard rules
 
@@ -140,7 +140,7 @@ assets/                      rules.json (classifier), seed.json (demo corpus), f
 | `card_merge_test.dart` | schema v7 fold (legacy phantom cards) against real SQLite |
 | `card_detail_test.dart` | headline/labels for a card cycle (pure helpers) |
 | `card_outstanding_test.dart` | a card's outstanding against real SQLite: unpaid / paid in full / part paid |
-| `store_test.dart` | ingest, queries, ranking SQL, migrations v1→current |
+| `store_test.dart` | ingest, queries, newest-first order, migrations v1→current |
 | `money_data_test.dart` | multi-account balances, sender threads, category filters, v8 payment cycle |
 | `sync_test.dart` | incremental sweep, watermark, dedupe, recoverable failures |
 | `sort_test.dart` | rank tiers, rankSql parity, groupRunsBySender |

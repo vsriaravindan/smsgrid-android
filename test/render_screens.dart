@@ -280,11 +280,10 @@ Future<AppState> seed() async {
   }
 
   // Star one message so the pinned tier exists.
-  final List<Map<String, Object?>> all = await store.messages(mode: 'newest', limit: 100);
+  final List<Map<String, Object?>> all = await store.messages(limit: 100);
   if (all.isNotEmpty) {
     await store.setStarred((all[all.length - 2]['id']! as num).toInt(), true);
   }
-  await store.rerank();
 
   final AppState state = AppState(store: store, engine: engine);
   state.phase = AppPhase.ready;
@@ -391,7 +390,7 @@ void main() {
     final (AppState state, Map<String, Object?> txn) = (await tester.runAsync(() async {
       final AppState state = await seed();
       final List<Map<String, Object?>> rows =
-          await state.store.messages(mode: 'smart', limit: 40);
+          await state.store.messages(limit: 40);
       final Map<String, Object?> txn = rows.firstWhere(
         (Map<String, Object?> r) => (r['txn_amount'] as num?) != null,
         orElse: () => rows.first,
@@ -511,7 +510,7 @@ void main() {
   testWidgets('a sender conversation', (WidgetTester tester) async {
     final AppState state = (await tester.runAsync(seed))!;
     final List<Map<String, Object?>>? rows = await tester.runAsync(
-      () => state.store.messages(mode: 'newest', limit: 60),
+      () => state.store.messages(limit: 60),
     );
     String address = '';
     if (rows != null) {

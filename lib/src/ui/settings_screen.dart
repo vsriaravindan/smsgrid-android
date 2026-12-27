@@ -323,33 +323,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 18),
                 const SectionHeader(
-                  title: 'Ordering',
-                  caption: 'How the inbox decides what goes first.',
-                ),
-                Glass(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    children: <Widget>[
-                      _ChoiceRow(
-                        title: 'Smart order',
-                        subtitle: 'Pinned first, then what needs you today, then unread, then the rest.',
-                        selected: state.sortMode == SortMode.smart,
-                        onTap: () => state.setSortMode(SortMode.smart),
-                        skin: skin,
-                      ),
-                      const SizedBox(height: 8),
-                      _ChoiceRow(
-                        title: 'Newest first',
-                        subtitle: 'Plain reverse chronology, like the stock SMS app.',
-                        selected: state.sortMode == SortMode.newest,
-                        onTap: () => state.setSortMode(SortMode.newest),
-                        skin: skin,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 18),
-                const SectionHeader(
                   title: 'Messages',
                   caption: 'Whether SMSGrid is your phone\'s SMS app.',
                 ),
@@ -1144,54 +1117,3 @@ class _RoleChecklist extends StatelessWidget {
   }
 }
 
-class _ChoiceRow extends StatelessWidget {
-  const _ChoiceRow({
-    required this.title,
-    required this.subtitle,
-    required this.selected,
-    required this.onTap,
-    required this.skin,
-  });
-
-  final String title;
-  final String subtitle;
-  final bool selected;
-  final VoidCallback onTap;
-  final Skin skin;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(12),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(12),
-          color: selected ? skin.accent.withValues(alpha: 0.08) : Colors.transparent,
-          border: Border.all(color: selected ? skin.accent.withValues(alpha: 0.4) : skin.line),
-        ),
-        child: Row(
-          children: <Widget>[
-            Icon(
-              selected ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded,
-              size: 17,
-              color: selected ? skin.accent : skin.textFaint,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(title, style: Typo.body(skin.text, size: 13, weight: FontWeight.w600)),
-                  const SizedBox(height: 2),
-                  Text(subtitle, style: Typo.body(skin.textFaint, size: 11.5, height: 1.35)),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}

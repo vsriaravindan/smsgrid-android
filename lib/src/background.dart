@@ -73,7 +73,6 @@ Future<void> runBackgroundIngestForTest({
     );
     await s.resolveDeliveredParcels();
     await s.advanceRecurringReminders();
-    await s.rerank();
 
     final bool enabled = (await s.getSetting('notify_enabled')) != 'false';
     final int now = DateTime.now().millisecondsSinceEpoch;

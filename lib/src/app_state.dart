@@ -38,11 +38,7 @@ enum AppPhase {
 /// people expect and a boolean cannot express it.
 enum AppThemeMode { system, light, dark }
 
-/// Inbox ordering mode, persisted with the preference that names it.
-enum SortMode { smart, newest }
-
 const String _kThemeKey = 'theme_mode';
-const String _kSortKey = 'sort_mode';
 const String _kNotifyKey = 'notify_enabled';
 const String _kFullSweepKey = 'last_full_sweep';
 
@@ -119,7 +115,6 @@ class AppState extends ChangeNotifier {
   int unreadCount = 0;
 
   AppThemeMode themeMode = AppThemeMode.system;
-  SortMode sortMode = SortMode.smart;
   bool notificationsEnabled = true;
 
   /// When the owner last wrote an encrypted backup; null if never.
@@ -265,7 +260,6 @@ class AppState extends ChangeNotifier {
         await reclassifyAll();
         await store.setSetting(_kRulesRevisionKey, kRulesRevision);
       }
-      await store.rerank();
       await refreshCounts();
       // Message alerts are posted by the native receiver, so the grant has to be
       // asked for here — not from the bill-reminder path, which returns early
@@ -287,22 +281,6 @@ class AppState extends ChangeNotifier {
       (AppThemeMode m) => m.name == theme,
       orElse: () => AppThemeMode.dark,
     );
-    final String? sort = await store.getSetting(_kSortKey);
-    sortMode = SortMode.values.firstWhere(
-      (SortMode m) => m.name == sort,
-      // `smart` is the default for a fresh install: the app exists because a
-      // plain reverse chronology buries a live OTP under forty marketing blasts,
-      // and shipping a ranker nobody enables is shipping nothing. The owner said
-      // "u sorted almost good" while their install was on `newest` — the old
-      // default — so the ordering they judged was the one that does no ranking.
-      orElse: () => SortMode.smart,
-    );
-    // Written back rather than left absent, so the setting has a value the moment
-    // the owner opens Settings and so a restore that carries `sort_mode` never
-    // silently changes what they were looking at.
-    if (sort == null) {
-      await store.setSetting(_kSortKey, sortMode.name);
-    }
     notificationsEnabled = (await store.getSetting(_kNotifyKey)) != 'false';
     lastBackupAt = int.tryParse(await store.getSetting(kLastBackupKey) ?? '');
     biometricLock = (await store.getSetting(kBiometricKey)) == '1';
@@ -318,13 +296,6 @@ class AppState extends ChangeNotifier {
     themeMode = mode;
     notifyListeners();
     await store.setSetting(_kThemeKey, mode.name);
-  }
-
-  Future<void> setSortMode(SortMode mode) async {
-    if (sortMode == mode) return;
-    sortMode = mode;
-    notifyListeners();
-    await store.setSetting(_kSortKey, mode.name);
   }
 
   Future<void> setNotificationsEnabled(bool enabled) async {
@@ -687,7 +658,6 @@ class AppState extends ChangeNotifier {
     if (await Permission.sms.status.isGranted) {
       await syncInbox();
     }
-    await store.rerank();
     await refreshCounts();
     notifyListeners();
   }
@@ -786,7 +756,6 @@ class AppState extends ChangeNotifier {
       // closed. Notifying here as well would double every alert.
       if (lastImported > 0) dataVersion++;
       await store.resolveDeliveredParcels();
-      await store.rerank();
       await refreshCounts();
       try {
         deviceCount = await _bridge.countInbox();
@@ -874,7 +843,6 @@ class AppState extends ChangeNotifier {
       }
     });
     if (changed > 0) {
-      await store.rerank();
       await refreshCounts();
       notifyListeners();
     }
@@ -914,7 +882,6 @@ class AppState extends ChangeNotifier {
       }
       synced = true;
       await store.resolveDeliveredParcels();
-      await store.rerank();
       await refreshCounts();
       phase = AppPhase.ready;
       error = null;
@@ -1012,7 +979,6 @@ class AppState extends ChangeNotifier {
       dataVersion++;
       await _notifyArrivals(arrivals);
     }
-    await store.rerank();
     await refreshCounts();
     await scheduleReminders();
     await updateOtpWidget();
@@ -1029,7 +995,6 @@ class AppState extends ChangeNotifier {
   /// Refresh the shell and alarms after an SMS import wrote new rows.
   Future<void> onMessagesImported() async {
     dataVersion++;
-    await store.rerank();
     await refreshCounts();
     await scheduleReminders();
     await updateOtpWidget();

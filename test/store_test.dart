@@ -92,7 +92,7 @@ void main() {
       int offset = 0;
       while (true) {
         final List<Map<String, Object?>> page =
-            await store.messages(mode: 'newest', limit: 60, offset: offset);
+            await store.messages(limit: 60, offset: offset);
         if (page.isEmpty) break;
         for (final Map<String, Object?> row in page) {
           seen.add((row['id']! as num).toInt());
@@ -503,32 +503,25 @@ void main() {
     });
   });
 
-  group('ranking', () {
-    test('an unread message outranks a read one of the same age', () async {
+  group('inbox order', () {
+    test('messages are strictly newest first, whatever is unread or starred', () async {
       final Store store = await freshStore();
       final int now = DateTime.now().millisecondsSinceEpoch;
+      await add(store, 'Old note', at: now - 3 * kDay, read: true, id: 'note');
+      await add(store, 'OTP 482913 valid for 10 minutes', at: now - 2 * 60000, id: 'otp');
       await add(store, 'Read message', at: now - 60000, read: true, id: 'read');
       await add(store, 'Unread message', at: now - 120000, read: false, id: 'unread');
-      await store.rerank(nowMs: now);
-      final List<Map<String, Object?>> rows = await store.messages(mode: 'smart');
-      expect(rows.first['body'], 'Unread message');
-    });
-
-    test('starring lifts a message above a live code', () async {
-      final Store store = await freshStore();
-      final int now = DateTime.now().millisecondsSinceEpoch;
-      await add(store, 'OTP 482913 valid for 10 minutes', at: now - 1000, id: 'otp');
-      await add(store, 'Old note', at: now - 3 * kDay, read: true, id: 'note');
-      await store.rerank(nowMs: now);
-      final List<Map<String, Object?>> before = await store.messages(mode: 'smart');
-      expect(before.first['body'], contains('OTP'));
-
-      final Map<String, Object?> note =
-          before.firstWhere((Map<String, Object?> r) => r['body'] == 'Old note');
-      await store.setStarred((note['id']! as num).toInt(), true);
-      await store.rerank(nowMs: now);
-      final List<Map<String, Object?>> after = await store.messages(mode: 'smart');
-      expect(after.first['body'], 'Old note');
+      final List<Map<String, Object?>> rows = await store.messages();
+      expect(
+        rows.map((Map<String, Object?> r) => r['body']).toList(),
+        <String>['Read message', 'Unread message', 'OTP 482913 valid for 10 minutes', 'Old note'],
+      );
+      final Map<String, Object?> old =
+          rows.firstWhere((Map<String, Object?> r) => r['body'] == 'Old note');
+      await store.setStarred((old['id']! as num).toInt(), true);
+      final List<Map<String, Object?>> after = await store.messages();
+      expect(after.last['body'], 'Old note',
+          reason: 'starring does not lift a row out of chronology');
     });
   });
 
@@ -560,11 +553,11 @@ void main() {
   group('settings', () {
     test('round-trips values', () async {
       final Store store = await freshStore();
-      expect(await store.getSetting('sort_mode'), isNull);
-      await store.setSetting('sort_mode', 'newest');
-      expect(await store.getSetting('sort_mode'), 'newest');
-      await store.setSetting('sort_mode', 'smart');
-      expect(await store.getSetting('sort_mode'), 'smart');
+      expect(await store.getSetting('probe_setting'), isNull);
+      await store.setSetting('probe_setting', 'one');
+      expect(await store.getSetting('probe_setting'), 'one');
+      await store.setSetting('probe_setting', 'two');
+      expect(await store.getSetting('probe_setting'), 'two');
     });
   });
 
@@ -1114,19 +1107,6 @@ void main() {
       expect(await store.spendByDay(sinceMs: now - kDay), hasLength(1));
     });
 
-    test('a hidden message cannot hold the "needs you today" tier', () async {
-      final Store store = await freshStore();
-      final int now = DateTime.now().millisecondsSinceEpoch;
-      await add(store, otp, at: now, id: 'rank_otp');
-      await store.rerank(nowMs: now);
-      expect(await store.criticalCount(), 1);
-
-      final List<Map<String, Object?>> rows = await store.db.query('messages');
-      await store.deleteMessage((rows.single['id']! as num).toInt());
-      await store.rerank(nowMs: now);
-      expect(await store.criticalCount(), 0,
-          reason: 'the tier is counted without the list filter, so the SQL must exclude it');
-    });
   });
 
   // -------------------------------------------------------------------------

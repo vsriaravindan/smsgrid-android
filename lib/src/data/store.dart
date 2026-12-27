@@ -28,7 +28,6 @@ import '../core/extract.dart';
 import '../core/money.dart' show Transaction, extractTransaction, isCashFlow;
 import '../core/rules.dart';
 import '../core/sender_key.dart';
-import '../core/sort.dart';
 import 'sms_export.dart';
 
 /// Schema version. Bump this *and* add a branch to [_migrate] for every change.
@@ -3297,6 +3296,23 @@ class Store {
     return (rows.first['n'] as int?) ?? 0;
   }
 
+  /// Jio messages that could carry a daily-data reading.
+  ///
+  /// Filtered by sender brand and the "GB" token so the parser only sees Jio
+  /// traffic, newest last. Parsing and validation live in `core/jio_data.dart`;
+  /// this query deliberately over-includes (recharges, total-data packs) because
+  /// the parser rejects anything that is not a daily usage alert.
+  Future<List<Map<String, Object?>>> jioDataMessages() async {
+    return _db.rawQuery('''
+      SELECT id, sender, body, received_at
+        FROM messages
+       WHERE deleted = 0 AND blocked = 0
+         AND UPPER(sender) LIKE '%JIO%'
+         AND body LIKE '%GB%'
+       ORDER BY received_at ASC, id ASC
+    ''');
+  }
+
   /// One page of the inbox, enriched with everything a row needs to render.
   ///
   /// The subqueries are correlated but hit the per-message indexes added in
@@ -3304,16 +3320,14 @@ class Store {
   /// a table scan. They exist because the alternative — a query per visible row
   /// from the widget — is how an inbox janks while scrolling.
   ///
-  /// [mode] selects the order: `smart` (the ranked order from `core/sort.dart`)
-  /// or `newest` (strict reverse chronology). Both end with `received_at DESC,
-  /// id DESC`, so equal timestamps — which bank bursts produce constantly —
-  /// have a stable, repeatable order.
+  /// Always strict reverse chronology: `received_at DESC, id DESC`. The second
+  /// key keeps equal timestamps — which bank bursts produce constantly — in a
+  /// stable, repeatable order.
   Future<List<Map<String, Object?>>> messages({
     String? category,
     bool? unread,
     bool? starred,
     String? search,
-    String mode = 'smart',
     int limit = kDefaultPageSize,
     int offset = 0,
     bool archived = false,
@@ -3335,9 +3349,6 @@ class Store {
     );
     final int now = DateTime.now().millisecondsSinceEpoch;
     final List<Object?> args = <Object?>[now, now, ...f.args, limit, offset];
-    final String order = mode == 'newest'
-        ? 'm.received_at DESC, m.id DESC'
-        : 'm.rank_tier ASC, m.received_at DESC, m.id DESC';
     return _db.rawQuery('''
       SELECT m.*, t.name AS thread_name, t.muted AS thread_muted,
              (SELECT COUNT(*) FROM codes c
@@ -3357,7 +3368,7 @@ class Store {
                WHERE tr.message_id = m.id LIMIT 1) AS txn_direction
         FROM messages m LEFT JOIN threads t ON t.id = m.thread_id
        WHERE ${f.where('m')}
-       ORDER BY $order
+       ORDER BY m.received_at DESC, m.id DESC
        LIMIT ? OFFSET ?
     ''', args);
   }
@@ -3416,15 +3427,6 @@ class Store {
     return counts;
   }
 
-  /// How many messages currently sit in the "needs you today" tier.
-  Future<int> criticalCount() async {
-    final List<Map<String, Object?>> rows = await _db.rawQuery(
-      'SELECT COUNT(*) AS n FROM messages WHERE deleted = 0 AND blocked = 0 AND rank_tier = ?',
-      <Object?>[RankTier.critical],
-    );
-    return (rows.first['n'] as int?) ?? 0;
-  }
-
   /// How far the device inbox has been read, in epoch ms.
   ///
   /// Deliberately restricted to rows that came from the device. Using
@@ -3481,7 +3483,6 @@ class Store {
         );
       }
     });
-    await rerank();
     return gone.length;
   }
 
@@ -3490,67 +3491,6 @@ class Store {
       'SELECT COUNT(*) AS n FROM messages WHERE deleted = 0 AND blocked = 0 AND read = 0',
     );
     return (rows.first['n'] as int?) ?? 0;
-  }
-
-  /// Recompute `rank_tier` for every message.
-  ///
-  /// Called after ingest, after a read/star change and whenever the app resumes,
-  /// because a tier can change without the message changing — a code expires, a
-  /// bill crosses into "due today", marketing ages past a week. One set-based
-  /// UPDATE is cheaper than ranking in Dart on every page read, and it lets the
-  /// ordering be an index.
-  Future<int> rerank({int? nowMs}) async {
-    final int now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
-    return _db.rawUpdate(
-      'UPDATE messages SET rank_tier = $rankSql',
-      // The expression binds the clock seven times; sqflite is positional. The
-      // count is asserted by `sort_test.dart`'s SQL/Dart parity test, so a new
-      // `?` in `rankSql` fails a test rather than silently shifting every
-      // parameter one slot left.
-      <Object?>[now, now, now, now, now, now, now],
-    );
-  }
-
-  /// The rank inputs for one message, for the "why is this here" panel.
-  Future<RankSignals?> signalsFor(int messageId) async {
-    final List<Map<String, Object?>> rows = await _db.rawQuery(
-      '''
-      SELECT m.*,
-             (SELECT MIN(c.expires_at) FROM codes c
-               WHERE c.message_id = m.id AND c.used = 0) AS next_code_expiry,
-             (SELECT COUNT(*) FROM codes c
-               WHERE c.message_id = m.id AND c.used = 0 AND c.expires_at > ?) AS live_codes,
-             (SELECT MIN(r.due_at) FROM reminders r
-               WHERE r.message_id = m.id AND r.status = 'pending') AS next_due_at,
-             (SELECT d.status FROM deliveries d
-               WHERE d.message_id = m.id ORDER BY d.id DESC LIMIT 1) AS parcel_status
-        FROM messages m
-       WHERE m.id = ? AND ${_Live.whereOn('m')}
-       LIMIT 1
-    ''',
-      <Object?>[DateTime.now().millisecondsSinceEpoch, messageId],
-    );
-    if (rows.isEmpty) return null;
-    return _signalsFromRow(rows.first);
-  }
-
-  RankSignals _signalsFromRow(Map<String, Object?> row) {
-    final int id = (row['id']! as num).toInt();
-    return RankSignals(
-      id: id,
-      receivedAt: (row['received_at'] as num?)?.toInt() ?? 0,
-      read: ((row['read'] as num?)?.toInt() ?? 0) == 1,
-      starred: ((row['starred'] as num?)?.toInt() ?? 0) == 1,
-      category: (row['category'] as String?) ?? 'personal',
-      codeExpiresAt: (row['next_code_expiry'] as num?)?.toInt(),
-      codeUsed:
-          ((row['live_codes'] as num?)?.toInt() ?? 0) == 0 &&
-          row['next_code_expiry'] != null,
-      reminderDueAt: (row['next_due_at'] as num?)?.toInt(),
-      reminderPending: row['next_due_at'] != null,
-      parcelOutForDelivery:
-          (row['parcel_status'] as String?) == 'out_for_delivery',
-    );
   }
 
   /// Move one reminder's alarm, leaving when it is due and whether it is owed.
@@ -5818,7 +5758,6 @@ class Store {
       whereArgs: <Object?>[id],
     );
     await resolveDeliveredParcels();
-    await rerank();
   }
 
   Future<void> markCodeUsed(int id) async {
@@ -5828,7 +5767,6 @@ class Store {
       where: 'id = ?',
       whereArgs: <Object?>[id],
     );
-    await rerank();
   }
 
   Future<void> markRead(int messageId, {bool read = true}) async {
@@ -5838,7 +5776,6 @@ class Store {
       where: 'id = ?',
       whereArgs: <Object?>[messageId],
     );
-    await rerank();
   }
 
   Future<void> markAllRead([String? category]) async {
@@ -5854,7 +5791,6 @@ class Store {
         whereArgs: <Object?>[category],
       );
     }
-    await rerank();
   }
 
   Future<void> setStarred(int messageId, bool starred) async {
@@ -5864,7 +5800,6 @@ class Store {
       where: 'id = ?',
       whereArgs: <Object?>[messageId],
     );
-    await rerank();
   }
 
   // -------------------------------------------------------------------------
@@ -5891,7 +5826,6 @@ class Store {
         );
       }
     });
-    await rerank();
   }
 
   Future<void> starMany(Iterable<int> ids, {bool starred = true}) async {
@@ -5909,7 +5843,6 @@ class Store {
         );
       }
     });
-    await rerank();
   }
 
   /// Soft delete, like [deleteMessage]: the row stays so the device sweep does not
@@ -5930,7 +5863,6 @@ class Store {
         );
       }
     });
-    await rerank();
     return touched;
   }
 
@@ -5983,7 +5915,6 @@ class Store {
         );
       }
     }
-    await rerank();
   }
 
   Future<void> setMessageCategory(int messageId, String category) async {
@@ -5993,7 +5924,6 @@ class Store {
       where: 'id = ?',
       whereArgs: <Object?>[messageId],
     );
-    await rerank();
   }
 
   /// Move every message in a thread to [category] and learn a sender rule, so a
@@ -6058,7 +5988,6 @@ class Store {
         }
       }
     });
-    await rerank();
   }
 
   /// Build a sender rule pattern from a DLT address.
@@ -6125,7 +6054,6 @@ class Store {
       where: 'id = ?',
       whereArgs: <Object?>[messageId],
     );
-    await rerank();
   }
 
   Future<void> archiveThread(int threadId, {bool archived = true}) async {
@@ -6202,7 +6130,6 @@ class Store {
         // un-block: the user can still delete it in Settings.
       }
     });
-    await rerank();
   }
 
   /// Un-block: the inbox comes back, and the rule the block learned goes with it.
@@ -6267,7 +6194,6 @@ class Store {
         whereArgs: <Object?>[threadId],
       );
     });
-    await rerank();
   }
 
   /// Every sender the user has blocked, for the Settings list that undoes it.
@@ -6358,7 +6284,6 @@ class Store {
         "DELETE FROM messages WHERE external_id LIKE 'demo\\_%' ESCAPE '\\'",
       );
     });
-    await rerank();
     return rows.length;
   }
 
@@ -6520,7 +6445,6 @@ class Store {
     }
     await resolveDeliveredParcels();
     await advanceRecurringReminders();
-    await rerank();
     final int txAfter = await countOf('transactions');
     final int remAfter = await countOf('reminders');
     final int codesAfter = await countOf('codes');
@@ -6564,7 +6488,6 @@ class Store {
   /// enrolled fingerprint would lock the owner out of their own balances.
   static const List<String> kBackupSettingKeys = <String>[
     'theme_mode',
-    'sort_mode',
     'notify_enabled',
     'hide_numbers',
   ];
@@ -6843,7 +6766,6 @@ class Store {
     // next app upgrade — so the same repair the version bump runs is run here,
     // against the rows that just arrived.
     await repairNumberlessCards();
-    await rerank();
     return inserted;
   }
 
@@ -6977,7 +6899,6 @@ class Store {
       payload,
       replaceAll: replaceAll,
     );
-    await rerank();
     return inserted;
   }
 

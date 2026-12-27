@@ -33,6 +33,31 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.15.0
+
+**Smart order removed, and a small Jio daily-data space added to the inbox.**
+
+- **Smart order is gone.** The inbox no longer has a sort-toggle button or a
+  Settings → Ordering choice; it is always newest-first, grouped by calendar
+  day. The tier ranking, `rank_tier` recomputation, `SortMode` preference and the
+  "need you today" counter were removed. Consecutive messages from one sender
+  still fold into a sender group, and starred/pinned flags still exist in the
+  data model.
+- **Jio daily data strip** at the top of the inbox (only when Jio daily-usage
+  SMS are on the phone). It reads the actual JioPay messages — English and Tamil,
+  all four quota wordings (`Daily Quota`, `Daily Data Quota`, `Daily quota as per
+  plan`, `தினசரி … ஒதுக்கீடு/கோட்டா`, `திட்டத்தின் படி டேட்டா`) — and shows the plan's
+  daily quota (2.5 GB on the owner's plan; 1.5 GB, 2 GB or anything else printed in
+  the SMS works too). The progress bar follows the percentage the latest alert
+  states: 50% → half, 80% → 80%, 100% → full and red with the 64 Kbps speed
+  notice. With no alert yet today the bar is empty at the daily reset and names
+  the last alert. Tapping the strip opens a small sheet with today's reading and
+  the last 14 days' history (newest alert per day, quota and GB used). Total-data
+  pack alerts ("Total Data Quota: 10.00 GB") are deliberately not treated as
+  daily quota. Parsed from 336 daily alerts out of 353 JioPay messages in the
+  owner's export (the other 17 are recharges, plan-expiry notices and six
+  total-data alerts).
+
 ## What changed in 1.14.0
 
 **Full-corpus accuracy audit against the owner's 3,267 imported messages.**
@@ -419,7 +444,8 @@ still records what Python produced; `test/reminder_test.dart` asserts what this 
 ## Layout
 
 ```
-lib/src/core/sort.dart        the ranking rule (Dart + SQL, held together by a test)
+lib/src/core/sort.dart        row-grouping helper + shared overdue grace window
+lib/src/core/jio_data.dart    JioPay daily-usage parser and history summary
 lib/src/core/rules.dart       classifier — weighted evidence, user rules first, specificity-ordered
 lib/src/core/extract.dart     OTP / transaction / reminder / delivery extraction
 lib/src/data/store.dart       schema v2, migrations, queries, reminder lifecycle

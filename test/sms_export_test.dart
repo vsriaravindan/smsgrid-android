@@ -224,7 +224,7 @@ void main() {
       expect(first.codesAdded, 1);
       expect(await s.messageCount(), 3);
 
-      final Map<String, Object?> saved = (await s.messages(mode: 'newest'))
+      final Map<String, Object?> saved = (await s.messages())
           .firstWhere((Map<String, Object?> r) => r['sender'] == 'VM-HDFCBK' && (r['body'] as String).contains('debited'));
       expect((saved['starred'] as num).toInt(), 1);
       expect((saved['read'] as num).toInt(), 1);
@@ -233,7 +233,7 @@ void main() {
       expect(txs, hasLength(1));
       expect((txs.single['amount'] as num).toDouble(), 250.0);
       expect(txs.single['merchant'], 'Swiggy');
-      final int outCount = (await s.messages(mode: 'newest'))
+      final int outCount = (await s.messages())
           .where((Map<String, Object?> r) => r['direction'] == 'out')
           .length;
       expect(outCount, 1);
@@ -280,7 +280,7 @@ void main() {
             await b.importMessages(bundle.messages, engine: engine);
         expect(result.imported, 2);
         expect(await b.messageCount(), 2);
-        final List<Map<String, Object?>> rows = await b.messages(mode: 'newest');
+        final List<Map<String, Object?>> rows = await b.messages();
         expect(rows.map((Map<String, Object?> r) => r['body']).toSet(),
             <String>{
               'Rs 100 debited from A/c XX1234 at SWIGGY. Avl Bal: Rs 5,000.',

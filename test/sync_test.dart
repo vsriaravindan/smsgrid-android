@@ -236,7 +236,7 @@ void main() {
       await state.syncInbox();
 
       expect(bridge.outboxReads, 1, reason: 'the sweep asks the sent folder too');
-      final List<Map<String, Object?>> rows = await store.messages(mode: 'newest');
+      final List<Map<String, Object?>> rows = await store.messages();
       expect(rows, hasLength(2));
 
       final Map<String, Object?> outbound = rows.firstWhere(

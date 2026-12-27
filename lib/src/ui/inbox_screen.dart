@@ -1,10 +1,8 @@
-/// Inbox: the ranked message list, and the message detail view.
+/// Inbox: the newest-first message list, and the message detail view.
 ///
-/// The list has two orders and the user picks one. `smart` groups by the tiers
-/// from `core/sort.dart` — pinned, needs you today, unread, earlier, quiet — so
-/// the top of the screen is a to-do list. `newest` is strict reverse chronology
-/// for when the user wants the log. Both are total orders, so nothing shuffles
-/// between reloads.
+/// The owner asked for the smart order to be removed entirely. The list is
+/// strictly reverse chronology, grouped by calendar day; runs of consecutive
+/// messages from one sender are still collapsed.
 library;
 
 import 'dart:async';
@@ -16,9 +14,11 @@ import 'dart:async';
 // honest about everything else.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
+import '../core/jio_data.dart';
 import '../core/rules.dart';
 import '../core/sort.dart' as sort;
 import '../data/store.dart';
@@ -45,7 +45,6 @@ class _InboxScreenState extends State<InboxScreen> {
   Map<String, int> _counts = <String, int>{};
   int _total = 0;
   int _offset = 0;
-  int _critical = 0;
 
   /// How many messages sit in the archive, for the Archived pill's badge.
   int _archivedTotal = 0;
@@ -60,6 +59,7 @@ class _InboxScreenState extends State<InboxScreen> {
   /// of living behind a tab of its own.
   List<Map<String, Object?>> _codes = <Map<String, Object?>>[];
   List<Map<String, Object?>> _travel = <Map<String, Object?>>[];
+  JioDataSummary _jio = const JioDataSummary.empty();
   bool _loadingMore = false;
   String? _error;
   String _category = 'all';
@@ -77,8 +77,6 @@ class _InboxScreenState extends State<InboxScreen> {
       _untilMs != null ||
       _minAmount != null ||
       _maxAmount != null;
-
-  bool get _smart => widget.state.sortMode == SortMode.smart;
 
   @override
   void initState() {
@@ -141,7 +139,6 @@ class _InboxScreenState extends State<InboxScreen> {
         category: category,
         starred: starred,
         search: query,
-        mode: _smart ? 'smart' : 'newest',
         limit: _pageSize,
         offset: 0,
         archived: archived,
@@ -163,23 +160,25 @@ class _InboxScreenState extends State<InboxScreen> {
       final int archivedTotal = await widget.state.store.messageCount(archived: true);
       final Map<String, int> counts =
           await widget.state.store.countsByCategory(search: query);
-      final int critical = await widget.state.store.criticalCount();
       if (!mounted) return;
       final int nowMs = DateTime.now().millisecondsSinceEpoch;
       final List<Map<String, Object?>> codes =
           await widget.state.store.activeCodes(nowMs: nowMs);
       final List<Map<String, Object?>> travel =
           await widget.state.store.upcomingTravel(nowMs: nowMs);
+      final List<Map<String, Object?>> jioRows =
+          await widget.state.store.jioDataMessages();
+      final JioDataSummary jio = jioSummaryFromRows(jioRows, nowMs: nowMs);
       if (!mounted) return;
       setState(() {
         _codes = codes;
         _travel = travel;
+        _jio = jio;
         _rows = rows;
         _total = total;
         _offset = rows.length;
         _counts = counts;
         _archivedTotal = archivedTotal;
-        _critical = critical;
         _error = null;
         _loading = false;
       });
@@ -208,7 +207,6 @@ class _InboxScreenState extends State<InboxScreen> {
         category: category,
         starred: starred,
         search: query,
-        mode: _smart ? 'smart' : 'newest',
         limit: _pageSize,
         offset: _offset,
         archived: archived,
@@ -615,11 +613,6 @@ class _InboxScreenState extends State<InboxScreen> {
     return answer ?? false;
   }
 
-  Future<void> _toggleSort() async {
-    await widget.state.setSortMode(_smart ? SortMode.newest : SortMode.smart);
-    await _load(silent: true);
-  }
-
   @override
   Widget build(BuildContext context) {
     final Skin skin = SkinScope.of(context);
@@ -659,12 +652,6 @@ class _InboxScreenState extends State<InboxScreen> {
                           : () => setState(() => _selected.add(
                               ((_rows.first['id'] as num?) ?? 0).toInt())),
                     ),
-              RoundButton(
-                icon: _smart ? Icons.auto_awesome_rounded : Icons.schedule_rounded,
-                tooltip: _smart ? 'Smart order — tap for newest first' : 'Newest first — tap for smart order',
-                color: _smart ? skin.accent : null,
-                onPressed: _toggleSort,
-              ),
               RoundButton(
                 icon: _searchOpen ? Icons.close_rounded : Icons.search_rounded,
                 tooltip: 'Search',
@@ -752,12 +739,13 @@ class _InboxScreenState extends State<InboxScreen> {
                 await state.store.markCodeUsed(codeId);
                 if (!mounted) return;
                 // Re-read rather than editing the local list: the banner is drawn
-                // from `activeCodes`, which is also what the "needs you today"
-                // count uses, and the two must not drift apart after a copy.
+                // from `activeCodes`, so a copied code must leave it at once.
                 await _load(silent: true);
               },
             ),
-          _StatusStrip(state: state, skin: skin, critical: _critical),
+          if (_jio.hasData && !_selecting)
+            _JioDataBanner(summary: _jio, skin: skin),
+          _StatusStrip(state: state, skin: skin),
           if (_selecting)
             _SelectionBar(
               count: _selected.length,
@@ -855,7 +843,6 @@ class _InboxScreenState extends State<InboxScreen> {
                           }
                         }),
                         rows: _rows,
-                        smart: _smart,
                         scroll: _scroll,
                         loadingMore: _loadingMore,
                         total: _total,
@@ -933,11 +920,10 @@ class _SearchField extends StatelessWidget {
 /// Three live counters. These are the reason the header is worth its height:
 /// they answer "is anything waiting on me" before the user scrolls.
 class _StatusStrip extends StatelessWidget {
-  const _StatusStrip({required this.state, required this.skin, required this.critical});
+  const _StatusStrip({required this.state, required this.skin});
 
   final AppState state;
   final Skin skin;
-  final int critical;
 
   @override
   Widget build(BuildContext context) {
@@ -948,15 +934,6 @@ class _StatusStrip extends StatelessWidget {
         radius: 16,
         child: Row(
           children: <Widget>[
-            Expanded(
-              child: StatTile(
-                value: '$critical',
-                label: 'need you today',
-                color: skin.accent,
-                icon: Icons.bolt_rounded,
-              ),
-            ),
-            Container(width: 1, height: 26, color: skin.line),
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.only(left: 14),
@@ -1138,6 +1115,334 @@ class TravelBannerSummary {
 ///
 /// Missing a boarding time is the one failure this app can prevent that cannot be
 /// undone, so it earns a banner rather than a line in a list further down.
+/// Date label for the Jio strip: Today, Yesterday, then "24 Dec".
+String _jioDayName(int epochMs, int nowMs) {
+  final DateTime d = DateTime.fromMillisecondsSinceEpoch(epochMs);
+  final DateTime now = DateTime.fromMillisecondsSinceEpoch(nowMs);
+  final int delta = DateTime(now.year, now.month, now.day)
+      .difference(DateTime(d.year, d.month, d.day))
+      .inDays;
+  if (delta == 0) return 'Today';
+  if (delta == 1) return 'Yesterday';
+  return DateFormat('d MMM').format(d);
+}
+
+/// Jio's daily data, read from the JioPay SMS thresholds and drawn as a small
+/// strip at the top of the inbox.
+///
+/// The bar is the percentage the latest alert states (50%, 90%, 100%, or any
+/// other value Jio sends) and the quota is the plan's own printed daily quota
+/// (2.5 GB here; 1.5 GB or 2 GB for another plan). With no alert yet today the
+/// bar is empty at the daily reset and the last alert is named underneath.
+class _JioDataBanner extends StatelessWidget {
+  const _JioDataBanner({required this.summary, required this.skin});
+
+  final JioDataSummary summary;
+  final Skin skin;
+
+  static const Color _jioBlue = Color(0xFF5B8CFF);
+
+  Color get _barColor {
+    final int p = summary.percent;
+    if (summary.today == null) return _jioBlue;
+    if (p >= 100) return skin.danger;
+    if (p >= 80) return skin.warning;
+    return _jioBlue;
+  }
+
+  String _detail(int nowMs) {
+    final JioDayUsage? today = summary.today;
+    if (today == null) {
+      final JioDailyAlert last = summary.last!;
+      return '${summary.quotaLabel} daily quota · last alert '
+          '${_jioDayName(last.receivedAt, nowMs)} (${last.percent}%)';
+    }
+    return '${gbLabel(summary.usedGb)} used · ${gbLabel(summary.remainingGb)} left '
+        'of ${summary.quotaLabel}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final int nowMs = DateTime.now().millisecondsSinceEpoch;
+    final String detail = _detail(nowMs);
+    final Color bar = _barColor;
+    final String headline =
+        summary.today == null ? 'No alert today' : '${summary.percent}% used';
+    final String spoken = 'Jio daily data: $headline. $detail. Tap for history.';
+    void open() => _openJioHistory(context, summary, skin);
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 2, 14, 8),
+      child: Glass(
+        padding: const EdgeInsets.fromLTRB(14, 11, 12, 11),
+        glow: bar,
+        child: Semantics(
+          button: true,
+          label: spoken,
+          onTap: open,
+          child: ExcludeSemantics(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(20),
+              onTap: open,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      const Icon(Icons.signal_cellular_alt_rounded,
+                          size: 15, color: _jioBlue),
+                      const SizedBox(width: 7),
+                      Text('JIO DAILY DATA',
+                          style: Typo.label(skin.textFaint)),
+                      const Spacer(),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: _jioBlue.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                              color: _jioBlue.withValues(alpha: 0.28)),
+                        ),
+                        child: Text(
+                          '${summary.quotaLabel} / day',
+                          style: Typo.body(bar, size: 10.5,
+                              weight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  Row(
+                    children: <Widget>[
+                      Text(
+                        headline,
+                        style: Typo.num(
+                          summary.today == null ? skin.textDim : bar,
+                          size: 19,
+                          weight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: Text(
+                          detail,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Typo.body(skin.textDim,
+                              size: 10.5, height: 1.3),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(Icons.chevron_right_rounded,
+                          size: 16, color: skin.textFaint),
+                    ],
+                  ),
+                  const SizedBox(height: 7),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(5),
+                    child: LinearProgressIndicator(
+                      value: summary.fraction,
+                      minHeight: 7,
+                      backgroundColor: skin.line,
+                      valueColor: AlwaysStoppedAnimation<Color>(bar),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+Future<void> _openJioHistory(
+  BuildContext context,
+  JioDataSummary summary,
+  Skin skin,
+) {
+  return showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (BuildContext ctx) {
+      final Skin sk = SkinScope.of(ctx);
+      return _JioHistorySheet(summary: summary, skin: sk);
+    },
+  );
+}
+
+class _JioHistorySheet extends StatelessWidget {
+  const _JioHistorySheet({required this.summary, required this.skin});
+
+  final JioDataSummary summary;
+  final Skin skin;
+
+  Color _colorFor(int percent, {bool today = false}) {
+    if (today) {
+      if (percent >= 100) return skin.danger;
+      if (percent >= 80) return skin.warning;
+    }
+    return _JioDataBanner._jioBlue;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final int nowMs = DateTime.now().millisecondsSinceEpoch;
+    final JioDayUsage? today = summary.today;
+    final JioDailyAlert? last = summary.last;
+    final Color todayColor = _colorFor(summary.percent, today: true);
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 0, 18, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  const Icon(Icons.signal_cellular_alt_rounded,
+                      size: 19, color: _JioDataBanner._jioBlue),
+                  const SizedBox(width: 8),
+                  Text('Jio daily data',
+                      style: Typo.title(skin.text, size: 18)),
+                ],
+              ),
+              const SizedBox(height: 3),
+              Text(
+                'Read from JioPay daily-usage SMS on this phone.',
+                style: Typo.body(skin.textFaint, size: 11.5, height: 1.35),
+              ),
+              const SizedBox(height: 12),
+              Glass(
+                padding: const EdgeInsets.all(14),
+                glow: today == null ? null : todayColor,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: <Widget>[
+                        Text(
+                          today == null ? 'No alert today' : '${summary.percent}% used',
+                          style: Typo.title(
+                            today == null ? skin.textDim : todayColor,
+                            size: 24,
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          '${summary.quotaLabel} quota',
+                          style: Typo.body(skin.textDim, size: 11.5),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(6),
+                      child: LinearProgressIndicator(
+                        value: summary.fraction,
+                        minHeight: 9,
+                        backgroundColor: skin.line,
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          today == null ? _JioDataBanner._jioBlue : todayColor,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      today == null
+                          ? 'Daily quota resets at midnight and Jio texts at each '
+                              'threshold.${last == null ? '' : ' Last alert ${_jioDayName(last.receivedAt, nowMs)}: ${last.percent}%.'}'
+                          : '${gbLabel(summary.usedGb)} used · ${gbLabel(summary.remainingGb)} left '
+                              'of ${summary.quotaLabel} · updated ${clockTime(today.latest.receivedAt)}',
+                      style: Typo.body(skin.textDim, size: 11.5, height: 1.4),
+                    ),
+                    if (today != null && summary.percent >= 100) ...<Widget>[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Daily quota exhausted · speed reduced to 64 Kbps',
+                        style: Typo.body(skin.danger, size: 11.5,
+                            weight: FontWeight.w600),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text('Recent days', style: Typo.label(skin.textFaint)),
+              const SizedBox(height: 6),
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: summary.days.length > 14 ? 14 : summary.days.length,
+                  separatorBuilder: (BuildContext _, int _) =>
+                      Divider(height: 1, color: skin.lineSoft),
+                  itemBuilder: (BuildContext _, int i) {
+                    final JioDayUsage d = summary.days[i];
+                    final Color c = _colorFor(d.latest.percent, today: true);
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Row(
+                        children: <Widget>[
+                          SizedBox(
+                            width: 78,
+                            child: Text(
+                              _jioDayName(d.dayStartMs, nowMs),
+                              style: Typo.body(skin.text, size: 12.5,
+                                  weight: FontWeight.w600),
+                            ),
+                          ),
+                          Expanded(
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(3),
+                              child: LinearProgressIndicator(
+                                value: d.fraction,
+                                minHeight: 5,
+                                backgroundColor: skin.line,
+                                valueColor: AlwaysStoppedAnimation<Color>(c),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          SizedBox(
+                            width: 46,
+                            child: Text(
+                              '${d.latest.percent}%',
+                              textAlign: TextAlign.right,
+                              style: Typo.num(c, size: 12.5,
+                                  weight: FontWeight.w700),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          SizedBox(
+                            width: 86,
+                            child: Text(
+                              '${gbLabel(d.latest.usedGb)} / ${gbLabel(d.latest.quotaGb)}',
+                              textAlign: TextAlign.right,
+                              style: Typo.body(skin.textFaint, size: 10.5),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _TravelBanner extends StatelessWidget {
   const _TravelBanner({
     required this.travel,
@@ -1545,7 +1850,6 @@ class _Action extends StatelessWidget {
 class _MessageList extends StatelessWidget {
   const _MessageList({
     required this.rows,
-    required this.smart,
     required this.scroll,
     required this.loadingMore,
     required this.total,
@@ -1560,7 +1864,6 @@ class _MessageList extends StatelessWidget {
   });
 
   final List<Map<String, Object?>> rows;
-  final bool smart;
   final ScrollController scroll;
   final bool loadingMore;
   final int total;
@@ -1589,16 +1892,12 @@ class _MessageList extends StatelessWidget {
     final List<_Item> items = <_Item>[];
     int? currentKey;
     for (final Map<String, Object?> row in rows) {
-      final int key = smart
-          ? ((row['rank_tier'] as num?)?.toInt() ?? sort.RankTier.normal)
-          : _dayKey((row['received_at'] as num?)?.toInt() ?? 0);
+      final int key = _dayKey((row['received_at'] as num?)?.toInt() ?? 0);
       if (key != currentKey) {
         currentKey = key;
         items.add(_Item.header(
-          smart
-              ? sort.kTierLabel[key] ?? 'Earlier'
-              : dayLabel((row['received_at'] as num?)?.toInt() ?? 0),
-          smart ? sort.kTierDescription[key] : null,
+          dayLabel((row['received_at'] as num?)?.toInt() ?? 0),
+          null,
         ));
       }
       items.add(_Item.row(row));
@@ -2233,7 +2532,6 @@ class MessageDetailScreen extends StatefulWidget {
 class _MessageDetailScreenState extends State<MessageDetailScreen> {
   late Map<String, Object?> _message;
   List<UserRule> _rules = <UserRule>[];
-  sort.RankSignals? _signals;
   Classification? _verdict;
   Map<String, Object?>? _txn;
 
@@ -2247,12 +2545,10 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
   Future<void> _load() async {
     final int id = (_message['id']! as num).toInt();
     final List<UserRule> rules = await widget.state.store.userRules();
-    final sort.RankSignals? signals = await widget.state.store.signalsFor(id);
     final Map<String, Object?>? txn = await widget.state.store.transactionFor(id);
     if (!mounted) return;
     setState(() {
       _rules = rules;
-      _signals = signals;
       _txn = txn;
       _verdict = widget.state.engine.classify(
         (_message['sender'] as String?) ?? '',
@@ -2429,9 +2725,7 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
                               const SizedBox(width: 10),
                               Expanded(
                                 child: Text(
-                                  _signals == null
-                                      ? 'Sorting confidence'
-                                      : sort.explainRank(_signals!, DateTime.now().millisecondsSinceEpoch),
+                                  'Classification confidence',
                                   style: Typo.body(skin.textDim, size: 12, height: 1.4),
                                 ),
                               ),

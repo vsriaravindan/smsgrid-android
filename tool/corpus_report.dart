@@ -14,7 +14,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:smsgrid/src/core/rules.dart';
-import 'package:smsgrid/src/core/sort.dart';
 import 'package:smsgrid/src/data/store.dart';
 
 const String kCorpusPath = String.fromEnvironment(
@@ -59,10 +58,6 @@ void main() {
     // gives two clocks — the export time (what the owner's phone would show
     // today) and a clock one minute after the newest message (what a live inbox
     // looks like).
-    final int newest = messages
-        .map((dynamic m) => ((m as Map<String, dynamic>)['received_at'] as num).toInt())
-        .reduce((int a, int b) => a > b ? a : b);
-    final int liveClock = newest + 60000;
 
     final Map<String, Object?> report = <String, Object?>{};
     report['ingested'] = ingested;
@@ -78,82 +73,16 @@ void main() {
         messages.map((dynamic m) => ((m as Map<String, dynamic>)['sender'] as String)).toSet();
     report['distinct_senders'] = distinctSenders.length;
 
-    for (final String mode in <String>['smart', 'newest']) {
-      await store.rerank(nowMs: liveClock);
-      final List<Map<String, Object?>> rows =
-          await store.messages(mode: mode, limit: 100000);
-      final Map<int, int> tiers = <int, int>{};
-      for (final Map<String, Object?> r in rows) {
-        final int t = ((r['rank_tier'] as num?) ?? -1).toInt();
-        tiers[t] = (tiers[t] ?? 0) + 1;
-      }
-      report['tiers_$mode'] = tiers.map((int k, int v) => MapEntry('$k', v));
-      report['critical_$mode'] = await store.criticalCount();
-      if (mode == 'smart') {
-        // A live OTP must be at the very top of the smart order.
-        report['top_5_smart'] = rows
-            .take(5)
-            .map((Map<String, Object?> r) => <String, Object?>{
-                  'tier': r['rank_tier'],
-                  'sender': r['sender'],
-                  'body': '${r['body']}'.substring(0, '${r['body']}'.length.clamp(0, 60)),
-                })
-            .toList();
-      }
-    }
-
-    // Codes: how many messages carry one, and how many of those rank critical.
-    final int codeMessages = (await store.db.rawQuery(
-      'SELECT COUNT(DISTINCT message_id) AS n FROM codes',
-    )).first['n']! as int;
-    report['code_messages'] = codeMessages;
-    await store.rerank(nowMs: liveClock);
-    final int liveCriticalCodes = (await store.db.rawQuery('''
-      SELECT COUNT(DISTINCT m.id) AS n FROM messages m
-        JOIN codes c ON c.message_id = m.id
-       WHERE m.rank_tier = 1
-    ''')).first['n']! as int;
-    report['live_otp_critical'] = liveCriticalCodes;
-
-    // The corpus is a log of the past, so at *any* single clock every code in it
-    // has expired — that 0 says nothing about whether the ranker works. The
-    // honest question is per message: one second after this code arrived, did the
-    // ranker put it in the critical tier? One second, not one minute: the owner's
-    // banks send 45-second and 60-second codes, and probing at +60s asks about a
-    // code that has already died — which measures the probe, not the ranker.
-    int wouldRank = 0;
-    final List<String> notRanking = <String>[];
-    final List<Map<String, Object?>> codeRows = await store.db.rawQuery('''
-      SELECT m.id AS id, m.sender AS sender, m.body AS body, m.received_at AS received_at
-        FROM messages m JOIN codes c ON c.message_id = m.id
-       GROUP BY m.id
-    ''');
-    for (final Map<String, Object?> row in codeRows) {
-      final int at = ((row['received_at'] as num?) ?? 0).toInt();
-      await store.db.rawUpdate(
-        'UPDATE messages SET rank_tier = $rankSql',
-        <Object?>[at + 1000, at + 1000, at + 1000, at + 1000,
-                   at + 1000, at + 1000, at + 1000],
-      );
-      final List<Map<String, Object?>> got = await store.db.query(
-        'messages',
-        columns: <String>['rank_tier'],
-        where: 'id = ?',
-        whereArgs: <Object?>[row['id']],
-      );
-      if ((got.first['rank_tier'] as num?)?.toInt() == 1) {
-        wouldRank++;
-      } else {
-        notRanking.add('${row['sender']} @$at');
-      }
-    }
-    report['codes_that_rank_critical_at_arrival'] = wouldRank;
-    report['codes_total_messages'] = codeRows.length;
-    // Anything that did NOT rank is listed with its sender, so a real gap is
-    // visible rather than averaged away.
-    report['codes_not_ranking_sample'] = notRanking.take(12).toList();
-    report['codes_not_ranking_count'] = notRanking.length;
-
+    // The smart order was removed at the owner's request; the inbox is newest-first.
+    final List<Map<String, Object?>> newestRows =
+        await store.messages(limit: 100000);
+    report['newest_top_5'] = newestRows
+        .take(5)
+        .map((Map<String, Object?> r) => <String, Object?>{
+              'sender': r['sender'],
+              'body': '${r['body']}'.substring(0, '${r['body']}'.length.clamp(0, 60)),
+            })
+        .toList();
     // Category distribution, and bank messages sitting in spam/promotion.
     final List<Map<String, Object?>> cats = await store.db.rawQuery(
       'SELECT category, COUNT(*) AS n FROM messages GROUP BY category',

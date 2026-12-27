@@ -170,7 +170,7 @@ void main() {
       expect(await s.messagesFromSender('VM-HDFCBK'), hasLength(1));
     });
 
-    test('a hidden message has no transaction and no rank signals', () async {
+    test('a hidden message has no transaction and cannot be opened', () async {
       final Store s = await Store.open(path: inMemoryDatabasePath);
       addTearDown(s.close);
       await s.ingest(
@@ -183,14 +183,11 @@ void main() {
       final int id = ((await s.db.query('messages')).single['id']! as num).toInt();
 
       expect(await s.transactionFor(id), isNotNull);
-      expect(await s.signalsFor(id), isNotNull);
 
       await s.deleteMessage(id);
 
       expect(await s.transactionFor(id), isNull,
           reason: 'the money row went with the message');
-      expect(await s.signalsFor(id), isNull,
-          reason: 'a hidden message has no rank signals to explain');
       expect(await s.liveMessage(id), isNull,
           reason: 'the card detail page must not open a hidden SMS');
     });
