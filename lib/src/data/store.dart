@@ -29,6 +29,7 @@ import '../core/money.dart' show Transaction, isCashFlow;
 import '../core/rules.dart';
 import '../core/sender_key.dart';
 import '../core/sort.dart';
+import 'sms_export.dart';
 
 /// Schema version. Bump this *and* add a branch to [_migrate] for every change.
 ///
@@ -6135,6 +6136,178 @@ class Store {
   }
 
   // -------------------------------------------------------------------------
+  // SMS message export / import
+  // -------------------------------------------------------------------------
+
+  /// Every message SMSGrid holds (inbox and sent), oldest first, for export.
+  ///
+  /// Hidden (`deleted = 1`) rows are left out: hide means "not in my app", and
+  /// exporting something the owner removed would resurrect it on the next
+  /// import. Blocked senders' messages are still in the inbox database and are
+  /// exported with their category so a move to a new phone does not silently
+  /// lose them.
+  Future<List<ExportedSms>> exportMessages() async {
+    final List<Map<String, Object?>> rows = await _db.rawQuery('''
+      SELECT sender, body, received_at, direction, read, starred, sim, category
+        FROM messages
+       WHERE deleted = 0
+       ORDER BY received_at ASC, id ASC
+    ''');
+    return <ExportedSms>[
+      for (final Map<String, Object?> r in rows)
+        ExportedSms(
+          sender: '${r['sender'] ?? ''}',
+          body: '${r['body'] ?? ''}',
+          receivedAt: ((r['received_at'] as num?) ?? 0).toInt(),
+          direction: '${r['direction'] ?? 'in'}',
+          read: ((r['read'] as num?) ?? 1).toInt() == 1,
+          starred: ((r['starred'] as num?) ?? 0).toInt() == 1,
+          sim: r['sim'] as String?,
+          category: r['category'] as String?,
+        ),
+    ];
+  }
+
+  /// What an import would add, computed without writing anything.
+  ///
+  /// Uses the exact two keys [ingestMany] dedupes on: the external id and the
+  /// `(sender, received_at, body)` content key. The same file imported twice
+  /// therefore previews as "0 new, N already here" instead of promising rows
+  /// it will skip.
+  Future<SmsImportPreview> previewSmsImport(List<ExportedSms> incoming) async {
+    final List<Map<String, Object?>> existing = await _db.rawQuery(
+      'SELECT external_id, sender, received_at, body FROM messages',
+    );
+    final Set<String> ids = <String>{};
+    final Set<String> content = <String>{};
+    for (final Map<String, Object?> r in existing) {
+      ids.add('${r['external_id'] ?? ''}');
+      content.add(
+        '${r['sender'] ?? ''}\u0000${r['received_at'] ?? 0}\u0000${r['body'] ?? ''}',
+      );
+    }
+    int fresh = 0;
+    int duplicates = 0;
+    int inbound = 0;
+    int outbound = 0;
+    int? earliest;
+    int? latest;
+    final Set<String> senders = <String>{};
+    for (final ExportedSms m in incoming) {
+      final String key = '${m.sender}\u0000${m.receivedAt}\u0000${m.body}';
+      final String id = smsImportExternalId(m);
+      final bool dup = ids.contains(id) || content.contains(key);
+      if (dup) {
+        duplicates++;
+      } else {
+        fresh++;
+        ids.add(id);
+        content.add(key);
+        if (m.direction == 'out') {
+          outbound++;
+        } else {
+          inbound++;
+        }
+        if (m.sender.trim().isNotEmpty) senders.add(m.sender.trim());
+        if (earliest == null || m.receivedAt < earliest) earliest = m.receivedAt;
+        if (latest == null || m.receivedAt > latest) latest = m.receivedAt;
+      }
+    }
+    return SmsImportPreview(
+      total: incoming.length,
+      fresh: fresh,
+      duplicates: duplicates,
+      inbound: inbound,
+      outbound: outbound,
+      senders: senders.length,
+      earliest: earliest,
+      latest: latest,
+    );
+  }
+
+  /// Import messages into the app and re-run the one real parser over them.
+  ///
+  /// Every imported SMS goes through [ingestMany], so classification, OTPs,
+  /// transactions, reminders and card payments are rebuilt from the message
+  /// text with today's rules rather than trusting stale derived rows from
+  /// another phone. Only fields that are facts about the message itself —
+  /// sender, body, instant, direction, read, starred, SIM — come from the file.
+  /// Imported rows never touch Android's system SMS provider.
+  Future<SmsImportResult> importMessages(
+    List<ExportedSms> incoming, {
+    required RulesEngine engine,
+  }) async {
+    if (incoming.isEmpty) {
+      return const SmsImportResult(
+        imported: 0,
+        skipped: 0,
+        failed: 0,
+        transactionsAdded: 0,
+        remindersAdded: 0,
+        codesAdded: 0,
+      );
+    }
+    Future<int> countOf(String table) async {
+      final List<Map<String, Object?>> r =
+          await _db.rawQuery('SELECT COUNT(*) AS n FROM $table');
+      return (r.first['n'] as num?)?.toInt() ?? 0;
+    }
+
+    final int txBefore = await countOf('transactions');
+    final int remBefore = await countOf('reminders');
+    final int codesBefore = await countOf('codes');
+    final List<UserRule> rules = await userRules();
+    final List<SmsRecord> records = <SmsRecord>[
+      for (final ExportedSms m in incoming)
+        SmsRecord(
+          externalId: smsImportExternalId(m),
+          sender: m.sender,
+          body: m.body,
+          receivedAt: m.receivedAt,
+          direction: m.direction == 'out' ? 'out' : 'in',
+          read: m.read,
+          sim: m.sim,
+        ),
+    ];
+    final int inserted = await ingestMany(
+      records,
+      engine: engine,
+      userRules: rules,
+    );
+    // Starring is not part of ingest; copy it onto the rows that landed.
+    final List<ExportedSms> starred = <ExportedSms>[
+      for (final ExportedSms m in incoming)
+        if (m.starred) m,
+    ];
+    if (starred.isNotEmpty) {
+      await _db.transaction((sql.Transaction txn) async {
+        for (final ExportedSms m in starred) {
+          await txn.update(
+            'messages',
+            <String, Object?>{'starred': 1},
+            where: 'external_id = ?',
+            whereArgs: <Object?>[smsImportExternalId(m)],
+          );
+        }
+      });
+    }
+    await resolveDeliveredParcels();
+    await advanceRecurringReminders();
+    await rerank();
+    final int txAfter = await countOf('transactions');
+    final int remAfter = await countOf('reminders');
+    final int codesAfter = await countOf('codes');
+    return SmsImportResult(
+      imported: inserted,
+      skipped: incoming.length - inserted,
+      failed: lastIngestFailures.length,
+      transactionsAdded: txAfter > txBefore ? txAfter - txBefore : 0,
+      remindersAdded: remAfter > remBefore ? remAfter - remBefore : 0,
+      codesAdded: codesAfter > codesBefore ? codesAfter - codesBefore : 0,
+    );
+  }
+
+  // -------------------------------------------------------------------------
   // backup / restore
   // -------------------------------------------------------------------------
 
@@ -6855,4 +7028,47 @@ class _Filter {
     }
     return clauses.join(' AND ');
   }
+}
+
+
+/// Preview of an SMS file import, before anything is written.
+class SmsImportPreview {
+  const SmsImportPreview({
+    required this.total,
+    required this.fresh,
+    required this.duplicates,
+    required this.inbound,
+    required this.outbound,
+    required this.senders,
+    this.earliest,
+    this.latest,
+  });
+
+  final int total;
+  final int fresh;
+  final int duplicates;
+  final int inbound;
+  final int outbound;
+  final int senders;
+  final int? earliest;
+  final int? latest;
+}
+
+/// What an SMS import actually did.
+class SmsImportResult {
+  const SmsImportResult({
+    required this.imported,
+    required this.skipped,
+    required this.failed,
+    required this.transactionsAdded,
+    required this.remindersAdded,
+    required this.codesAdded,
+  });
+
+  final int imported;
+  final int skipped;
+  final int failed;
+  final int transactionsAdded;
+  final int remindersAdded;
+  final int codesAdded;
 }

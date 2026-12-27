@@ -33,6 +33,27 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.11.0
+
+**SMS export and import.** Settings → **Export & import messages** writes every
+SMS (inbox and sent) as either:
+
+- **JSON (restorable)** — full fidelity: sender, full text, timestamp, direction,
+  read, starred, SIM and category. Import it on any phone running SMSGrid.
+- **CSV (spreadsheet)** — the same messages with RFC 4180 quoting; opens in Excel
+  or Sheets and imports back into the app.
+
+Import accepts SMSGrid JSON/CSV and **SMS Backup & Restore XML** (`<sms
+address date type body read .../>` with XML entities). Before writing anything
+it shows a preview: file format, new vs already-here counts, inbox/sent split,
+senders and date range. Duplicates are detected by both the stable import id and
+the `(sender, received_at, body)` content key, so importing the same file twice
+changes nothing. Imported messages are re-classified and re-parsed for OTPs,
+money, reminders and card payments with today's rules; read, starred and SIM
+are preserved. Imported messages live in SMSGrid and never modify Android's
+system SMS provider. The transactions CSV export from Money is detected and
+refused with a sentence explaining it has no message text. MMS is not included.
+
 ## What changed in 1.10.0
 
 **Money rows are the owner's, not only the parser's.** Tap the pencil on any

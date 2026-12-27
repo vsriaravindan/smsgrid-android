@@ -1009,6 +1009,16 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Refresh the shell and alarms after an SMS import wrote new rows.
+  Future<void> onMessagesImported() async {
+    dataVersion++;
+    await store.rerank();
+    await refreshCounts();
+    await scheduleReminders();
+    await updateOtpWidget();
+    notifyListeners();
+  }
+
   Future<void> refreshCounts() async {
     localCount = await store.messageCount();
     unreadCount = await store.unreadCount();

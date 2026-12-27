@@ -130,6 +130,20 @@ notification. In the foreground, `AppState.drainPending` keeps draining every si
 posts the alerts from Dart. `notified_codes` in settings deduplicates OTP notifications across
 processes.
 
+### SMS message export / import (1.11.0)
+
+`data/sms_export.dart` is a pure codec for three text shapes: SMSGrid JSON
+(`kind: sms-export`, version 1), SMSGrid CSV (`sender,date,direction,read,starred,sim,category,body`,
+UTC ISO dates), and SMS Backup & Restore XML `<sms address date type body read .../>`
+(entity decoding; `type=2` = sent; malformed rows counted as ignored). A transactions
+CSV is rejected with a specific sentence because it has no message body. Every
+exported message gets a deterministic `smsx_...` external id from direction, timestamp,
+sender and body, so importing the same file twice dedupes by id or content key. Imports
+re-run `ingestMany` (classifier + entity extraction) and then `resolveDeliveredParcels`,
+`advanceRecurringReminders`, `rerank`; read/starred/SIM are copied from the file, hidden
+(`deleted=1`) rows are never exported, MMS is not included, and the system SMS provider
+is never modified.
+
 ## 4. Money model (`lib/src/core/money.dart`)
 
 A single "amount plus verb" is not enough. The original parser produced three specific lies, each

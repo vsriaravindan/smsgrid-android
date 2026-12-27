@@ -18,6 +18,7 @@ import '../core/rules.dart' as core;
 import '../data/sms_bridge.dart';
 import 'design.dart';
 import 'format.dart';
+import 'messages_export_screen.dart';
 import 'backup_screen.dart';
 import 'senders_screen.dart';
 import 'role_warning.dart';
@@ -151,6 +152,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
         SnackBar(content: Text('Could not export: $e')),
       );
     }
+  }
+
+  Future<void> _openMessagesTransfer() async {
+    final SmsBridge bridge = widget.state.bridge;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => MessagesExportScreen(
+          state: widget.state,
+          writer: bridge.saveFile,
+          reader: bridge.openFile,
+        ),
+      ),
+    );
   }
 
   Future<void> _openBackup() async {
@@ -586,6 +600,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         size: 11.5,
                         height: 1.4,
                       ),
+                    ),
+                    trailing: Icon(Icons.chevron_right_rounded,
+                        size: 18, color: skin.textFaint),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Glass(
+                  padding: const EdgeInsets.all(4),
+                  child: ListTile(
+                    onTap: _openMessagesTransfer,
+                    leading: Icon(Icons.import_export_rounded,
+                        size: 18, color: skin.textDim),
+                    title: Text('Export & import messages',
+                        style: Typo.body(skin.text, size: 13.5,
+                            weight: FontWeight.w500)),
+                    subtitle: Text(
+                      'All SMS as restorable JSON or CSV; imports SMSGrid files '
+                      'and SMS Backup & Restore XML.',
+                      style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
                     ),
                     trailing: Icon(Icons.chevron_right_rounded,
                         size: 18, color: skin.textFaint),

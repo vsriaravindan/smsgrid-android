@@ -6,6 +6,9 @@ library;
 
 // ignore_for_file: deprecated_member_use
 
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -16,7 +19,9 @@ import 'package:smsgrid/src/ui/cards_screen.dart';
 import 'package:smsgrid/src/ui/daily_spend_screen.dart';
 import 'package:smsgrid/src/ui/design.dart';
 import 'package:smsgrid/src/ui/inbox_screen.dart';
+import 'package:smsgrid/src/ui/messages_export_screen.dart';
 import 'package:smsgrid/src/ui/money_screen.dart';
+import 'package:smsgrid/src/data/sms_export.dart';
 
 import 'render_screens.dart' as render;
 
@@ -115,7 +120,41 @@ void main() {
     final AppState state = (await tester.runAsync(render.seed))!;
     await shoot(tester, 'filters-390', InboxScreen(state: state),
         then: (WidgetTester t) async {
+      await t.tap(find.byTooltip('Search'));
+      await settleIo(t, frames: 3);
       await t.tap(find.byTooltip('Filters'));
+    });
+  });
+
+  testWidgets('messages export screen with import preview', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(render.seed))!;
+    final List<ExportedSms> incoming = <ExportedSms>[
+      const ExportedSms(
+        sender: 'VM-HDFCBK',
+        body: 'Rs 250 debited from A/c XX1234 at SWIGGY. Avl Bal: Rs 5,000.',
+        receivedAt: 1798300000000,
+        direction: 'in',
+        read: true,
+        starred: true,
+        sim: 'SIM 1',
+        category: 'transaction',
+      ),
+      const ExportedSms(
+        sender: '+919845012345',
+        body: 'Dinner at 8?',
+        receivedAt: 1798303600000,
+        direction: 'out',
+      ),
+    ];
+    final Uint8List bytes =
+        Uint8List.fromList(utf8.encode(encodeSmsJson(incoming)));
+    await shoot(tester, 'messages-export-390',
+        MessagesExportScreen(
+          state: state,
+          writer: (String name, Uint8List b) async => name,
+          reader: () async => (name: 'my-sms.json', bytes: bytes),
+        ), then: (WidgetTester t) async {
+      await t.tap(find.text('Import messages from a file'));
     });
   });
 }

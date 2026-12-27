@@ -6,8 +6,7 @@ do when the owner reports something.
 
 ## Where the repo stands
 
-- **Version**: `1.10.0+20` — tagged/released as `v1.10.0` after CI and the Android E2E
-  workflow pass on the pushed commit. Previous release: `v1.9.0`.
+- **Version**: `1.11.0+21` — SMS message export/import feature. Previous release: `v1.10.0`.
 - **Schema**: version 14 (`transactions.manual`/`excluded`; `card_payments.movement_id`/`manual`;
   `reminders.lead_minutes`/`recurrence`; `merchant_rules` and `account_labels` tables). v13 was
   the numberless-card repair, v12 sender keys and bank labels, v11 payment balance evidence.
@@ -18,6 +17,23 @@ do when the owner reports something.
   physical-phone verification.
 - **Verified how**: unit/widget tests, real SQLite, Kotlin Robolectric tests, golden renders,
   release APK manifest audit (`aapt2`), `apksigner verify`, and the GitHub Actions emulator run.
+
+## What 1.11.0 changed
+
+- **SMS export/import** (`lib/src/data/sms_export.dart`,
+  `lib/src/ui/messages_export_screen.dart`): export all messages (deleted/hidden
+  excluded, inbox+sent, archived included) as restorable JSON or spreadsheet CSV.
+  Import accepts SMSGrid JSON/CSV and SMS Backup & Restore XML; previews new vs
+  duplicate counts, date range, senders before writing; previews use the same two
+  dedupe keys as `ingestMany` (stable `smsx_...` id + content key). Imported rows
+  go through `Store.importMessages` -> `ingestMany` -> `rerank`, `resolveDeliveredParcels`,
+  `advanceRecurringReminders`; read/starred/SIM preserved; category/money/OTP/reminders
+  re-derived by today's parser. Settings → Export & import messages; writer/reader
+  injected on the screen for widget tests.
+- `Store.exportMessages`, `previewSmsImport`, `importMessages`; `AppState.onMessagesImported`.
+- Transactions CSV export is refused on SMS import with an explicit sentence.
+- Tests: `test/sms_export_test.dart` (codec, store round-trip, dedupe, screen);
+  golden `messages-export-390.png`.
 
 ## What 1.10.0 changed
 

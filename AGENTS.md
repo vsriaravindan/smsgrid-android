@@ -17,7 +17,7 @@ notify. Everything is on-device: no account, no server, no telemetry.
 - Flutter 3.50.2, Dart, **Android only** (no iOS, no web, no desktop target)
 - minSdk 24, target/compileSdk 36
 - Repo: https://github.com/vsriaravindan/smsgrid-android (account `vsriaravindan`)
-- Current version: `1.10.0+20` (set in `pubspec.yaml`; Gradle takes it from there)
+- Current version: `1.11.0+21` (set in `pubspec.yaml`; Gradle takes it from there)
 
 ## Hard rules
 
@@ -92,6 +92,7 @@ lib/
       role_outcome.dart      default-SMS role: device checklist + user-facing wording (tested)
     data/
       store.dart             SQLite: schema v14, migrations, every query (the biggest file)
+      sms_export.dart         pure SMS JSON/CSV/SMS Backup & Restore XML codec
       sms_bridge.dart        MethodChannel to Android: read inbox, send, contacts, role report
       notifications.dart     bridge for alarms/notifications
     ui/
