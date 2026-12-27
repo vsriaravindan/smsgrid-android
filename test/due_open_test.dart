@@ -309,7 +309,7 @@ void main() {
 
     expect(find.textContaining('HDFC Bank payment'), findsOneWidget);
     await tester.tap(find.text('Done').first);
-    await settle(tester);
+    await settle(tester, frames: 14);
 
     expect(find.textContaining('HDFC Bank payment'), findsNothing,
         reason: 'a done bill is still on the Overdue strip');

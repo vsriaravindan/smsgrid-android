@@ -6,7 +6,7 @@ library;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' hide Transaction;
 
 import 'package:smsgrid/src/core/bank_names.dart';
 import 'package:smsgrid/src/core/extract.dart';
@@ -328,6 +328,214 @@ void main() {
     });
   });
 
+  group('full-corpus accuracy audit', () {
+    test('INDBNK is labelled Indian Bank in the ruleset, never IndusInd', () {
+      final List<String> ind = engine.senders
+          .where((Rule r) => r.pattern.hasMatch('AD-INDBNK'))
+          .map((Rule r) => r.name ?? '')
+          .toList();
+      expect(ind, contains('Indian Bank'));
+      expect(ind, isNot(contains('IndusInd Bank')));
+      final Classification c = engine.classify(
+        'BV-INDBNK-S',
+        'A/c *3202 debited Rs. 5500.00 on 03-06-26 to V P Visakan. UPI:207622997100 - Indian Bank',
+      );
+      expect(c.category, 'transaction');
+      expect(c.reason, isNot(contains('IndusInd')));
+    });
+
+    test('-P headers are promotions even when the body mentions a card or a loan', () {
+      expect(
+        engine.classify(
+          'AX-ICICIS-P',
+          'Get a Personal Loan on your ICICI Bank Credit Card XX5005 with quick '
+          'approvals and zero paperwork. Give a missed call on 08045936070. T&Cs apply.',
+        ).category,
+        'promotion',
+      );
+      expect(
+        engine.classify(
+          'JD-RBLCRD-P',
+          'Need a little extra for month-end expenses? Get instant funds on your RBL '
+          'Bank Credit Card ending with (xx28) Apply now https://re.cx/RBLCRD/6ENrfK2 .',
+        ).category,
+        'promotion',
+      );
+      expect(
+        engine.classify(
+          'JK-BARBEQ-P',
+          'Dum-E-Karam: Andhra & Hyderabadi feast by Celebrity Chef Manikandan at '
+          'Barbeque Nation, Porur Chennai. 17-21 June.',
+        ).category,
+        'promotion',
+      );
+    });
+
+    test('service alerts from JioPay, BSNL and IRCTC are not spam', () {
+      expect(
+        engine.classify(
+          'JT-JioPay-S',
+          'Data usage Alert! 50% of your daily data used as of 03-Jun-26 15:10 Jio '
+          'Number: 8610097064 Daily Quota: 2.50 GB For data saving tips visit https://jio.com',
+        ).category,
+        'transaction',
+      );
+      expect(
+        engine.classify(
+          'JT-JIOPAY-S',
+          'டேட்டா பயன்பாடு எச்சரிக்கை! 50% தினசரி டேட்டா 03-Jun-26 15:10 வரை பயன்படுத்தியது! '
+          'Jio எண்: 8610097064',
+        ).category,
+        'transaction',
+      );
+      expect(
+        engine.classify(
+          'BA-BSNLSD-S',
+          'Dear BSNL Customer, The services to your telephone no. 04362-264267 have '
+          'been restored on 24-Jul-2026 . Assuring you the best of our services at all times!!!. '
+          'For any queries please contact BSNL Call Center.',
+        ).category,
+        'transaction',
+      );
+      expect(
+        engine.classify(
+          'JM-IRSMSA-S',
+          'Dear Passenger, You can check on-board food menu options at: '
+          'https://menurates.irctc.co.in/ IR-CRIS',
+        ).category,
+        isNot('spam'),
+      );
+    });
+
+    test('courier OTP is an order, Gate margin alert a transaction, smishing KYC spam', () {
+      expect(
+        engine.classify(
+          'JK-DLHVRY-S',
+          'To DELIVER Organic Honey 500gm | Nmr Tes from Poptech Growth Private '
+          'Limited (AWB 31109338860322), share OTP 1332. Track@ https://www.delhivery.com/',
+        ).category,
+        'order',
+      );
+      expect(
+        engine.classify(
+          '59039465',
+          '[Gate] The Maintenance Margin Level of your TIAUSDT contract has fallen to '
+          '184.75%. Once it falls to 100% or below, liquidation will be triggered. '
+          'We recommend that you add funds or reduce your position.',
+        ).category,
+        'transaction',
+      );
+      expect(
+        engine.classify(
+          '57575711',
+          'Some of your account features are blocked. Log in to your account to complete your KYC.',
+        ).category,
+        'spam',
+      );
+    });
+
+    test('zero-width joiner in a slice amount keeps the full thousands', () {
+      final Entities e = extract(
+        'You transferred Rs. 2,\u200C000 from Store to slice xx1547 savings '
+        'successfully. For queries, call 080-4832-9999 - slice',
+        category: 'transaction',
+        nowMs: DateTime.utc(2026, 8, 1).millisecondsSinceEpoch,
+        sender: 'JK-SLCBNK-S',
+      );
+      final Transaction t = e.transaction!;
+      expect(t.amount, 2000.0);
+      expect(t.kind, 'transfer');
+      expect(t.direction, 'credit');
+      expect(t.cashFlow, isFalse,
+          reason: 'moving between slice pockets is not new money or spending');
+      expect(t.category, 'transfer');
+    });
+
+    test('fuel purchase keeps the purchase amount when closing balance is equal', () {
+      final Entities e = extract(
+        'Your SmartDrive A/C# CU3009089177 made purchase of Rs.1000.00/- '
+        '(Qty 9.25 in Lits of MS (BS VI)) fuelled @Rs108.12 thru Card# CA3009085561 '
+        'in Veh#  on 29/11/26 Time 07:18 at BPCL RO SENGIPATTI PETROLEUM CEN '
+        '(0000160071) SENGIPATTI. Txn ID is TXN100219059673. CMS Wallet Closing Balance Rs.1000.00',
+        category: 'transaction',
+        nowMs: DateTime.utc(2026, 12, 1).millisecondsSinceEpoch,
+        sender: 'JD-BPCLIN-S',
+      );
+      final Transaction t = e.transaction!;
+      expect(t.amount, 1000.0);
+      expect(t.balance, 1000.0);
+      expect(t.merchant, 'Bpcl Ro Sengipatti');
+    });
+
+    test('cooling-period notice and revoked UPI mandate are not movements', () {
+      final int now = DateTime.utc(2026, 8, 10).millisecondsSinceEpoch;
+      expect(
+        extract(
+          'Dear Customer, a cooling period limit of Rs. 5,000 is applicable for the '
+          'first 24 hours. A UPI PIN is used for making payments and money gets deducted '
+          'if the UPI PIN is used. Never share UPI PIN - YES BANK',
+          category: 'transaction',
+          nowMs: now,
+          sender: 'JK-YESBNK-S',
+        ).transaction,
+        isNull,
+      );
+      expect(
+        extract(
+          'Your UPI-Mandate is successfully revoked towards Google for scheduled payment '
+          'of Rs.7500.00. Funds will be unblocked from Kotak Bank a/c no. XXXXXXXX1590.',
+          category: 'transaction',
+          nowMs: now,
+          sender: 'JM-KOTAKB-S',
+        ).transaction,
+        isNull,
+      );
+    });
+
+    test('a reversed card transaction is a refund, not another card payment', () {
+      final Entities e = extract(
+        'Transaction of USD 1 | Rs. 96.53 at PAYPAL 4029357733 SG has been reversed '
+        'to your credit card xx0098 - slice',
+        category: 'transaction',
+        nowMs: DateTime.utc(2026, 7, 25).millisecondsSinceEpoch,
+        sender: 'AD-SLCBNK-S',
+      );
+      final Transaction t = e.transaction!;
+      expect(t.kind, 'refund');
+      expect(t.amount, 96.53);
+      expect(t.category, 'income');
+    });
+
+    test('a card purchase at an unknown shop is not categorised as a transfer', () {
+      final Entities e = extract(
+        'Rs. 250 spent on your credit card xx0098 at Jothi lining industries on '
+        '23-Jul-26 (UPI Ref: 620401042004). Not you? Call 080-4832-9999 - slice',
+        category: 'transaction',
+        nowMs: DateTime.utc(2026, 7, 23).millisecondsSinceEpoch,
+        sender: 'VM-SLCBNK-S',
+      );
+      final Transaction t = e.transaction!;
+      expect(t.kind, 'spend');
+      expect(t.instrument, 'credit_card');
+      expect(t.category, isNot('transfer'));
+    });
+
+    test('BSNL bill without a rupee sign keeps its amount', () {
+      final Reminder? r = extractReminder(
+        'Dear BSNL Customer, Your bill of 470.80/- for A/c No.9040730952 Phone '
+        'No.04362-264267 is due by 19-Jun-26. click: https://wsc.cdr.bsnl.co.in '
+        'Please ignore if paid.',
+        nowMs: DateTime.utc(2026, 6, 3).millisecondsSinceEpoch,
+      );
+      expect(r, isNotNull);
+      expect(r!.kind, 'bill');
+      expect(r.amount, 470.8);
+      expect(r.issuer, 'BSNL');
+      expect(r.title, contains('₹471'));
+      expect(r.dueAt, DateTime.utc(2026, 6, 19, 3, 30).millisecondsSinceEpoch);
+    });
+  });
+
   group('codes and labels', () {
     test('alphanumeric reference digits and promo codes are not OTPs', () {
       final int now = DateTime.utc(2026, 12, 10).millisecondsSinceEpoch;
@@ -350,6 +558,68 @@ void main() {
       expect(bankForSender('AD-INDBNK-T'), 'Indian Bank');
       expect(bankFromBody('SBM BANK (INDIA) account'), 'SBM Bank');
       expect(bankFromBody('debited from Indian Bank'), 'Indian Bank');
+    });
+  });
+
+  group('schema 16 upgrade', () {
+    test('rewrites old slice amounts and refills a BSNL reminder amount on reopen', () async {
+      final Directory dir = await Directory.systemTemp.createTemp('cf_v16');
+      addTearDown(() => dir.delete(recursive: true));
+      final String path = '${dir.path}/t.db';
+      final Store s = await Store.open(path: path);
+      final int now = DateTime.utc(2026, 8, 1).millisecondsSinceEpoch;
+      await add(s,
+          'You transferred Rs. 2,\u200C000 from Store to slice xx1547 savings '
+          'successfully. For queries, call 080-4832-9999 - slice',
+          sender: 'JK-SLCBNK-S', id: 'slice_internal', at: now);
+      // Put back the row an older parser wrote: ₹2, debit spend.
+      await s.db.update(
+        'transactions',
+        <String, Object?>{
+          'amount': 2.0,
+          'direction': 'debit',
+          'kind': 'spend',
+          'category': 'other',
+          'cash_flow': 0,
+        },
+        where: 'message_id = (SELECT id FROM messages WHERE external_id = ?)',
+        whereArgs: <Object?>['slice_internal'],
+      );
+
+      final int bsnlAt = DateTime.utc(2026, 6, 3).millisecondsSinceEpoch;
+      await add(s,
+          'Dear BSNL Customer, Your bill of 470.80/- for A/c No.9040730952 Phone '
+          'No.04362-264267 is due by 19-Jun-26. click: https://wsc.cdr.bsnl.co.in '
+          'Please ignore if paid.',
+          sender: 'VA-BSNLSD-S', id: 'bsnl_jun', at: bsnlAt);
+      await s.db.update(
+        'reminders',
+        <String, Object?>{'amount': null, 'title': 'BSNL payment'},
+        where: 'message_id = (SELECT id FROM messages WHERE external_id = ?)',
+        whereArgs: <Object?>['bsnl_jun'],
+      );
+      // Simulate a database created by the previous release.
+      await s.db.execute('PRAGMA user_version = 15');
+      await s.close();
+
+      final Store upgraded = await Store.open(path: path);
+      addTearDown(upgraded.close);
+      expect(await upgraded.db.getVersion(), 16);
+      final Map<String, Object?> tx = (await upgraded.db.rawQuery('''
+        SELECT t.* FROM transactions t JOIN messages m ON m.id = t.message_id
+         WHERE m.external_id = 'slice_internal'
+      ''')).single;
+      expect((tx['amount'] as num).toDouble(), 2000.0);
+      expect(tx['direction'], 'credit');
+      expect(tx['kind'], 'transfer');
+      expect(tx['category'], 'transfer');
+      expect(tx['cash_flow'], 0);
+      final Map<String, Object?> rem = (await upgraded.db.rawQuery('''
+        SELECT r.* FROM reminders r JOIN messages m ON m.id = r.message_id
+         WHERE m.external_id = 'bsnl_jun'
+      ''')).single;
+      expect((rem['amount'] as num).toDouble(), 470.8);
+      expect(rem['title'], 'BSNL payment — ₹471');
     });
   });
 }

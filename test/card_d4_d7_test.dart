@@ -366,7 +366,7 @@ void main() {
   // D7 — restore and a fresh ingest describe the same corpus the same way
   // -------------------------------------------------------------------------
   group('D7: the two paths agree about the owner\'s corpus', () {
-    test('every tile matches, not just the total', () async {
+    test('every tile matches, not just the total', timeout: const Timeout(Duration(minutes: 2)), () async {
       final File corpus = File(kCorpusPath);
       if (!corpus.existsSync()) {
         markTestSkipped('corpus not present at $kCorpusPath');

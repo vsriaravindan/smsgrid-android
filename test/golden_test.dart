@@ -115,8 +115,8 @@ void main() {
       // wholesale drop means rules.json failed to parse, and a big jump means a
       // duplicate block was pasted in. Grow them deliberately when the table
       // grows, which is what happened for the owner's bank short codes.
-      expect(engine.senderRuleCount, 110);
-      expect(engine.bodyRuleCount, 40);
+      expect(engine.senderRuleCount, 112);
+      expect(engine.bodyRuleCount, 42);
       expect(engine.negationCount, 3);
     });
 

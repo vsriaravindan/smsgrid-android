@@ -46,6 +46,12 @@ const String _kSortKey = 'sort_mode';
 const String _kNotifyKey = 'notify_enabled';
 const String _kFullSweepKey = 'last_full_sweep';
 
+/// Bumped whenever the shipped ruleset changes in a way that changes verdicts
+/// for messages already stored. Kept beside the rule engine so the version and
+/// its explanation live together.
+const String kRulesRevision = '2026-12-27-corpus-audit';
+const String _kRulesRevisionKey = 'rules_revision';
+
 /// Epoch-ms of the last successful encrypted backup export.
 const String kLastBackupKey = 'last_backup_at';
 
@@ -248,6 +254,17 @@ class AppState extends ChangeNotifier {
       _engine ??= RulesEngine.fromJsonString(await rootBundle.loadString('assets/rules.json'));
       _store ??= await Store.open();
       await _loadPrefs();
+      // When the shipped ruleset changes with a release, the messages already
+      // on the phone keep the category an older build gave them until the
+      // owner finds "Re-run classification" in Settings. Re-sort them once here
+      // so a corpus-audit fix (Indian Bank's header, -P promotions, Jio data
+      // alerts, courier OTPs) reaches the imported history too. Rows the owner
+      // corrected carry confidence 1.0 and are left alone.
+      final String? rulesRev = await store.getSetting(_kRulesRevisionKey);
+      if (rulesRev != kRulesRevision) {
+        await reclassifyAll();
+        await store.setSetting(_kRulesRevisionKey, kRulesRevision);
+      }
       await store.rerank();
       await refreshCounts();
       // Message alerts are posted by the native receiver, so the grant has to be

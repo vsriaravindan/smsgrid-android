@@ -45,6 +45,41 @@ library;
 
 import 'bank_names.dart';
 
+/// Remove invisible formatting characters and normalise no-break spaces.
+///
+/// Slice's SMS writes "Rs. 2,\u200C000" with a zero-width non-joiner after the
+/// comma (its app bolds the digits). The amount pattern stopped at the comma
+/// and recorded ₹2.00 instead of ₹2,000 on 21 messages. These characters carry
+/// no meaning in an SMS alert, so they are stripped before any parse.
+final RegExp _invisibleCharsRe = RegExp(r'[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]');
+
+String normalizeSmsBody(String body) {
+  if (body.isEmpty) return body;
+  String out = body.contains('\u00A0') ? body.replaceAll('\u00A0', ' ') : body;
+  if (_invisibleCharsRe.hasMatch(out)) out = out.replaceAll(_invisibleCharsRe, '');
+  return out;
+}
+
+final RegExp _coolingPeriodRe = RegExp(
+  r'\bcooling\s+period\b[^.]{0,80}\blimit\b|\blimit\b[^.]{0,80}\bcooling\s+period\b',
+  caseSensitive: false,
+);
+
+/// A UPI mandate being revoked/unblocked is not a payment, even though the
+/// message mentions the scheduled amount and an account.
+final RegExp _mandateRevokedRe = RegExp(
+  r'\b(?:upi[\s-]*)?mandate\b[^.]{0,100}\b(?:revok\w*|cancel+ed|deleted|expired)\b'
+  r'|\bfunds\s+will\s+be\s+unblocked\b',
+  caseSensitive: false,
+);
+
+/// Money moved between two slice pockets (Store / Emergency fund → savings):
+/// an internal transfer, not spending and not new money entering the bank.
+final RegExp _sliceInternalRe = RegExp(
+  r'\bto\s+slice\b[^.]{0,30}\bsavings\b',
+  caseSensitive: false,
+);
+
 // ---------------------------------------------------------------------------
 // rupee amounts
 // ---------------------------------------------------------------------------
@@ -132,30 +167,6 @@ final RegExp _dueClauseRe = RegExp(
 /// requires the sign: without an anchor, "call 18001080" and card tails are just
 /// numbers.
 const String _clauseAmount = '(?:$_moneyPrefix)?$_amountPattern';
-
-/// Nearest rupee amount to the verb, skipping values that belong to other fields.
-double? _nearestAmountExcept(
-  String masked,
-  int verbStart,
-  int verbEnd,
-  Set<double> excluded,
-) {
-  double? best;
-  int bestDistance = 1 << 30;
-  for (final RegExpMatch m in rupeeAmountRe.allMatches(masked)) {
-    final double? value = moneyValue(m.group(1)!);
-    if (value == null || value <= 0) continue;
-    if (excluded.contains(value)) continue;
-    final int distance = m.start >= verbEnd
-        ? m.start - verbEnd
-        : verbStart - m.end;
-    if (distance < bestDistance) {
-      bestDistance = distance;
-      best = value;
-    }
-  }
-  return best;
-}
 
 double? _amountOf(RegExpMatch m) => moneyValue(m.group(1)!);
 
@@ -580,7 +591,9 @@ TxKind kindOf({
   // Refunds are checked first. "refund of Rs 799.28 credited to your ICICI Bank
   // Credit Card" is money coming back; matching the credit-card branch first
   // labelled it "paid to card", i.e. exactly backwards.
-  final bool refl = RegExp(r'\brefund(?:ed)?\b|\breversal\b|\bcashback\b').hasMatch(low);
+  final bool refl = RegExp(
+    r'\brefund(?:ed)?\b|\breversal\b|\breversed\b|\bcashback\b',
+  ).hasMatch(low);
   if (refl) return TxKind.refund;
   if (instrument == Instrument.creditCard &&
       RegExp(r'\bpayment\b').hasMatch(low) &&
@@ -1073,7 +1086,16 @@ Transaction? extractTransaction(
   int? occurredAt,
   String? sender,
 }) {
+  body = normalizeSmsBody(body);
   if (body.isEmpty) return null;
+
+  // Informational notices that use movement words without any money moving.
+  // A cooling-period limit explains a newly opened account's first-24-hours
+  // cap ("money gets deducted if the UPI PIN is used"), and a revoked UPI
+  // mandate says the scheduled amount will be *unblocked*.
+  if (_coolingPeriodRe.hasMatch(body) || _mandateRevokedRe.hasMatch(body)) {
+    return null;
+  }
 
   // Who said it, before what it says. A body is prose; the sender is identity.
   // Without this a keyboard smash from a friend became a ₹199.7 crore debit.
@@ -1141,6 +1163,12 @@ Transaction? extractTransaction(
   }
 
   if (lenderVoice) direction = 'debit';
+  final bool sliceInternal = _sliceInternalRe.hasMatch(body) &&
+      RegExp(r'\b(?:transferred|withdrawal)\b', caseSensitive: false)
+          .hasMatch(body);
+  // "You transferred Rs. 2,000 from Store to slice xx1547 savings" is money
+  // arriving in the savings account, not leaving it.
+  if (sliceInternal) direction = 'credit';
 
   // The masked body has the limit/balance/due clauses blanked, so every rupee
   // amount left in it is a genuine candidate.
@@ -1152,29 +1180,11 @@ Transaction? extractTransaction(
   // the UI hides it is not an option: the hero sums every row it is given.
   if (amount > kMaxTransactionAmount) return null;
 
-  // The amount that moved can never *be* the limit, the balance or the amount
-  // due; those are different quantities that happen to sit near the same verb.
-  // If the nearest number is one of them, take the next candidate instead — this
-  // is what inflated a real ledger to a nine-crore "spent" total.
-  final double? guardLimit = availableLimitOf(body);
-  final double? guardBalance = balanceOf(body);
-  final double? guardDue = dueAmountOf(body);
-  if ((guardLimit != null && amount == guardLimit) ||
-      (guardBalance != null && amount == guardBalance) ||
-      (guardDue != null && amount == guardDue)) {
-    amount = _nearestAmountExcept(masked, verbStart, verbEnd, <double>{
-      ?guardLimit,
-      ?guardBalance,
-      ?guardDue,
-    });
-    // The limit, balance and due clauses are blanked in [masked], so a second
-    // candidate is only reached on a body whose fields were phrased differently
-    // — and that body is exactly the one where a limit can still become the
-    // amount. A "next candidate" above the ceiling proves the parse chose a
-    // non-amount, so the row goes.
-    if (amount == null || amount <= 0) return null;
-    if (amount > kMaxTransactionAmount) return null;
-  }
+  // The masked copy already had the limit, balance and due clauses blanked, so
+  // an amount left in it is a genuine candidate even when it happens to equal
+  // the closing balance: BPCL wrote "purchase of Rs.1000 ... Closing Balance
+  // Rs.1000", and swapping the amount out turned a ₹1,000 fuel purchase into
+  // the ₹108.12 per-litre rate. Do not second-guess the masked parse.
 
   final Instrument instrument = instrumentOf(body);
   TxKind kind = kindOf(body: body, direction: direction, instrument: instrument);
@@ -1183,17 +1193,27 @@ Transaction? extractTransaction(
         ? TxKind.loanPayment
         : TxKind.cardPayment;
   }
+  if (sliceInternal) kind = TxKind.transfer;
   final String? merchant = _extractMerchant(body);
 
   String category = merchantCategory(merchant);
-  if (kind == TxKind.cardPayment) category = 'transfer';
-  if (category == 'other') {
-    if (kind == TxKind.income || kind == TxKind.walletTopup || kind == TxKind.refund) {
-      category = 'income';
-    } else if (kind == TxKind.withdrawal) {
-      category = 'cash';
-    } else if (RegExp(r'\bneft\b|\bimps\b|\brtgs\b|\bupi\b', caseSensitive: false).hasMatch(body)) {
-      category = 'transfer';
+  if (sliceInternal) {
+    category = 'transfer';
+  } else {
+    if (kind == TxKind.cardPayment) category = 'transfer';
+    if (category == 'other') {
+      if (kind == TxKind.income || kind == TxKind.walletTopup || kind == TxKind.refund) {
+        category = 'income';
+      } else if (kind == TxKind.withdrawal) {
+        category = 'cash';
+      } else if (instrument != Instrument.creditCard &&
+          instrument != Instrument.debitCard &&
+          RegExp(r'\bneft\b|\bimps\b|\brtgs\b|\bupi\b', caseSensitive: false).hasMatch(body)) {
+        // A UPI rail on a card purchase ("spent on credit card ... UPI Ref")
+        // does not turn a shop purchase into a transfer. Only an account/wallet
+        // movement with no known merchant falls back to transfer.
+        category = 'transfer';
+      }
     }
   }
 
@@ -1215,7 +1235,7 @@ Transaction? extractTransaction(
     occurredAt: occurred,
     ref: _txnRefRe.firstMatch(body)?.group(1),
     raw: body.length > 500 ? body.substring(0, 500) : body,
-    cashFlow: isCashFlow(body),
+    cashFlow: sliceInternal ? false : isCashFlow(body),
   );
 }
 

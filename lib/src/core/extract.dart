@@ -790,6 +790,7 @@ int? _travelDue(String body, int nowMs) {
 ///    a reminder for a bill that was due last month is not a reminder, it is a
 ///    stack of permanently overdue noise.
 Reminder? extractReminder(String body, {required int nowMs, String category = 'personal'}) {
+  body = normalizeSmsBody(body);
   if (body.isEmpty) return null;
 
   const int staleAfterMs = 30 * 24 * 60 * 60 * 1000;
@@ -898,7 +899,22 @@ Reminder? extractReminder(String body, {required int nowMs, String category = 'p
 final RegExp _flightCodeRe = RegExp(r'\b(\d[A-Z]\s?-?\s?\d{3,4})\b');
 
 /// The first rupee amount in the message, if any.
-double? _firstMoney(String body) => firstRupeeAmount(body);
+///
+/// BSNL's own bill alerts omit the currency sign: "Your bill of 470.80/- for
+/// A/c ...". The anchored "bill of/for" wording is strong enough to read the
+/// bare number safely, so the reminder keeps its amount instead of showing a
+/// BSNL payment with no figure.
+double? _firstMoney(String body) {
+  final double? withSign = firstRupeeAmount(body);
+  if (withSign != null) return withSign;
+  final RegExpMatch? m = RegExp(
+    r'\bbill\s+(?:of|for)\s+([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)(?:\s*/-)?(?![0-9])',
+    caseSensitive: false,
+  ).firstMatch(body);
+  if (m == null) return null;
+  final double? value = double.tryParse(m.group(1)!.replaceAll(',', ''));
+  return value == null ? null : (value * 100).roundToDouble() / 100;
+}
 
 /// A due date from a date, or from "in 3 days" / "within 2 hrs".
 int? _reminderDue(String body, int nowMs) {
@@ -1183,6 +1199,7 @@ Entities extract(
   String? sender,
 }) {
   final Entities result = Entities();
+  body = normalizeSmsBody(body);
   if (body.isEmpty) return result;
 
   List<CodeEntity> codes = <CodeEntity>[];

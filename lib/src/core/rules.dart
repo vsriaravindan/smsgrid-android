@@ -387,8 +387,33 @@ class RulesEngine {
       );
     }
 
+    // ---- layer 1b: the operator's own DLT category letter ----------------
+    //
+    // TRAI's DLT headers end in the sender's registered category: `-P` is
+    // promotional, and the operator has already classified the message. Before
+    // this, a bank's `-P` header matched no sender rule (candidates for `-P`
+    // are the raw header only, so bank offers never become transactions), yet
+    // the body's amount/card words still scored transaction 3–7 and turned
+    // ICICI loan offers, RBL credit-line ads and MobiKwik cashback offers into
+    // "transaction", while a promo with no known keywords fell through to
+    // "personal". A `-P` header is a promotion vote, and transaction body words
+    // on a promotional header are read as offer copy, not as a movement.
+    final bool promoHeader = _dltCategoryLetter(sender) == 'P';
+    if (promoHeader) {
+      scores['promotion'] = (scores['promotion'] ?? 0.0) + 4.0;
+      evidence.add(const Evidence(
+        category: 'promotion',
+        kind: 'sender',
+        pattern: '-P DLT category',
+        weight: 4.0,
+        match: '-P',
+      ));
+      reasons.add('Sender header -P is registered as promotional by the operator');
+    }
+
     // ---- layer 2: body evidence -----------------------------------------
     for (final Rule rule in _body) {
+      if (promoHeader && rule.category == 'transaction') continue;
       final RegExpMatch? match = rule.pattern.firstMatch(body);
       if (match == null) continue;
       scores[rule.category] = (scores[rule.category] ?? 0.0) + rule.weight;
@@ -473,6 +498,14 @@ class RulesEngine {
   /// vote at all and is classified on its body, which is what "promotional" means
   /// here. `-T` (transactional) and `-S` (service) keep the brand lookup: a bank's
   /// service header is where "Wrong MPIN entered" arrives.
+  /// The DLT category letter at the end of a header (`-P`, `-S`, `-T`, `-G`),
+  /// upper-cased, or null when the address is not a DLT header.
+  static String? _dltCategoryLetter(String sender) {
+    final RegExpMatch? m = RegExp(r'^[A-Za-z]{2}-[A-Za-z0-9._&]+-([A-Za-z])$')
+        .firstMatch(sender.trim());
+    return m?.group(1)?.toUpperCase();
+  }
+
   static List<String> _senderCandidates(String sender) {
     final String raw = sender.trim();
     final RegExpMatch? dlt =

@@ -25,7 +25,7 @@ import '../core/bank_names.dart';
 import '../core/cards.dart';
 import '../core/day_bucket.dart';
 import '../core/extract.dart';
-import '../core/money.dart' show Transaction, isCashFlow;
+import '../core/money.dart' show Transaction, extractTransaction, isCashFlow;
 import '../core/rules.dart';
 import '../core/sender_key.dart';
 import '../core/sort.dart';
@@ -37,7 +37,7 @@ import 'sms_export.dart';
 /// v14: manual money corrections (`transactions.manual`, `excluded`), explicit
 /// payment movement ids, card-payment attribution/manual-settle flags, reminder
 /// lead times and recurrence, and learned merchant categories.
-const int kSchemaVersion = 15;
+const int kSchemaVersion = 16;
 
 /// The lookback the account-movement replay reads.
 ///
@@ -296,6 +296,7 @@ class Store {
     await _applyV12(db);
     await _applyV14(db);
     await _applyV15(db);
+    await _applyV16(db);
   }
 
   /// The version 1 shape, byte for byte.
@@ -1538,10 +1539,30 @@ class Store {
   static Future<void> _reconcileTransactionRules(
     sql.DatabaseExecutor db,
   ) async {
+    final Map<String, String> learnedCategories = <String, String>{
+      for (final Map<String, Object?> r in await db.query(
+        'merchant_rules',
+        columns: <String>['merchant_key', 'category'],
+      ))
+        if ((r['merchant_key'] as String?)?.isNotEmpty == true)
+          r['merchant_key']! as String: '${r['category'] ?? ''}',
+    };
+    String spendCategoryFor(String fallback, String? merchant) {
+      if (merchant == null || merchant.trim().isEmpty) return fallback;
+      final String? learned = learnedCategories[merchantKeyOf(merchant)];
+      return learned == null || learned.isEmpty ? fallback : learned;
+    }
+
     final List<Map<String, Object?>> rows = await db.rawQuery('''
-      SELECT t.id AS id, t.kind AS kind, t.cash_flow AS cash_flow,
-             m.body AS body, m.received_at AS received_at, m.sender AS sender,
-             m.category AS category
+      SELECT t.id AS id, t.direction AS direction, t.kind AS kind,
+             t.instrument AS instrument, t.amount AS amount,
+             t.currency AS currency, t.method AS method, t.account AS account,
+             t.merchant AS merchant, t.category AS category,
+             t.balance AS balance, t.available_limit AS available_limit,
+             t.due_amount AS due_amount, t.occurred_at AS occurred_at,
+             t.raw AS raw, t.cash_flow AS cash_flow,
+             m.body AS body, m.received_at AS received_at,
+             m.sender AS sender, m.category AS msg_category
         FROM transactions t JOIN messages m ON m.id = t.message_id
        WHERE COALESCE(t.manual, 0) = 0
     ''');
@@ -1550,16 +1571,18 @@ class Store {
       if (body == null) continue;
       final int id = (row['id']! as num).toInt();
       final int at = (row['received_at'] as num?)?.toInt() ?? 0;
-      // Through `extract`, not `extractTransaction`: money is the one entity whose
-      // *existence* depends on who sent it, and it is skipped entirely for spam. A
-      // rupee figure from a personal number is a person typing, and the backup holds
-      // rows mined from advertising that a fresh ingest never writes.
-      final Transaction? today = extract(
-        body,
-        category: '${row['category'] ?? 'personal'}',
-        nowMs: at,
-        sender: row['sender'] as String?,
-      ).transaction;
+      final dynamic category = row['msg_category'] ?? 'personal';
+      // Money is skipped entirely for spam, exactly as `extract()` does; the
+      // transaction parser itself still applies the sender gate. Calling it
+      // directly avoids re-reading codes, deliveries and reminders for every row
+      // just to reconcile the ledger.
+      final Transaction? today = '$category' == 'spam'
+          ? null
+          : extractTransaction(
+              body,
+              nowMs: at,
+              sender: row['sender'] as String?,
+            );
       if (today == null) {
         // Not a money movement by today's rules, so the row is not one.
         await db.delete(
@@ -1569,14 +1592,100 @@ class Store {
         );
         continue;
       }
-      final int cash = today.cashFlow ? 1 : 0;
-      if (today.kind == row['kind'] && cash == row['cash_flow']) continue;
+      // Every field that is a pure function of the message is re-derived, so a
+      // restore of an old backup and an upgrade in place end with the same
+      // amounts, directions, kinds and categories as a fresh ingest. The bank,
+      // manual mark and excluded mark are not text derivations here and stay.
+      final Map<String, Object?> next = <String, Object?>{
+        'direction': today.direction,
+        'kind': today.kind,
+        'instrument': today.instrument,
+        'amount': today.amount,
+        'currency': today.currency,
+        'method': today.method,
+        'account': today.account,
+        'merchant': today.merchant,
+        'category': spendCategoryFor(today.category, today.merchant),
+        'balance': today.balance,
+        'available_limit': today.availableLimit,
+        'due_amount': today.dueAmount,
+        'occurred_at': today.occurredAt,
+        'raw': today.raw,
+        'cash_flow': today.cashFlow ? 1 : 0,
+      };
+      bool same(Object? a, Object? b) {
+        if (a is num && b is num) return (a.toDouble() - b.toDouble()).abs() < 0.0001;
+        return a == b;
+      }
+      final Map<String, Object?> changed = <String, Object?>{
+        for (final MapEntry<String, Object?> e in next.entries)
+          if (!same(row[e.key], e.value)) e.key: e.value,
+      };
+      if (changed.isEmpty) continue;
       await db.update(
         'transactions',
-        <String, Object?>{'kind': today.kind, 'cash_flow': cash},
+        changed,
         where: 'id = ?',
         whereArgs: <Object?>[id],
       );
+    }
+
+    // A row the old parser dropped entirely is written now. The corpus has one:
+    // an Equitas credit of ₹6,000 whose closing balance was also ₹6,000, which
+    // the old "amount must not equal the balance" guard misread as unparseable.
+    // A fresh ingest writes it, so a restore must too; a message whose money
+    // the owner entered by hand is skipped. The verb pre-check keeps this from
+    // re-parsing every OTP and delivery notice in a large inbox.
+    final RegExp verbHint = RegExp(
+      r'\b(?:debited|debit|spent|withdrawn|withdrawal|paid|payment\s+of|purchases?|purchased|'
+      r'transferred|transfer\s+of|sent|deducted|charged|used\s+for|dr|credited|credit|'
+      r'received|deposited|refund(?:ed)?|reversed|cashback|salary|added\s+to|cr)\b',
+      caseSensitive: false,
+    );
+    final List<Map<String, Object?>> missing = await db.rawQuery('''
+      SELECT m.id AS id, m.body AS body, m.received_at AS received_at,
+             m.sender AS sender, m.category AS category
+        FROM messages m
+       WHERE COALESCE(m.deleted, 0) = 0
+         AND COALESCE(m.blocked, 0) = 0
+         AND m.category <> 'spam'
+         AND NOT EXISTS (
+           SELECT 1 FROM transactions t WHERE t.message_id = m.id
+         )
+    ''');
+    for (final Map<String, Object?> row in missing) {
+      final String? body = row['body'] as String?;
+      if (body == null || !verbHint.hasMatch(body)) continue;
+      final int at = (row['received_at'] as num?)?.toInt() ?? 0;
+      final dynamic category = row['category'] ?? 'personal';
+      final String? sender = row['sender'] as String?;
+      final Transaction? today = '$category' == 'spam'
+          ? null
+          : extractTransaction(body, nowMs: at, sender: sender);
+      if (today == null) continue;
+      await db.insert('transactions', <String, Object?>{
+        'message_id': (row['id']! as num).toInt(),
+        'direction': today.direction,
+        'kind': today.kind,
+        'instrument': today.instrument,
+        'method': today.method,
+        'amount': today.amount,
+        'currency': today.currency,
+        'account': today.account,
+        'bank': today.instrument == 'credit_card'
+            ? null
+            : (bankForSender(sender ?? '') ?? bankFromBody(body)),
+        'merchant': today.merchant,
+        'category': spendCategoryFor(today.category, today.merchant),
+        'balance': today.balance,
+        'available_limit': today.availableLimit,
+        'due_amount': today.dueAmount,
+        'occurred_at': today.occurredAt,
+        'raw': today.raw,
+        'cash_flow': today.cashFlow ? 1 : 0,
+        'manual': 0,
+        'excluded': 0,
+      });
     }
   }
 
@@ -2119,6 +2228,28 @@ class Store {
     if (from < 15) {
       await _applyV15(db);
     }
+    if (from < 16) {
+      await _applyV16(db);
+    }
+  }
+
+  /// Version 16: re-derive stored money rows and pending reminders from the
+  /// corpus-audit parser fixes.
+  ///
+  /// The 3,267-message audit found rows the previous parser wrote wrong: slice
+  /// amounts truncated at a zero-width joiner after the comma (₹2,000 stored as
+  /// ₹2), a BPCL ₹1,000 fuel purchase stored as the ₹108.12 per-litre rate,
+  /// false debits from cooling-period and revoked-mandate notices, a card
+  /// reversal stored as another card payment, and slice pocket moves counted as
+  /// spending. All of these are derivations from the message text, so an
+  /// upgraded phone must recompute them once rather than keep the old amounts
+  /// until the next re-import. Pending auto reminders are rebuilt through the
+  /// same extractor, which also fills the BSNL bill amount that arrives without
+  /// a rupee sign. Manual transactions, settled reminders and user-corrected
+  /// rows keep their owner's values.
+  static Future<void> _applyV16(sql.Database db) async {
+    await _reconcileTransactionRules(db);
+    await _applyV15(db);
   }
 
   /// Version 14: the columns the owner-facing corrections and reminders need.
@@ -3581,7 +3712,11 @@ class Store {
     final List<Map<String, Object?>> rows = await _db.rawQuery(
       '''
       SELECT             COALESCE(SUM(CASE WHEN t.direction = 'debit' AND t.kind = 'spend' THEN t.amount END), 0) AS debit,
-             COALESCE(SUM(CASE WHEN t.direction = 'credit' THEN t.amount END), 0) AS credit,
+             -- Internal pocket moves (slice Store/Emergency fund -> savings) are stored as
+             -- credit transfers to keep the account history honest, but they are not
+             -- money received from outside: exclude transfers from the received total
+             -- so the Spending hero does not show an internal shuffle as income.
+             COALESCE(SUM(CASE WHEN t.direction = 'credit' AND t.kind <> 'transfer' THEN t.amount END), 0) AS credit,
              -- The breakdown is read straight off `card_payments` — the table that has
              -- one row per movement — not off `transactions`, which carries a row for
              -- every message. A payment seen from both sides leaves two transaction

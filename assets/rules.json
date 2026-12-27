@@ -500,7 +500,7 @@
    "weight": 1.0
   },
   {
-   "pattern": "^[A-Z]{2}-(?:SLCBNK)$",
+   "pattern": "^[A-Z]{2}-(?:SLCBNK|SLCEIT)$",
    "category": "transaction",
    "name": "slice",
    "weight": 8.0
@@ -508,7 +508,7 @@
   {
    "pattern": "^[A-Z]{2}-(?:INDBNK)$",
    "category": "transaction",
-   "name": "IndusInd Bank",
+   "name": "Indian Bank",
    "weight": 8.0
   },
   {
@@ -662,6 +662,18 @@
    "name": "Brand",
    "weight": 1.5,
    "generic": true
+  },
+  {
+   "pattern": "^[A-Z]{2}-(?:JIOPAY|JioPay)$",
+   "category": "transaction",
+   "name": "Jio",
+   "weight": 6.5
+  },
+  {
+   "pattern": "^[A-Z]{2}-(?:BSNLSD|BSNLTN|BSNLCS)$",
+   "category": "transaction",
+   "name": "BSNL",
+   "weight": 6.5
   }
  ],
  "body": [
@@ -758,7 +770,12 @@
    "weight": 2.0
   },
   {
-   "pattern": "\\b(?:out for delivery|delivered|delivery attempt|shipped|dispatched|in transit|arriving|reached (?:your )?(?:city|hub)|picked up)\\b",
+   "pattern": "\\b(?:maintenance\\s+margin\\s+level|margin\\s+call|liquidation\\s+will\\s+be\\s+triggered)\\b",
+   "category": "transaction",
+   "weight": 4.0
+  },
+  {
+   "pattern": "\\b(?:out for delivery|deliver(?:ed|y)?|delivery attempt|shipped|dispatched|in transit|arriving|reached (?:your )?(?:city|hub)|picked up)\\b",
    "category": "order",
    "weight": 3.0
   },
@@ -850,7 +867,12 @@
   {
    "pattern": "https?://\\S+",
    "category": "spam",
-   "weight": 1.0
+   "weight": 0.0
+  },
+  {
+   "pattern": "\\b(?:(?:complete|update|verify)\\s+(?:your\\s+)?(?:re-?)?kyc|account\\s+features\\s+are\\s+blocked)\\b",
+   "category": "spam",
+   "weight": 4.0
   },
   {
    "pattern": "\\b(?:call me|ring me|are you (?:free|coming|awake)|where are you|reached home|reach(?:ed)? (?:home|office)|see you|let'?s meet|dinner at|lunch at|pick me up|on my way)\\b",

@@ -33,6 +33,40 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.14.0
+
+**Full-corpus accuracy audit against the owner's 3,267 imported messages.**
+
+- **Indian Bank is Indian Bank, not IndusInd.** `INDBNK` was still labelled
+  "IndusInd Bank" in the shipped sender table, so the reason line on every
+  Indian Bank message and the classification screen named a bank the owner does
+  not have. The table now says Indian Bank, and the About/evidence line agrees
+  with the bank on the account row.
+- **Categories re-derived from the whole corpus.** Every `-P` DLT header is a
+  promotion (358 messages) instead of a transaction or personal depending on
+  which offer words it happened to contain. JioPay data-usage alerts and BSNL
+  service notices are account notices, not spam. Courier "To DELIVER … share
+  OTP" messages are orders, not phishing; Gate margin alerts are account
+  notices; URL alone no longer marks a genuine service SMS as spam.
+  Result: spam dropped from 251 to 2 (the two real KYC smishing messages),
+  transactions 2,228, promotions 385, orders 88, personal 564.
+- **Money parsing fixes found by comparing every message to its ledger row:**
+  slice amounts with a zero-width joiner (`Rs. 2,‌000` was stored as ₹2 on 21
+  messages) now keep the full thousands; a BPCL fuel purchase is ₹1,000, not the
+  ₹108.12 per-litre rate; cooling-period notices and revoked UPI mandates no
+  longer become debits; card reversals are refunds; slice Store/Emergency-fund →
+  savings pocket moves are internal transfers, not spending; card purchases at
+  an unknown shop are no longer filed as transfers. The ledger went from 1,358
+  to 1,355 rows, with every transaction amount matching its message.
+- **Reminder fixes:** BSNL bills that write "bill of 470.80/-" without a rupee
+  sign keep their amount, and BSNL reminders show ₹471/₹458 instead of a blank
+  amount.
+- **Upgrades repair the existing phone database.** Schema v16 re-derives stored
+  non-manual transactions from their SMS and rebuilds pending automatic
+  reminders once on upgrade; a rules-revision marker re-runs classification on
+  stored messages (owner-corrected rows are left alone). Restoring an old backup
+  runs the same repair, so restore and fresh ingest agree on every Money figure.
+
 ## What changed in 1.13.0
 
 **Money and Due, rearranged around what a person actually asks.**

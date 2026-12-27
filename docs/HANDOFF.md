@@ -6,8 +6,8 @@ do when the owner reports something.
 
 ## Where the repo stands
 
-- **Version**: `1.13.0+23` — Money/Due UX reorganization. Previous release: `v1.12.0`.
-- **Schema**: version 15 (v15 adds reminder travel detail columns `ref_no`, `vehicle_no`,
+- **Version**: `1.14.0+24` — full-corpus accuracy audit. Previous release: `v1.13.0`.
+- **Schema**: version 16 (v16 re-derives stored transactions + pending reminders; v15 added reminder travel detail columns `ref_no`, `vehicle_no`,
   `travel_class`, `coach`, `seat`, `from_code`, `to_code` and rebuilds pending auto reminders
   through the new extractor; v14 manual money corrections, card movement ids, reminder lead/recurrence,
   merchant rules and account labels; v13 numberless-card repair).
@@ -18,6 +18,42 @@ do when the owner reports something.
   physical-phone verification.
 - **Verified how**: unit/widget tests, real SQLite, Kotlin Robolectric tests, golden renders,
   release APK manifest audit (`aapt2`), `apksigner verify`, and the GitHub Actions emulator run.
+
+## What 1.14.0 changed (full-corpus accuracy audit on 3,267 messages)
+
+- **INDBNK label**: `assets/rules.json` said IndusInd Bank for the Indian Bank
+  header; now Indian Bank. Account rows and reason lines agree.
+- **Classifier** (`lib/src/core/rules.dart`, `assets/rules.json`): `-P` DLT
+  headers score promotion (+4) and their body transaction words are ignored as
+  offer copy — all 358 `-P` rows become promotion. Added JioPay/JioPay mixed-case
+  + BSNL SD/TN/CS service rules as transaction (8.5) so ~350 usage/service alerts
+  stop landing in spam/promotion. Order rule accepts "deliver" so courier OTPs
+  are orders; URL-only spam weight is 0 (a link alone is not spam); Gate
+  margin alert rule is transaction; KYC-complete smishing rule is spam. Sender
+  rules 112, body rules 42 (golden sanity counts updated).
+- **Money parser** (`lib/src/core/money.dart`, `extract.dart`):
+  `normalizeSmsBody()` strips zero-width joiners and NBSP before every parse;
+  cooling-period / revoked-mandate notices return no transaction; removed the
+  amount==balance reassignment that turned BPCL's ₹1,000 purchase into the
+  ₹108.12 litre rate; `reversed` counts as refund; slice pocket transfers
+  (`to slice … savings`) are credit transfers with `cash_flow = 0`; UPI fallback
+  to transfer no longer applies to card purchases; BSNL bare-rupee bill amount
+  parsed via "bill of/for 470.80". `ledgerSummary.credit` excludes transfer
+  credits so internal pocket moves are not shown as "received".
+- **Store** (`lib/src/data/store.dart`): `kSchemaVersion = 16`.
+  `_applyV16` runs `_reconcileTransactionRules` (now re-derives amount, direction,
+  kind, instrument, category, merchant, balance, limits, due, occurred_at, raw,
+  cash_flow; inserts a row the old parser dropped, e.g. Equitas ₹6,000 credit
+  whose balance was equal) and re-runs `_applyV15` to rebuild pending automatic
+  reminders. `restorePayload` already runs `_applyV13` → the same reconcile, so
+  restore/fresh ingest match (D7 test passes; gave that heavy test a 2-minute
+  timeout).
+- **AppState** (`lib/src/app_state.dart`): `kRulesRevision` stored in settings;
+  `boot()` calls `reclassifyAll()` once when it changes, re-sorting stored
+  messages without touching rows the owner corrected (confidence 1.0).
+- **Tests**: `test/corpus_fixes_test.dart` gained 10 accuracy tests plus a
+  schema-16 upgrade test (old slice ₹2 row + null-amount BSNL reminder repaired
+  on reopen). Full suite 946 tests green in UTC and Asia/Kolkata.
 
 ## What 1.13.0 changed (Money and Due UX)
 
