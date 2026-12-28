@@ -112,14 +112,10 @@ class MainActivity : FlutterFragmentActivity() {
         if (!awaitingRoleChoice) return
         awaitingRoleChoice = false
         // The user has been to the chooser and come back. Say what is true now:
-        // the role either moved or it did not, and both are answers.
-        smsChannelRef?.invokeMethod(
-            "roleRequestReturned",
-            mapOf(
-                "isDefault" to SmsRoles.isDefaultSmsApp(this),
-                "currentDefaultSms" to SmsRoles.currentDefaultSmsPackage(this),
-            ),
-        )
+        // the role either moved or it did not, and both are answers. This is the
+        // fallback for a device that never delivers onActivityResult; the normal
+        // path answers there first and clears [awaitingRoleChoice].
+        reportRoleChoice()
     }
 
     override fun onPause() {
@@ -148,8 +144,20 @@ class MainActivity : FlutterFragmentActivity() {
         when (requestCode) {
             REQUEST_SAVE_BACKUP -> finishSave(resultCode, data)
             REQUEST_OPEN_BACKUP -> finishOpen(resultCode, data)
+            SmsRoles.REQUEST_CODE_SMS_ROLE -> reportRoleChoice()
             else -> return
         }
+    }
+
+    /// The system's answer to the SMS-role request (or the return from an OEM
+    /// fallback screen): tell Dart what Android actually did.
+    ///
+    /// Result code alone is not trusted — `isDefaultSmsApp` is the fact the rest
+    /// of the app acts on, and some OEM skins answer with a result code that
+    /// disagrees with the real holder.
+    private fun reportRoleChoice() {
+        awaitingRoleChoice = false
+        smsChannelRef?.invokeMethod("roleRequestReturned", SmsRoles.roleResult(this))
     }
 
     /// Write the bytes that were held while the picker was open.
@@ -296,8 +304,12 @@ class MainActivity : FlutterFragmentActivity() {
                     "readInbox" -> {
                         val limit = call.argument<Int>("limit") ?: 2000
                         val since = call.argument<Long>("since")
+                        val beforeDate = call.argument<Long>("beforeDate")
+                        val beforeId = call.argument<String>("beforeId")?.trim()?.toLongOrNull()
                         try {
-                            result.success(readMessages(INBOX_URI, limit, since))
+                            result.success(
+                                readMessages(INBOX_URI, limit, since, beforeDate, beforeId)
+                            )
                         } catch (error: SecurityException) {
                             result.error("no_permission", "SMS permission was not granted", null)
                         } catch (error: Exception) {
@@ -312,8 +324,12 @@ class MainActivity : FlutterFragmentActivity() {
                     "readOutbox" -> {
                         val limit = call.argument<Int>("limit") ?: 2000
                         val since = call.argument<Long>("since")
+                        val beforeDate = call.argument<Long>("beforeDate")
+                        val beforeId = call.argument<String>("beforeId")?.trim()?.toLongOrNull()
                         try {
-                            result.success(readMessages(OUTBOX_URI, limit, since))
+                            result.success(
+                                readMessages(OUTBOX_URI, limit, since, beforeDate, beforeId)
+                            )
                         } catch (error: SecurityException) {
                             result.error("no_permission", "SMS permission was not granted", null)
                         } catch (error: Exception) {
@@ -770,8 +786,12 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     /** Every inbox message, newest first, as plain maps for Dart. */
-    private fun readInbox(limit: Int, since: Long?): List<Map<String, Any?>> =
-        readMessages(INBOX_URI, limit, since)
+    private fun readInbox(
+        limit: Int,
+        since: Long?,
+        beforeDate: Long?,
+        beforeId: Long?,
+    ): List<Map<String, Any?>> = readMessages(INBOX_URI, limit, since, beforeDate, beforeId)
 
     /**
      * Every message in [uri]'s provider folder, newest first, as plain maps.
@@ -783,14 +803,22 @@ class MainActivity : FlutterFragmentActivity() {
      * both — but the `_id`s in them are separate sequences, which is why Dart
      * prefixes them apart.
      */
-    private fun readMessages(uri: String, limit: Int, since: Long?): List<Map<String, Any?>> {
+    private fun readMessages(
+        uri: String,
+        limit: Int,
+        since: Long?,
+        beforeDate: Long?,
+        beforeId: Long?,
+    ): List<Map<String, Any?>> {
         val projection = arrayOf("_id", "address", "body", "date", "read", "sub_id")
-        val selection = if (since != null) "date > ?" else null
-        val selectionArgs = if (since != null) arrayOf(since.toString()) else null
+        // Pages are keyset on (date, _id), newest first: see SmsQuery. The order
+        // carries the _id tie-breaker so rows sharing a timestamp keep a stable
+        // page boundary.
+        val (selection, selectionArgs) = SmsQuery.selection(since, beforeDate, beforeId)
         // The limit belongs in the URI query parameters, not glued onto the sort
         // order string — sortOrder is passed through to SQLite verbatim, and
         // building SQL by concatenation is how a limit becomes an injection point.
-        val order = "date DESC"
+        val order = "date DESC, _id DESC"
 
         val out = ArrayList<Map<String, Any?>>()
         var cursor: Cursor? = null

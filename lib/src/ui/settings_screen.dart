@@ -21,7 +21,6 @@ import 'format.dart';
 import 'messages_export_screen.dart';
 import 'backup_screen.dart';
 import 'senders_screen.dart';
-import 'role_warning.dart';
 import 'shell.dart';
 
 /// The one-line footer that tells the owner which build they are running.
@@ -408,10 +407,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           width: double.infinity,
                           child: FilledButton(
                             onPressed: () async {
-                              final bool proceed =
-                                  await confirmDefaultSmsWithMmsWarning(context);
-                              if (!proceed) return;
-                              if (!context.mounted) return;
+                              // Straight to Android's own role dialog: the MMS
+                              // warning is already on screen directly above this
+                              // button, so a second in-app confirmation in front
+                              // of the system chooser was just another tap.
                               final String outcome =
                                   await state.requestDefaultSmsApp();
                               if (!context.mounted) return;

@@ -33,13 +33,6 @@ object SmsRoles {
         return context.getSystemService(RoleManager::class.java)?.isRoleAvailable(RoleManager.ROLE_SMS) == true
     }
 
-    /**
-     * Ask the OS for the SMS role.
-     *
-     * Returns what actually happened rather than assuming success: a role prompt
-     * that never appears is indistinguishable from a dead button, and the caller
-     * needs to be able to say which it was.
-     */
     /** Which app Android currently treats as the SMS app, for the diagnostic line. */
     fun currentDefaultSmsPackage(context: Context): String {
         return try {
@@ -49,46 +42,74 @@ object SmsRoles {
         }
     }
 
-    fun requestRole(context: android.app.Activity): String {
-        if (isDefaultSmsApp(context)) return "already_default"
+    /** Request code MainActivity answers in onActivityResult. */
+    const val REQUEST_CODE_SMS_ROLE = 4201
+
+    /**
+     * Ask the OS for the SMS role.
+     *
+     * Returns what actually happened rather than assuming success, so the UI can
+     * say "the prompt is open" rather than nothing at all.
+     *
+     * The role intent MUST be started with `startActivityForResult`: AOSP's
+     * RequestRoleActivity reads the requesting package with `getCallingPackage()`,
+     * which is null unless the launcher is waiting for a result. With plain
+     * `startActivity` the system screen finishes invisibly before drawing — the
+     * button looked alive and no chooser ever appeared. Fossify Messages and every
+     * other SMS app launch it for result for the same reason.
+     */
+    fun requestRole(activity: android.app.Activity): String {
+        if (isDefaultSmsApp(activity)) return "already_default"
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val manager = context.getSystemService(RoleManager::class.java)
+            val manager = activity.getSystemService(RoleManager::class.java)
             if (manager != null && manager.isRoleAvailable(RoleManager.ROLE_SMS)) {
                 return try {
-                    context.startActivity(manager.createRequestRoleIntent(RoleManager.ROLE_SMS))
+                    activity.startActivityForResult(
+                        manager.createRequestRoleIntent(RoleManager.ROLE_SMS),
+                        REQUEST_CODE_SMS_ROLE,
+                    )
                     "role_prompt"
                 } catch (error: Exception) {
-                    openDefaultAppsSettings(context, "role_error:${error.javaClass.simpleName}")
+                    openDefaultAppsSettings(activity, "role_error:${error.javaClass.simpleName}")
                 }
             }
             // Android 10 and up with the role missing is unusual, but it is a
             // device fact the owner needs to see rather than an app failure:
             // say so and fall back to the older dialog.
             return try {
-                context.startActivity(
-                    Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT).apply {
-                        putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, context.packageName)
-                    }
+                activity.startActivityForResult(
+                    changeDefaultIntent(activity),
+                    REQUEST_CODE_SMS_ROLE,
                 )
                 "change_dialog_no_role"
             } catch (error: Exception) {
-                openDefaultAppsSettings(context, "role_unavailable")
+                openDefaultAppsSettings(activity, "role_unavailable")
             }
         }
 
         // Android 9 and older: the only mechanism is the system's own change dialog.
         return try {
-            context.startActivity(
-                Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT).apply {
-                    putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, context.packageName)
-                }
+            activity.startActivityForResult(
+                changeDefaultIntent(activity),
+                REQUEST_CODE_SMS_ROLE,
             )
             "change_dialog"
         } catch (error: Exception) {
-            openDefaultAppsSettings(context, "no_change_dialog")
+            openDefaultAppsSettings(activity, "no_change_dialog")
         }
     }
+
+    private fun changeDefaultIntent(context: Context): Intent =
+        Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT).apply {
+            putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, context.packageName)
+        }
+
+    /** What Android says about the SMS role right now, for the Dart side. */
+    fun roleResult(context: Context): Map<String, Any?> = mapOf(
+        "isDefault" to isDefaultSmsApp(context),
+        "currentDefaultSms" to currentDefaultSmsPackage(context),
+    )
 
     private fun openDefaultAppsSettings(context: Context, outcome: String): String {
         return try {
