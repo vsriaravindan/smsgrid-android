@@ -129,6 +129,7 @@ object BackgroundIngest {
                         val body = call.argument<String>("body") ?: ""
                         val code = call.argument<String>("code") ?: ""
                         val expiresAt = call.argument<Number>("expiresAt")?.toLong() ?: 0L
+                        val sender = call.argument<String>("sender") ?: ""
                         try {
                             if (Notifier.enabled(app)) {
                                 ReminderScheduler.showNow(
@@ -139,6 +140,7 @@ object BackgroundIngest {
                                     ReminderScheduler.OTP_CHANNEL_ID,
                                     code,
                                     expiresAt,
+                                    sender,
                                 )
                             }
                         } catch (_: Exception) {

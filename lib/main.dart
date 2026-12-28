@@ -106,6 +106,7 @@ class _SmsGridAppState extends State<SmsGridApp> with WidgetsBindingObserver {
       final PermissionStatus status = await Permission.sms.status;
       if (status.isGranted) {
         await _state.syncInbox();
+        await _state.checkNotificationOpen();
         _state.startWatching();
       } else if (!status.isPermanentlyDenied) {
         _state.showPermissionGate();

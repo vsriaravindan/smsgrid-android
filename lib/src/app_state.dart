@@ -76,7 +76,11 @@ class AppState extends ChangeNotifier {
         _notifications = notifications ?? NotificationBridge() {
     // Built here rather than in the initializer list so the bridge can call back
     // into this object when the owner returns from the system role screen.
-    _bridge = bridge ?? SmsBridge(onRoleReturned: _onRoleReturned);
+    _bridge = bridge ??
+        SmsBridge(
+          onRoleReturned: _onRoleReturned,
+          onNotificationOpen: _onNotificationOpen,
+        );
   }
 
   Store? _store;
@@ -664,6 +668,29 @@ class AppState extends ChangeNotifier {
     pendingCompose = null;
   }
 
+  /// A tapped message notification waiting for the shell to open its SMS.
+  ({String sender, int date})? pendingOpen;
+
+  void _onNotificationOpen(String sender, int date) {
+    if (sender.trim().isEmpty) return;
+    pendingOpen = (sender: sender, date: date);
+    notifyListeners();
+  }
+
+  /// Cold-start notification tap, read from the launching activity.
+  Future<void> checkNotificationOpen() async {
+    final ({String sender, int date})? open =
+        await _bridge.consumeOpenIntent();
+    if (open == null || open.sender.trim().isEmpty) return;
+    pendingOpen = open;
+    notifyListeners();
+  }
+
+  /// Called by the shell once the message screen has been opened.
+  void clearOpenIntent() {
+    pendingOpen = null;
+  }
+
   /// Show the permission explainer instead of prompting on launch.
   void showPermissionGate() {
     if (phase == AppPhase.ready) return;
@@ -695,6 +722,7 @@ class AppState extends ChangeNotifier {
     if (!isReady) return;
     await _loadNotifiedCodes();
     await checkComposeIntent();
+    await checkNotificationOpen();
     await refreshDefaultSmsApp();
     if (await Permission.sms.status.isGranted) {
       await syncInbox();

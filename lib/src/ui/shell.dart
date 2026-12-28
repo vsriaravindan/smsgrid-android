@@ -14,11 +14,13 @@ library;
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
+import '../data/store.dart';
 import 'compose_screen.dart';
 import 'design.dart';
 import 'inbox_screen.dart';
 import 'money_screen.dart';
 import 'reminders_screen.dart';
+import 'sender_thread_screen.dart';
 import 'settings_screen.dart';
 
 class AppShell extends StatefulWidget {
@@ -42,6 +44,9 @@ class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     widget.state.addListener(_onStateChanged);
+    // A notification tap that launched the app was captured before this shell
+    // existed; open it now that there is a navigator to push onto.
+    _maybeOpenPendingNotification();
   }
 
   @override
@@ -50,24 +55,101 @@ class _AppShellState extends State<AppShell> {
     super.dispose();
   }
 
-  /// A `sms:` intent can arrive while the app is already open, so it is checked on
-  /// every state change rather than only at startup.
+  /// A `sms:` intent or a tapped notification can arrive while the app is
+  /// already open, so both are checked on every state change as well as startup.
   void _onStateChanged() {
+    if (!mounted) return;
     final ({String to, String body})? pending = widget.state.pendingCompose;
-    if (pending == null || !mounted) return;
-    widget.state.clearComposeIntent();
+    if (pending != null) {
+      widget.state.clearComposeIntent();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ComposeScreen(
+              state: widget.state,
+              initialTo: pending.to,
+              initialBody: pending.body,
+            ),
+          ),
+        );
+      });
+    }
+    _maybeOpenPendingNotification();
+  }
+
+  /// Open the SMS a tapped notification announced — never just the inbox.
+  void _maybeOpenPendingNotification() {
+    final ({String sender, int date})? open = widget.state.pendingOpen;
+    if (open == null || !mounted || !widget.state.isReady) return;
+    widget.state.clearOpenIntent();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => ComposeScreen(
-            state: widget.state,
-            initialTo: pending.to,
-            initialBody: pending.body,
-          ),
-        ),
-      );
+      _openNotificationMessage(open.sender, open.date);
     });
+  }
+
+  Future<void> _openNotificationMessage(String sender, int date) async {
+    final Store store = widget.state.store;
+    Map<String, Object?>? found;
+    try {
+      final List<Map<String, Object?>> rows =
+          await store.messagesFromSender(sender, limit: 100);
+      Map<String, Object?>? nearest;
+      int best = 1 << 62;
+      for (final Map<String, Object?> row in rows) {
+        final int at = ((row['received_at'] as num?) ?? 0).toInt();
+        final int diff = (at - date).abs();
+        if (diff < best) {
+          best = diff;
+          nearest = row;
+        }
+        if (date > 0 && diff <= 2000) {
+          found = row;
+          break;
+        }
+      }
+      // Timestamps match exactly for notifications posted from the receiver,
+      // but an OTP alert stamps "now": accept the nearest message within 5 min.
+      if (found == null && date > 0 && best <= 5 * 60 * 1000) found = nearest;
+    } catch (_) {
+      found = null;
+    }
+    if (!mounted) return;
+    if (found != null) {
+      final int id = ((found['id'] as num?) ?? 0).toInt();
+      if (id > 0) {
+        try {
+          await store.markRead(id);
+          await widget.state.refreshCounts();
+        } catch (_) {}
+        final Map<String, Object?>? live =
+            id > 0 ? await store.liveMessage(id) : null;
+        if (!mounted) return;
+        if (live != null) {
+          await Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => MessageDetailScreen(
+                state: widget.state,
+                message: live,
+              ),
+            ),
+          );
+          return;
+        }
+      }
+    }
+    // The message was not imported yet or was hidden: open that sender's
+    // conversation instead of leaving the owner at a bare inbox.
+    if (sender.trim().isEmpty || !mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SenderThreadScreen(
+          state: widget.state,
+          address: sender,
+        ),
+      ),
+    );
   }
 
   Future<void> _openCompose() async {

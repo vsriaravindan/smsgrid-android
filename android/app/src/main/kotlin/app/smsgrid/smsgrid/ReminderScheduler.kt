@@ -19,6 +19,8 @@ data class ReminderAlarm(
     val body: String,
     val code: String = "",
     val expiresAt: Long = 0L,
+    /// Sender address for a one-time-code alert, so tapping it opens that SMS.
+    val sender: String = "",
 )
 
 /**
@@ -72,6 +74,7 @@ object ReminderScheduler {
         channelId: String,
         code: String = "",
         expiresAt: Long = 0L,
+        sender: String = "",
     ) {
         ensureChannel(context)
         ensureOtpChannel(context)
@@ -84,6 +87,7 @@ object ReminderScheduler {
                 body = body,
                 code = code,
                 expiresAt = expiresAt,
+                sender = sender,
             ),
             channelId,
         )
@@ -197,6 +201,11 @@ object ReminderScheduler {
         val open = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_ID, alarm.id)
+            // A code alert opens the SMS it came from, not just the inbox.
+            if (channelId == OTP_CHANNEL_ID && alarm.sender.isNotBlank()) {
+                putExtra(Notifier.EXTRA_OPEN_SENDER, alarm.sender)
+                putExtra(Notifier.EXTRA_OPEN_DATE, System.currentTimeMillis())
+            }
         }
         val contentIntent = PendingIntent.getActivity(
             context,

@@ -58,19 +58,23 @@ class SmsSendException implements Exception {
 }
 
 class SmsBridge {
-  SmsBridge({MethodChannel? channel, this.onRoleReturned})
-      : _channel = channel ?? const MethodChannel('app.smsgrid/sms') {
+  SmsBridge({
+    MethodChannel? channel,
+    this.onRoleReturned,
+    this.onNotificationOpen,
+  }) : _channel = channel ?? const MethodChannel('app.smsgrid/sms') {
     _registerRoleCallback();
   }
 
-  /// Listen for the native side saying the owner came back from the chooser.
+  /// Listen for the native side saying the owner came back from the chooser, or
+  /// tapped a message notification while the app was already running.
   ///
   /// Registered only when somebody is listening, and only when a binding exists:
   /// a plain `test()` body constructs this class without `WidgetsFlutterBinding`,
   /// where `setMethodCallHandler` asserts. Registering unconditionally turned
   /// every data test that happens to build a bridge into a failure.
   void _registerRoleCallback() {
-    if (onRoleReturned == null) return;
+    if (onRoleReturned == null && onNotificationOpen == null) return;
     try {
       _channel.setMethodCallHandler(_handleNativeCall);
     } catch (_) {
@@ -81,6 +85,10 @@ class SmsBridge {
   /// Called when the owner returns from the system role screen.
   final void Function(Map<String, Object?> result)? onRoleReturned;
 
+  /// Called when a message notification was tapped while the app was open:
+  /// `{sender, date}` identifies the SMS to open.
+  final void Function(String sender, int date)? onNotificationOpen;
+
   final MethodChannel _channel;
 
   Future<Object?> _handleNativeCall(MethodCall call) async {
@@ -90,8 +98,33 @@ class SmsBridge {
       onRoleReturned?.call(
         raw.map((Object? k, Object? v) => MapEntry('$k', v)),
       );
+    } else if (call.method == 'openNotification') {
+      final Map<Object?, Object?> raw =
+          (call.arguments as Map<Object?, Object?>?) ?? <Object?, Object?>{};
+      onNotificationOpen?.call(
+        '${raw['sender'] ?? ''}',
+        (raw['date'] as num?)?.toInt() ?? 0,
+      );
     }
     return null;
+  }
+
+  /// A notification tap from a cold start: the sender and timestamp of the SMS
+  /// the notification announced, handed over once.
+  Future<({String sender, int date})?> consumeOpenIntent() async {
+    try {
+      final Map<dynamic, dynamic>? data =
+          await _channel.invokeMethod<Map<dynamic, dynamic>>('consumeOpenIntent');
+      if (data == null) return null;
+      return (
+        sender: '${data['sender'] ?? ''}',
+        date: (data['date'] as num?)?.toInt() ?? 0,
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
   }
 
   /// Display names for sender addresses, keyed by the address as stored.

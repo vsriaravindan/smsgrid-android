@@ -46,6 +46,9 @@ class MainActivity : FlutterFragmentActivity() {
     /// Recipient and body from a `sms:` / `smsto:` intent, consumed once by Dart.
     private var pendingCompose: Map<String, Any?>? = null
 
+    /// A tapped notification waiting for the Dart side to ask for it (cold start).
+    private var pendingOpen: Map<String, Any?>? = null
+
     /// Kept so a role request that the user answered can be reported back.
     private var smsChannelRef: MethodChannel? = null
 
@@ -77,6 +80,7 @@ class MainActivity : FlutterFragmentActivity() {
         super.onCreate(savedInstanceState)
         requestHighestRefreshRate()
         captureComposeIntent(intent)
+        captureOpenIntent(intent)
     }
 
     /**
@@ -127,6 +131,7 @@ class MainActivity : FlutterFragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         captureComposeIntent(intent)
+        captureOpenIntent(intent)
     }
 
     /**
@@ -243,6 +248,29 @@ class MainActivity : FlutterFragmentActivity() {
     private fun clearPendingFile() {
         pendingFileResult = null
         pendingFileKind = null
+    }
+
+    /// A message notification's tap carries the sender and timestamp of the SMS
+    /// it announced. While Dart is attached it is pushed straight over the SMS
+    /// channel; on a cold start it waits in [pendingOpen] until Dart asks.
+    private fun captureOpenIntent(intent: Intent?) {
+        if (intent == null) return
+        val sender = intent.getStringExtra(Notifier.EXTRA_OPEN_SENDER) ?: return
+        val date = intent.getLongExtra(Notifier.EXTRA_OPEN_DATE, 0L)
+        val payload = mapOf<String, Any?>("sender" to sender, "date" to date)
+        val channel = smsChannelRef
+        if (channel != null) {
+            try {
+                channel.invokeMethod("openNotification", payload)
+            } catch (_: Exception) {
+                pendingOpen = payload
+            }
+        } else {
+            pendingOpen = payload
+        }
+        // Consume it, so a rotation or later intent does not reopen the message.
+        intent.removeExtra(Notifier.EXTRA_OPEN_SENDER)
+        intent.removeExtra(Notifier.EXTRA_OPEN_DATE)
     }
 
     /// Turn a `smsto:+91...?body=...` intent into a compose request.
@@ -368,6 +396,12 @@ class MainActivity : FlutterFragmentActivity() {
                     "consumeComposeIntent" -> {
                         result.success(pendingCompose)
                         pendingCompose = null
+                    }
+
+                    // Cold-start hand-off for a tapped message notification.
+                    "consumeOpenIntent" -> {
+                        result.success(pendingOpen)
+                        pendingOpen = null
                     }
 
                     "sendSms" -> {
@@ -571,8 +605,9 @@ class MainActivity : FlutterFragmentActivity() {
                             ?: ReminderScheduler.OTP_CHANNEL_ID
                         val code = call.argument<String>("code") ?: ""
                         val expiresAt = call.argument<Number>("expiresAt")?.toLong() ?: 0L
+                        val sender = call.argument<String>("sender") ?: ""
                         try {
-                            ReminderScheduler.showNow(this, id, title, body, channel, code, expiresAt)
+                            ReminderScheduler.showNow(this, id, title, body, channel, code, expiresAt, sender)
                             result.success(null)
                         } catch (error: Exception) {
                             result.error("notify_failed", error.message, null)

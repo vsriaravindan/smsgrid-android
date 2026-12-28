@@ -29,6 +29,11 @@ object Notifier {
     private const val PREFS = "smsgrid_flutter"
     private const val KEY_ENABLED = "notifications_enabled"
 
+    /// Extras carried by a notification's tap intent so the app opens that
+    /// message instead of just the inbox.
+    const val EXTRA_OPEN_SENDER = "smsgrid_open_sender"
+    const val EXTRA_OPEN_DATE = "smsgrid_open_date"
+
     /// Recent messages per sender, so a second text from the same person updates
     /// one conversation notification instead of stacking another copy.
     private const val THREAD_PREFS = "smsgrid_notify_threads"
@@ -106,11 +111,17 @@ object Notifier {
         // the messages arrived in and dropping anything from yesterday.
         val history = appendThreadMessage(context, who, body, whenMs)
 
+        // One request code per sender conversation, so each PendingIntent keeps
+        // its own sender/date extras instead of every card sharing request code 0
+        // and whichever message updated last hijacking the tap.
+        val id = conversationId(who)
         val open = PendingIntent.getActivity(
             context,
-            0,
+            id,
             Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_OPEN_SENDER, sender)
+                putExtra(EXTRA_OPEN_DATE, whenMs)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -152,7 +163,6 @@ object Notifier {
             builder.style = Notification.BigTextStyle().bigText(body)
         }
 
-        val id = conversationId(who)
         actionCopyCode(context, builder, context, id, code, expiresAt)
         if (code.isNotBlank() && expiresAt > System.currentTimeMillis() &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
