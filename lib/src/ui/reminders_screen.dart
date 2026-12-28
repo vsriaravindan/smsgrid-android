@@ -392,7 +392,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
           ? (historyTrips.isEmpty
               ? 'Journeys and departure alarms'
               : '${historyTrips.length} completed in History')
-          : '${activeTrips.length} ${activeTrips.length == 1 ? 'journey' : 'journeys'} · departure alarms',
+          : '${activeTrips.length} upcoming ${activeTrips.length == 1 ? 'journey' : 'journeys'}',
       _ => activeParcels.isEmpty
           ? (historyParcels.isEmpty
               ? 'Parcels on the way'
@@ -1222,12 +1222,17 @@ class _TripCard extends StatelessWidget {
           ? 'Confirmed in SMS · ${istDateLabel(received)}'
           : 'From your messages',
     );
+    // The step the traveller is waiting on is marked NEXT with a filled ring, so
+    // the timeline says where the journey stands instead of drawing three equally
+    // hollow circles. A completed journey shows all three steps ticked.
     final Widget departs = due == null
         ? const SizedBox.shrink()
         : _TimelineStep(
             skin: skin,
-            color: accent,
+            color: past ? skin.textFaint : accent,
             done: past,
+            current: !past,
+            last: past,
             title: 'DEPARTS',
             subtitle: '${istDateTimeLabel(due)} · ${travelCountdown(due, nowMs: nowMs)}',
           );
@@ -1242,36 +1247,7 @@ class _TripCard extends StatelessWidget {
                 ? 'Journey date ${istDateLabel(due)} · moved to History'
                 : 'Moved to History',
           )
-        : _TimelineStep(
-            skin: skin,
-            color: skin.accent,
-            last: true,
-            title: 'DEPARTURE ALARM',
-            subtitle: alarmText,
-            child: due == null
-                ? null
-                : Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: <Widget>[
-                        for (final int m in kTripLeadChoices)
-                          _LeadChip(
-                            key: ValueKey<String>('trip-lead-$_id-$m'),
-                            label: m == 1440
-                                ? '1 day'
-                                : m == 60
-                                    ? '1 hr'
-                                    : '${m ~/ 60} hrs',
-                            selected: lead == m,
-                            skin: skin,
-                            onTap: () => _setLead(context, m),
-                          ),
-                      ],
-                    ),
-                  ),
-          );
+        : const SizedBox.shrink();
 
     return Glass(
       radius: 18,
@@ -1344,7 +1320,26 @@ class _TripCard extends StatelessWidget {
           const SizedBox(height: 12),
           booked,
           if (due != null) departs,
-          finalStep,
+          if (past) finalStep,
+          if (!past && due != null)
+            _AlarmPanel(
+              skin: skin,
+              text: alarmText,
+              chips: <Widget>[
+                for (final int m in kTripLeadChoices)
+                  _LeadChip(
+                    key: ValueKey<String>('trip-lead-$_id-$m'),
+                    label: m == 1440
+                        ? '1 day'
+                        : m == 60
+                            ? '1 hr'
+                            : '${m ~/ 60} hrs',
+                    selected: lead == m,
+                    skin: skin,
+                    onTap: () => _setLead(context, m),
+                  ),
+              ],
+            ),
           const SizedBox(height: 2),
           Row(
             children: <Widget>[
@@ -1386,8 +1381,8 @@ class _TimelineStep extends StatelessWidget {
     required this.title,
     required this.subtitle,
     this.done = false,
+    this.current = false,
     this.last = false,
-    this.child,
   });
 
   final Skin skin;
@@ -1395,11 +1390,46 @@ class _TimelineStep extends StatelessWidget {
   final String title;
   final String subtitle;
   final bool done;
+
+  /// The next step the journey is waiting on ("NEXT").
+  final bool current;
   final bool last;
-  final Widget? child;
 
   @override
   Widget build(BuildContext context) {
+    final Widget marker;
+    if (done) {
+      marker = Icon(Icons.check_circle_rounded, size: 15, color: color);
+    } else if (current) {
+      marker = Container(
+        width: 15,
+        height: 15,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(color: color, width: 2),
+          boxShadow: <BoxShadow>[
+            BoxShadow(color: color.withValues(alpha: 0.35), blurRadius: 8),
+          ],
+        ),
+        child: Center(
+          child: Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+          ),
+        ),
+      );
+    } else {
+      marker = Container(
+        width: 11,
+        height: 11,
+        margin: const EdgeInsets.only(top: 2),
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(color: color.withValues(alpha: 0.45), width: 1.6),
+        ),
+      );
+    }
     return IntrinsicHeight(
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1408,19 +1438,15 @@ class _TimelineStep extends StatelessWidget {
             width: 16,
             child: Column(
               children: <Widget>[
-                const SizedBox(height: 2),
-                Container(
-                  width: 10,
-                  height: 10,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: done ? color : color.withValues(alpha: 0.18),
-                    border: Border.all(color: color, width: 1.6),
-                  ),
-                ),
+                const SizedBox(height: 1),
+                marker,
                 if (!last)
                   Expanded(
-                    child: Container(width: 1.6, color: skin.line),
+                    child: Container(
+                      width: 1.6,
+                      margin: const EdgeInsets.only(top: 2),
+                      color: skin.line,
+                    ),
                   ),
               ],
             ),
@@ -1432,15 +1458,78 @@ class _TimelineStep extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Text(title, style: Typo.label(color, size: 9.5)),
+                  Row(
+                    children: <Widget>[
+                      Text(title, style: Typo.label(color, size: 9.5)),
+                      if (current) ...<Widget>[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: color.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(5),
+                            border: Border.all(color: color.withValues(alpha: 0.35)),
+                          ),
+                          child: Text('NEXT',
+                              style: Typo.label(color, size: 8.5)),
+                        ),
+                      ],
+                    ],
+                  ),
                   const SizedBox(height: 1),
-                  Text(subtitle,
-                      style: Typo.body(skin.textDim, size: 11.5, height: 1.35)),
-                  ?child,
+                  Text(
+                    subtitle,
+                    style: Typo.body(
+                      current ? skin.text : skin.textDim,
+                      size: 11.5,
+                      height: 1.35,
+                      weight: current ? FontWeight.w600 : FontWeight.w400,
+                    ),
+                  ),
                 ],
               ),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The departure-alarm setting under an upcoming trip's timeline. Drawn as its
+/// own panel rather than a third timeline stage: it is a control for the NEXT
+/// step, not a stage the journey has already reached.
+class _AlarmPanel extends StatelessWidget {
+  const _AlarmPanel({required this.skin, required this.text, required this.chips});
+
+  final Skin skin;
+  final String text;
+  final List<Widget> chips;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(top: 2, bottom: 2),
+      padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
+      decoration: BoxDecoration(
+        color: skin.accent.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: skin.accent.withValues(alpha: 0.18)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(Icons.alarm_rounded, size: 14, color: skin.accent),
+              const SizedBox(width: 6),
+              Text('DEPARTURE ALARM', style: Typo.label(skin.accent, size: 9.5)),
+            ],
+          ),
+          const SizedBox(height: 3),
+          Text(text, style: Typo.body(skin.textDim, size: 11.5, height: 1.35)),
+          const SizedBox(height: 7),
+          Wrap(spacing: 6, runSpacing: 6, children: chips),
         ],
       ),
     );
@@ -2414,19 +2503,12 @@ class _ParcelCard extends StatelessWidget {
   final int index;
   final bool past;
 
-  static const List<String> _steps = <String>[
-    'ordered',
-    'picked_up',
-    'in_transit',
-    'out_for_delivery',
-    'delivered',
-  ];
-
   @override
   Widget build(BuildContext context) {
     final int nowMs = DateTime.now().millisecondsSinceEpoch;
     final String status = (parcel['status'] as String?) ?? 'in_transit';
-    final int step = _steps.indexOf(status);
+    final int step = parcelStageIndex(status);
+    final String stageText = parcelStageCaption(status);
     final bool delivered = status == 'delivered';
     final int? eta = (parcel['eta'] as num?)?.toInt();
     final int? tracking = (parcel['id'] as num?)?.toInt();
@@ -2494,45 +2576,17 @@ class _ParcelCard extends StatelessWidget {
                 style: Typo.body(skin.textFaint, size: 10.5),
               ),
             ],
-            const SizedBox(height: 16),
-            Row(
-              children: <Widget>[
-                for (int i = 0; i < _steps.length; i++) ...<Widget>[
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: i <= step ? dotColor : skin.line,
-                      boxShadow: !past && i == step
-                          ? <BoxShadow>[
-                              BoxShadow(
-                                color: dotColor.withValues(alpha: 0.5),
-                                blurRadius: 8,
-                              ),
-                            ]
-                          : null,
-                    ),
-                  ),
-                  if (i < _steps.length - 1)
-                    Expanded(
-                      child: Container(
-                        height: 2,
-                        color: i < step ? dotColor : skin.line,
-                      ),
-                    ),
-                ],
-              ],
-            ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 14),
             Row(
               children: <Widget>[
                 Expanded(
                   child: Text(
-                    _steps.map((String s) => s.replaceAll('_', ' ')).join('  ›  '),
-                    style: Typo.body(skin.textFaint, size: 9.5),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    stageText,
+                    style: Typo.body(
+                      past ? skin.textDim : (delivered ? skin.positive : skin.accent),
+                      size: 11.5,
+                      weight: FontWeight.w600,
+                    ),
                   ),
                 ),
                 if (eta != null && !delivered && !past) ...<Widget>[
@@ -2550,8 +2604,123 @@ class _ParcelCard extends StatelessWidget {
                   ),
               ],
             ),
+            const SizedBox(height: 10),
+            // Five labelled stages: completed stages carry a tick, the current
+            // stage is a filled ring with a bold label, future stages are dim.
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                for (int i = 0; i < kParcelStages.length; i++)
+                  Expanded(
+                    child: Column(
+                      children: <Widget>[
+                        Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: Container(
+                                height: 2,
+                                color: i == 0
+                                    ? Colors.transparent
+                                    : (i <= step ? dotColor : skin.line),
+                              ),
+                            ),
+                            _ParcelStageMarker(
+                              index: i,
+                              step: step,
+                              color: dotColor,
+                              skin: skin,
+                              past: past,
+                            ),
+                            Expanded(
+                              child: Container(
+                                height: 2,
+                                color: i == kParcelStages.length - 1
+                                    ? Colors.transparent
+                                    : (i < step ? dotColor : skin.line),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          kParcelStages[i],
+                          textAlign: TextAlign.center,
+                          maxLines: 2,
+                          style: Typo.body(
+                            i == step
+                                ? (past ? skin.textDim : (delivered ? skin.positive : skin.accent))
+                                : (i < step ? skin.textDim : skin.textFaint),
+                            size: 8.8,
+                            weight: i == step ? FontWeight.w700 : FontWeight.w500,
+                            height: 1.15,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+
+class _ParcelStageMarker extends StatelessWidget {
+  const _ParcelStageMarker({
+    required this.index,
+    required this.step,
+    required this.color,
+    required this.skin,
+    required this.past,
+  });
+
+  final int index;
+  final int step;
+  final Color color;
+  final Skin skin;
+  final bool past;
+
+  @override
+  Widget build(BuildContext context) {
+    if (index < step) {
+      return Container(
+        width: 14,
+        height: 14,
+        decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+        child: Icon(Icons.check_rounded, size: 10, color: skin.bg),
+      );
+    }
+    if (index == step) {
+      return Container(
+        width: 17,
+        height: 17,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(color: color, width: 2),
+          boxShadow: past
+              ? null
+              : <BoxShadow>[BoxShadow(color: color.withValues(alpha: 0.45), blurRadius: 8)],
+        ),
+        child: Center(
+          child: Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+          ),
+        ),
+      );
+    }
+    return Container(
+      width: 10,
+      height: 10,
+      margin: const EdgeInsets.symmetric(vertical: 2),
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: skin.bg,
+        border: Border.all(color: skin.line, width: 1.8),
       ),
     );
   }

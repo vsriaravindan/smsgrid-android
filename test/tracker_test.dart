@@ -210,6 +210,17 @@ void main() {
     });
   });
 
+  test('parcel stage labels say exactly where a parcel is', () {
+    expect(parcelStageIndex('ordered'), 0);
+    expect(parcelStageIndex('picked_up'), 1);
+    expect(parcelStageIndex('in_transit'), 2);
+    expect(parcelStageIndex('out_for_delivery'), 3);
+    expect(parcelStageIndex('delivered'), 4);
+    expect(parcelStageCaption('out_for_delivery'), 'Stage 4 of 5 · Out for delivery');
+    expect(parcelStageCaption('in_transit'), 'Stage 3 of 5 · In transit');
+    expect(kParcelStages, hasLength(5));
+  });
+
   test('trip alarm helpers', () {
     expect(tripLeadLabel(60), '1 hour before');
     expect(tripLeadLabel(180), '3 hours before');

@@ -499,6 +499,40 @@ bool parcelIsHistory(Map<String, Object?> row, {required int nowMs}) {
   return nowMs - at > limit;
 }
 
+/// The five delivery stages, in order, as a person reads them.
+const List<String> kParcelStages = <String>[
+  'Ordered',
+  'Picked up',
+  'In transit',
+  'Out for delivery',
+  'Delivered',
+];
+
+/// Zero-based index of a courier status in [kParcelStages]. An unknown status
+/// falls back to "In transit", the same default the card always used.
+int parcelStageIndex(String status) {
+  switch (status) {
+    case 'ordered':
+      return 0;
+    case 'picked_up':
+      return 1;
+    case 'in_transit':
+      return 2;
+    case 'out_for_delivery':
+      return 3;
+    case 'delivered':
+      return 4;
+    default:
+      return 2;
+  }
+}
+
+/// "Stage 4 of 5 · Out for delivery" — which stage, in so many words.
+String parcelStageCaption(String status) {
+  final int i = parcelStageIndex(status);
+  return 'Stage ${i + 1} of ${kParcelStages.length} · ${kParcelStages[i]}';
+}
+
 /// "12 days without update" for a stale parcel card, or empty when unknown.
 String parcelAgeLabel(Map<String, Object?> row, {required int nowMs}) {
   final int at = (row['last_update_at'] as num?)?.toInt() ?? 0;

@@ -148,6 +148,8 @@ void main() {
     await tester.tap(find.text('Trips'));
     await _settle(tester, frames: 4);
     expect(find.text('DEPARTURE ALARM'), findsOneWidget);
+    expect(find.text('NEXT'), findsOneWidget,
+        reason: 'the upcoming trip timeline must mark the stage it is waiting on');
     expect(find.textContaining('PNR 4512879032'), findsWidgets);
     final List<Map<String, Object?>> seededRows =
         (await tester.runAsync(() => state.store.reminders()))!;
@@ -243,6 +245,9 @@ void main() {
     expect(find.textContaining('FMPC2041883212'), findsOneWidget);
     expect(find.textContaining('FMPC2041883211'), findsNothing,
         reason: 'an out-for-delivery parcel from 10 days ago is history');
+    expect(find.text('Stage 3 of 5 · In transit'), findsOneWidget);
+    expect(find.text('Out for delivery'), findsOneWidget,
+        reason: 'every stage must carry its name, not a bare dot');
 
     // Show history: the completed journey and the old parcel reappear, clearly
     // labelled, and the completed journey has no alarm picker.
@@ -251,6 +256,7 @@ void main() {
     expect(find.text('HISTORY'), findsOneWidget);
     expect(find.textContaining('FMPC2041883211'), findsOneWidget);
     expect(find.textContaining('moved to History'), findsOneWidget);
+    expect(find.text('Stage 4 of 5 · Out for delivery'), findsOneWidget);
 
     await tester.tap(find.text('Trips'));
     await _settle(tester, frames: 4);
