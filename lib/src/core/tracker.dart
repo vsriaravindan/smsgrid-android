@@ -468,3 +468,42 @@ String tripLeadLabel(int minutes) {
 /// The instant the departure alarm should ring.
 int tripAlarmAt(int dueAt, int leadMinutes) =>
     dueAt - leadMinutes * 60 * 1000;
+
+/// Whether a travel reminder belongs in History: it was settled, or its
+/// departure time has already passed. A journey that left months ago is not an
+/// upcoming trip, and leaving it on the Trips tab with an alarm picker was
+/// noise the owner asked to remove.
+bool tripIsHistory(Map<String, Object?> row, {required int nowMs}) {
+  final String status = (row['status'] as String?) ?? 'pending';
+  if (status != 'pending') return true;
+  final int? due = (row['due_at'] as num?)?.toInt();
+  return due != null && due < nowMs;
+}
+
+/// An "out for delivery" SMS goes stale quickly: the parcel normally arrives
+/// that day or the next, so three days without a word means the tracking thread
+/// is over. Other statuses get two weeks before they are treated as history.
+const int kParcelOutForDeliveryStaleMs = 3 * kTrackerDayMs;
+const int kParcelStaleMs = 14 * kTrackerDayMs;
+
+/// Whether a parcel belongs in History: delivered, or no courier update for
+/// long enough that it is no longer something to wait for today.
+bool parcelIsHistory(Map<String, Object?> row, {required int nowMs}) {
+  final String status = (row['status'] as String?) ?? '';
+  if (status == 'delivered') return true;
+  final int at = (row['last_update_at'] as num?)?.toInt() ?? 0;
+  if (at <= 0) return false;
+  final int limit = status == 'out_for_delivery'
+      ? kParcelOutForDeliveryStaleMs
+      : kParcelStaleMs;
+  return nowMs - at > limit;
+}
+
+/// "12 days without update" for a stale parcel card, or empty when unknown.
+String parcelAgeLabel(Map<String, Object?> row, {required int nowMs}) {
+  final int at = (row['last_update_at'] as num?)?.toInt() ?? 0;
+  if (at <= 0) return '';
+  final int days = (nowMs - at) ~/ kTrackerDayMs;
+  if (days <= 0) return 'updated today';
+  return '$days ${days == 1 ? 'day' : 'days'} without update';
+}

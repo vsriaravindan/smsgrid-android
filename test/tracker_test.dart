@@ -187,6 +187,29 @@ void main() {
     expect(s.tight, isFalse);
   });
 
+  group('history rules', () {
+    final int now = _at(2026, 12, 28);
+
+    test('a journey is history once its departure time has passed or it is settled', () {
+      expect(tripIsHistory(<String, Object?>{'status': 'pending', 'due_at': now - 1}, nowMs: now), isTrue);
+      expect(tripIsHistory(<String, Object?>{'status': 'pending', 'due_at': now + 60000}, nowMs: now), isFalse);
+      expect(tripIsHistory(<String, Object?>{'status': 'done', 'due_at': now + 60000}, nowMs: now), isTrue);
+      expect(tripIsHistory(<String, Object?>{'status': 'pending'}, nowMs: now), isFalse);
+    });
+
+    test('delivered parcels and stale updates are history; fresh ones are not', () {
+      expect(parcelIsHistory({'status': 'delivered', 'last_update_at': now}, nowMs: now), isTrue);
+      expect(parcelIsHistory({'status': 'out_for_delivery', 'last_update_at': now - 2 * kTrackerDayMs}, nowMs: now), isFalse);
+      expect(parcelIsHistory({'status': 'out_for_delivery', 'last_update_at': now - 4 * kTrackerDayMs}, nowMs: now), isTrue);
+      expect(parcelIsHistory({'status': 'in_transit', 'last_update_at': now - 10 * kTrackerDayMs}, nowMs: now), isFalse);
+      expect(parcelIsHistory({'status': 'in_transit', 'last_update_at': now - 15 * kTrackerDayMs}, nowMs: now), isTrue);
+      expect(parcelIsHistory({'status': 'in_transit'}, nowMs: now), isFalse,
+          reason: 'an unknown age must not hide a parcelled message');
+      expect(parcelAgeLabel({'last_update_at': now - 5 * kTrackerDayMs}, nowMs: now),
+          '5 days without update');
+    });
+  });
+
   test('trip alarm helpers', () {
     expect(tripLeadLabel(60), '1 hour before');
     expect(tripLeadLabel(180), '3 hours before');

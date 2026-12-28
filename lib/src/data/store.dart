@@ -5816,7 +5816,7 @@ class Store {
   /// the message, and leaving it would show a parcel whose source the user hid.
   Future<List<Map<String, Object?>>> deliveries() async {
     return _db.rawQuery('''
-      SELECT d.* FROM deliveries d
+      SELECT d.*, m.received_at AS last_update_at FROM deliveries d
         JOIN messages m ON m.id = d.message_id
        WHERE ${_Live.whereOn('m')}
          AND d.id = (

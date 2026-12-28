@@ -351,10 +351,18 @@ class _RemindersScreenState extends State<RemindersScreen> {
     final Skin skin = SkinScope.of(context);
     final List<Map<String, Object?>> bills = _billItems;
     final List<Map<String, Object?>> trips = _tripItems;
-    final int undeliveredParcels = _parcels
-        .where((Map<String, Object?> p) => (p['status'] as String?) != 'delivered')
-        .length;
     final int nowMs = DateTime.now().millisecondsSinceEpoch;
+    // History is not work: a journey whose time has passed, or a delivery with
+    // no courier update for days, leaves the active list. The header's history
+    // button brings the completed rows back, so nothing is deleted.
+    final List<Map<String, Object?>> activeTrips =
+        trips.where((Map<String, Object?> r) => !tripIsHistory(r, nowMs: nowMs)).toList();
+    final List<Map<String, Object?>> historyTrips =
+        trips.where((Map<String, Object?> r) => tripIsHistory(r, nowMs: nowMs)).toList();
+    final List<Map<String, Object?>> activeParcels =
+        _parcels.where((Map<String, Object?> r) => !parcelIsHistory(r, nowMs: nowMs)).toList();
+    final List<Map<String, Object?>> historyParcels =
+        _parcels.where((Map<String, Object?> r) => parcelIsHistory(r, nowMs: nowMs)).toList();
     final int activeBills = bills.where((Map<String, Object?> r) {
       final DueGroup g = dueGroupOf(
         status: (r['status'] as String?) ?? '',
@@ -363,18 +371,19 @@ class _RemindersScreenState extends State<RemindersScreen> {
       );
       return !g.isHistory && g != DueGroup.none;
     }).length;
-    final int activeTrips = trips.where((Map<String, Object?> r) {
-      final int? due = (r['due_at'] as num?)?.toInt();
-      return ((r['status'] as String?) ?? 'pending') == 'pending' &&
-          (due == null || due > nowMs);
-    }).length;
     final String caption = switch (_tab) {
       0 => 'Bills, subscriptions, trips — one place',
       1 => '${_subs.length} detected from your spends',
-      2 => activeTrips == 0
-          ? 'Journeys and departure alarms'
-          : '$activeTrips ${activeTrips == 1 ? 'journey' : 'journeys'} · departure alarms',
-      _ => '$undeliveredParcels ${undeliveredParcels == 1 ? 'parcel' : 'parcels'} on the way',
+      2 => activeTrips.isEmpty
+          ? (historyTrips.isEmpty
+              ? 'Journeys and departure alarms'
+              : '${historyTrips.length} completed in History')
+          : '${activeTrips.length} ${activeTrips.length == 1 ? 'journey' : 'journeys'} · departure alarms',
+      _ => activeParcels.isEmpty
+          ? (historyParcels.isEmpty
+              ? 'Parcels on the way'
+              : '${historyParcels.length} old ${historyParcels.length == 1 ? 'delivery' : 'deliveries'} in History')
+          : '${activeParcels.length} ${activeParcels.length == 1 ? 'parcel' : 'parcels'} on the way',
     };
     return PageFrame(
       child: Column(
@@ -385,7 +394,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
             actions: <Widget>[
               RoundButton(
                 icon: _showDone ? Icons.visibility_off_rounded : Icons.history_rounded,
-                tooltip: _showDone ? 'Hide settled' : 'Show settled',
+                tooltip: _showDone ? 'Hide history' : 'Show history',
                 color: _showDone ? skin.accent : null,
                 onPressed: () {
                   setState(() => _showDone = !_showDone);
@@ -447,7 +456,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
                       label: 'Trips',
                       selected: _tab == 2,
                       color: skin.warning,
-                      count: trips.length,
+                      count: activeTrips.length,
                       onTap: () => setState(() => _tab = 2),
                     ),
                     const SizedBox(width: 7),
@@ -455,7 +464,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
                       label: 'Parcels',
                       selected: _tab == 3,
                       color: skin.accent3,
-                      count: undeliveredParcels,
+                      count: activeParcels.length,
                       onTap: () => setState(() => _tab = 3),
                     ),
                   ],
@@ -504,13 +513,17 @@ class _RemindersScreenState extends State<RemindersScreen> {
                         onIgnore: _ignoreSubscription,
                       ),
                     2 => _TripsTab(
-                        trips: trips,
+                        trips: activeTrips,
+                        history: historyTrips,
+                        showHistory: _showDone,
                         skin: skin,
                         state: widget.state,
                         onChanged: _afterChange,
                       ),
                     _ => _ParcelList(
-                        parcels: _parcels,
+                        parcels: activeParcels,
+                        history: historyParcels,
+                        showHistory: _showDone,
                         skin: skin,
                         state: widget.state,
                         onChanged: _afterChange,
@@ -971,38 +984,78 @@ class _SubscriptionCard extends StatelessWidget {
 class _TripsTab extends StatelessWidget {
   const _TripsTab({
     required this.trips,
+    required this.history,
+    required this.showHistory,
     required this.skin,
     required this.state,
     required this.onChanged,
   });
 
   final List<Map<String, Object?>> trips;
+  final List<Map<String, Object?>> history;
+  final bool showHistory;
   final Skin skin;
   final AppState state;
   final Future<void> Function() onChanged;
 
   @override
   Widget build(BuildContext context) {
-    if (trips.isEmpty) {
-      return const EmptyState(
+    final List<Map<String, Object?>> past = showHistory ? history : const <Map<String, Object?>>[];
+    if (trips.isEmpty && past.isEmpty) {
+      return EmptyState(
         icon: Icons.route_rounded,
         title: 'No trips tracked',
-        message:
-            'Train, flight and bus booking messages appear here as a trip timeline with a departure alarm you can set.',
+        message: history.isEmpty
+            ? 'Train, flight and bus booking messages appear here as a trip timeline with a departure alarm you can set.'
+            : '${history.length} completed ${history.length == 1 ? 'journey is' : 'journeys are'} in History — tap the clock button above to view.',
       );
     }
-    return ListView.builder(
+    return ListView(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
-      itemCount: trips.length,
-      itemBuilder: (BuildContext context, int index) => Padding(
-        padding: const EdgeInsets.only(bottom: 10),
-        child: _TripCard(
-          row: trips[index],
-          skin: skin,
-          state: state,
-          onChanged: onChanged,
-        ),
-      ),
+      children: <Widget>[
+        if (trips.isEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(2, 2, 2, 10),
+            child: Text(
+              history.isEmpty
+                  ? 'Nothing upcoming.'
+                  : 'Nothing upcoming · ${history.length} completed ${history.length == 1 ? 'journey' : 'journeys'} in History. Tap the clock button to view.',
+              style: Typo.body(skin.textFaint, size: 11.5, height: 1.35),
+            ),
+          ),
+        for (final Map<String, Object?> row in trips)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _TripCard(
+              row: row,
+              skin: skin,
+              state: state,
+              onChanged: onChanged,
+            ),
+          ),
+        if (past.isNotEmpty) ...<Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(2, 6, 2, 8),
+            child: Row(
+              children: <Widget>[
+                Text('HISTORY', style: Typo.label(skin.textFaint, size: 10.5)),
+                const SizedBox(width: 8),
+                Text('${past.length}', style: Typo.num(skin.textFaint, size: 10.5)),
+              ],
+            ),
+          ),
+          for (final Map<String, Object?> row in past)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _TripCard(
+                row: row,
+                skin: skin,
+                state: state,
+                onChanged: onChanged,
+              ),
+            ),
+        ],
+      ],
     );
   }
 }
@@ -1038,7 +1091,7 @@ class _TripCard extends StatelessWidget {
     final int alarmAt = tripAlarmAt(due, minutes);
     final String message = alarmAt > DateTime.now().millisecondsSinceEpoch
         ? 'Departure alarm set: ${istDateTimeLabel(alarmAt)} (${tripLeadLabel(minutes)})'
-        : 'That alarm time has already passed — the next alert will ring shortly.';
+        : 'Departure is close — the alert will ring shortly.';
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
   }
 
@@ -1076,8 +1129,13 @@ class _TripCard extends StatelessWidget {
             (row['created_at'] as num?) ??
             0)
         .toInt();
-    final bool upcoming = due != null && due > nowMs;
-    final Color accent = upcoming ? skin.warning : skin.textFaint;
+    // A journey whose time has passed belongs to History. It is drawn as a
+    // completed timeline with no alarm picker — nagging about a departure weeks
+    // ago is exactly the noise the owner asked to remove.
+    final bool past = tripIsHistory(row, nowMs: nowMs);
+    final bool upcoming = !past && due != null && due > nowMs;
+    final Color accent =
+        past ? skin.textFaint : (upcoming ? skin.warning : skin.textFaint);
     final String seat = travelSeatLabel(row);
     final String route =
         '${row['from_code'] ?? ''}'.trim().isNotEmpty && '${row['to_code'] ?? ''}'.trim().isNotEmpty
@@ -1097,81 +1155,39 @@ class _TripCard extends StatelessWidget {
         ? 'No departure time found in the message'
         : alarmAt > nowMs
             ? 'Rings ${istDateTimeLabel(alarmAt)} · ${tripLeadLabel(lead)}'
-            : '${istDateTimeLabel(alarmAt)} (${tripLeadLabel(lead)}) — that time has passed; pick a shorter lead';
+            : 'Departure is close — the alert rings shortly.';
     final String? pnr = _pnr;
 
-    return Glass(
-      radius: 18,
-      padding: const EdgeInsets.fromLTRB(14, 12, 12, 10),
-      borderColor: upcoming ? skin.warning.withValues(alpha: 0.28) : null,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(10),
-                  color: accent.withValues(alpha: 0.12),
-                ),
-                child: Icon(Icons.train_rounded, size: 17, color: accent),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: Typo.body(skin.text, size: 14, weight: FontWeight.w600, height: 1.25)),
-                    if (facts.isNotEmpty) ...<Widget>[
-                      const SizedBox(height: 2),
-                      Text(facts.join(' · '),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: Typo.body(skin.textDim, size: 11, height: 1.3)),
-                    ],
-                  ],
-                ),
-              ),
-              if (due != null)
-                Container(
-                  margin: const EdgeInsets.only(left: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: accent.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: accent.withValues(alpha: 0.30)),
-                  ),
-                  child: Text(
-                    upcoming ? travelCountdown(due, nowMs: nowMs) : 'passed',
-                    style: Typo.body(accent, size: 10.5, weight: FontWeight.w600),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          _TimelineStep(
+    final Widget booked = _TimelineStep(
+      skin: skin,
+      color: past ? skin.textFaint : skin.positive,
+      done: true,
+      title: 'BOOKED',
+      subtitle: received > 0
+          ? 'Confirmed in SMS · ${istDateLabel(received)}'
+          : 'From your messages',
+    );
+    final Widget departs = due == null
+        ? const SizedBox.shrink()
+        : _TimelineStep(
+            skin: skin,
+            color: accent,
+            done: past,
+            title: 'DEPARTS',
+            subtitle: '${istDateTimeLabel(due)} · ${travelCountdown(due, nowMs: nowMs)}',
+          );
+    final Widget finalStep = past
+        ? _TimelineStep(
             skin: skin,
             color: skin.positive,
             done: true,
-            title: 'BOOKED',
-            subtitle: received > 0
-                ? 'Confirmed in SMS · ${istDateLabel(received)}'
-                : 'From your messages',
-          ),
-          if (due != null)
-            _TimelineStep(
-              skin: skin,
-              color: accent,
-              done: !upcoming,
-              title: 'DEPARTS',
-              subtitle: '${istDateTimeLabel(due)} · ${travelCountdown(due, nowMs: nowMs)}',
-            ),
-          _TimelineStep(
+            last: true,
+            title: 'JOURNEY COMPLETED',
+            subtitle: due != null
+                ? 'Journey date ${istDateLabel(due)} · moved to History'
+                : 'Moved to History',
+          )
+        : _TimelineStep(
             skin: skin,
             color: skin.accent,
             last: true,
@@ -1200,7 +1216,80 @@ class _TripCard extends StatelessWidget {
                       ],
                     ),
                   ),
+          );
+
+    return Glass(
+      radius: 18,
+      padding: const EdgeInsets.fromLTRB(14, 12, 12, 10),
+      borderColor: upcoming ? skin.warning.withValues(alpha: 0.28) : null,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  color: accent.withValues(alpha: 0.12),
+                ),
+                child: Icon(Icons.train_rounded, size: 17, color: accent),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Typo.body(past ? skin.textDim : skin.text, size: 14,
+                            weight: FontWeight.w600, height: 1.25)),
+                    if (facts.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 2),
+                      Text(facts.join(' · '),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Typo.body(past ? skin.textFaint : skin.textDim, size: 11, height: 1.3)),
+                    ],
+                  ],
+                ),
+              ),
+              if (past)
+                Container(
+                  margin: const EdgeInsets.only(left: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: skin.positive.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: skin.positive.withValues(alpha: 0.28)),
+                  ),
+                  child: Text(
+                    'Journey completed',
+                    style: Typo.body(skin.positive, size: 10, weight: FontWeight.w600),
+                  ),
+                )
+              else if (due != null)
+                Container(
+                  margin: const EdgeInsets.only(left: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: accent.withValues(alpha: 0.30)),
+                  ),
+                  child: Text(
+                    upcoming ? travelCountdown(due, nowMs: nowMs) : 'upcoming',
+                    style: Typo.body(accent, size: 10.5, weight: FontWeight.w600),
+                  ),
+                ),
+            ],
           ),
+          const SizedBox(height: 12),
+          booked,
+          if (due != null) departs,
+          finalStep,
           const SizedBox(height: 2),
           Row(
             children: <Widget>[
@@ -2170,15 +2259,105 @@ class _ReminderCard extends StatelessWidget {
 class _ParcelList extends StatelessWidget {
   const _ParcelList({
     required this.parcels,
+    required this.history,
+    required this.showHistory,
     required this.skin,
     required this.state,
     required this.onChanged,
   });
 
+  /// Parcels still worth waiting for.
   final List<Map<String, Object?>> parcels;
+
+  /// Delivered parcels and ones with no courier update for days.
+  final List<Map<String, Object?>> history;
+  final bool showHistory;
   final Skin skin;
   final AppState state;
   final Future<void> Function() onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final List<Map<String, Object?>> past =
+        showHistory ? history : const <Map<String, Object?>>[];
+    if (parcels.isEmpty && past.isEmpty) {
+      return EmptyState(
+        icon: Icons.local_shipping_rounded,
+        title: 'No parcels on the way',
+        message: history.isEmpty
+            ? 'Courier messages become parcel cards here, with the newest status the courier reported.'
+            : '${history.length} old ${history.length == 1 ? 'delivery is' : 'deliveries are'} in History — tap the clock button above to view.',
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+      children: <Widget>[
+        if (parcels.isEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(2, 2, 2, 10),
+            child: Text(
+              history.isEmpty
+                  ? 'Nothing on the way.'
+                  : 'Nothing on the way · ${history.length} old ${history.length == 1 ? 'delivery is' : 'deliveries are'} in History. Tap the clock button to view.',
+              style: Typo.body(skin.textFaint, size: 11.5, height: 1.35),
+            ),
+          ),
+        for (int i = 0; i < parcels.length; i++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _ParcelCard(
+              parcel: parcels[i],
+              skin: skin,
+              state: state,
+              onChanged: onChanged,
+              index: i,
+            ),
+          ),
+        if (past.isNotEmpty) ...<Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(2, 6, 2, 8),
+            child: Row(
+              children: <Widget>[
+                Text('HISTORY', style: Typo.label(skin.textFaint, size: 10.5)),
+                const SizedBox(width: 8),
+                Text('${past.length}', style: Typo.num(skin.textFaint, size: 10.5)),
+              ],
+            ),
+          ),
+          for (int i = 0; i < past.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _ParcelCard(
+                parcel: past[i],
+                skin: skin,
+                state: state,
+                onChanged: onChanged,
+                index: i,
+                past: true,
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+}
+
+class _ParcelCard extends StatelessWidget {
+  const _ParcelCard({
+    required this.parcel,
+    required this.skin,
+    required this.state,
+    required this.onChanged,
+    required this.index,
+    this.past = false,
+  });
+
+  final Map<String, Object?> parcel;
+  final Skin skin;
+  final AppState state;
+  final Future<void> Function() onChanged;
+  final int index;
+  final bool past;
 
   static const List<String> _steps = <String>[
     'ordered',
@@ -2190,144 +2369,135 @@ class _ParcelList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (parcels.isEmpty) {
-      return const EmptyState(
-        icon: Icons.local_shipping_rounded,
-        title: 'No parcels',
-        message:
-            'Courier messages become parcel cards here, with the newest status the courier reported.',
-      );
-    }
-    return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
-      itemCount: parcels.length,
-      itemBuilder: (BuildContext context, int index) {
-        final Map<String, Object?> parcel = parcels[index];
-        final String status = (parcel['status'] as String?) ?? 'in_transit';
-        final int step = _steps.indexOf(status);
-        final bool delivered = status == 'delivered';
-        final int? eta = (parcel['eta'] as num?)?.toInt();
-        final int? tracking = (parcel['id'] as num?)?.toInt();
+    final int nowMs = DateTime.now().millisecondsSinceEpoch;
+    final String status = (parcel['status'] as String?) ?? 'in_transit';
+    final int step = _steps.indexOf(status);
+    final bool delivered = status == 'delivered';
+    final int? eta = (parcel['eta'] as num?)?.toInt();
+    final int? tracking = (parcel['id'] as num?)?.toInt();
+    final int lastUpdate = (parcel['last_update_at'] as num?)?.toInt() ?? 0;
+    final int staleDays = lastUpdate > 0 ? (nowMs - lastUpdate) ~/ kTrackerDayMs : 0;
+    final String ageLabel = parcelAgeLabel(parcel, nowMs: nowMs);
+    final Color chipTint =
+        delivered ? skin.positive : (past ? skin.textFaint : skin.accent2);
+    final String chipLabel = past && !delivered
+        ? (staleDays > 0 ? 'no update for $staleDays d' : 'in history')
+        : status.replaceAll('_', ' ');
+    final Color dotColor = delivered
+        ? skin.positive
+        : (past ? skin.textFaint : skin.accent);
 
-        return Stagger(
-          index: index,
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Glass(
-              radius: 18,
-              padding: const EdgeInsets.all(16),
-              borderColor: delivered ? skin.positive.withValues(alpha: 0.3) : null,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          (parcel['merchant'] as String?)?.trim().isNotEmpty == true
-                              ? parcel['merchant'] as String
-                              : ((parcel['courier'] as String?) ?? 'Parcel'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Typo.body(skin.text, size: 14.5, weight: FontWeight.w600),
-                        ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(6),
-                          color: (delivered ? skin.positive : skin.accent2)
-                              .withValues(alpha: 0.12),
-                        ),
-                        child: Text(
-                          status.replaceAll('_', ' '),
-                          style: Typo.body(
-                            delivered ? skin.positive : skin.accent2,
-                            size: 10.5,
-                            weight: FontWeight.w600,
-                            height: 1.15,
-                          ),
-                        ),
-                      ),
-                    ],
+    return Stagger(
+      index: index,
+      child: Glass(
+        radius: 18,
+        padding: const EdgeInsets.all(16),
+        borderColor: delivered && !past ? skin.positive.withValues(alpha: 0.3) : null,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    (parcel['merchant'] as String?)?.trim().isNotEmpty == true
+                        ? parcel['merchant'] as String
+                        : ((parcel['courier'] as String?) ?? 'Parcel'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Typo.body(past ? skin.textDim : skin.text, size: 14.5,
+                        weight: FontWeight.w600),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    <String>[
-                      if ((parcel['courier'] as String?)?.isNotEmpty == true)
-                        parcel['courier'] as String,
-                      if ((parcel['tracking_id'] as String?)?.isNotEmpty == true)
-                        '#${parcel['tracking_id']}',
-                    ].join('  ·  '),
-                    style: Typo.code(skin.textFaint, size: 11, weight: FontWeight.w400),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(6),
+                    color: chipTint.withValues(alpha: 0.12),
                   ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: <Widget>[
-                      for (int i = 0; i < _steps.length; i++) ...<Widget>[
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: i <= step
-                                ? (delivered ? skin.positive : skin.accent)
-                                : skin.line,
-                            boxShadow: i == step
-                                ? <BoxShadow>[
-                                    BoxShadow(
-                                      color: (delivered ? skin.positive : skin.accent)
-                                          .withValues(alpha: 0.5),
-                                      blurRadius: 8,
-                                    ),
-                                  ]
-                                : null,
-                          ),
-                        ),
-                        if (i < _steps.length - 1)
-                          Expanded(
-                            child: Container(
-                              height: 2,
-                              color: i < step
-                                  ? (delivered ? skin.positive : skin.accent)
-                                  : skin.line,
-                            ),
-                          ),
-                      ],
-                    ],
+                  child: Text(
+                    chipLabel,
+                    style: Typo.body(chipTint, size: 10.5, weight: FontWeight.w600, height: 1.15),
                   ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          _steps.map((String s) => s.replaceAll('_', ' ')).join('  ›  '),
-                          style: Typo.body(skin.textFaint, size: 9.5),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      if (eta != null && !delivered) ...<Widget>[
-                        Text('ETA ${dayLabel(eta)}', style: Typo.body(skin.textDim, size: 10.5)),
-                      ],
-                      if (tracking != null && !delivered)
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          icon: Icon(Icons.done_rounded, size: 16, color: skin.textFaint),
-                          tooltip: 'Mark delivered',
-                          onPressed: () async {
-                            await state.store.setDeliveryDelivered(tracking);
-                            await onChanged();
-                          },
-                        ),
-                    ],
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
-          ),
-        );
-      },
+            const SizedBox(height: 4),
+            Text(
+              <String>[
+                if ((parcel['courier'] as String?)?.isNotEmpty == true)
+                  parcel['courier'] as String,
+                if ((parcel['tracking_id'] as String?)?.isNotEmpty == true)
+                  '#${parcel['tracking_id']}',
+              ].join('  ·  '),
+              style: Typo.code(skin.textFaint, size: 11, weight: FontWeight.w400),
+            ),
+            if (past && !delivered && ageLabel.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 4),
+              Text(
+                '$ageLabel · moved to History',
+                style: Typo.body(skin.textFaint, size: 10.5),
+              ),
+            ],
+            const SizedBox(height: 16),
+            Row(
+              children: <Widget>[
+                for (int i = 0; i < _steps.length; i++) ...<Widget>[
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: i <= step ? dotColor : skin.line,
+                      boxShadow: !past && i == step
+                          ? <BoxShadow>[
+                              BoxShadow(
+                                color: dotColor.withValues(alpha: 0.5),
+                                blurRadius: 8,
+                              ),
+                            ]
+                          : null,
+                    ),
+                  ),
+                  if (i < _steps.length - 1)
+                    Expanded(
+                      child: Container(
+                        height: 2,
+                        color: i < step ? dotColor : skin.line,
+                      ),
+                    ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    _steps.map((String s) => s.replaceAll('_', ' ')).join('  ›  '),
+                    style: Typo.body(skin.textFaint, size: 9.5),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (eta != null && !delivered && !past) ...<Widget>[
+                  Text('ETA ${dayLabel(eta)}', style: Typo.body(skin.textDim, size: 10.5)),
+                ],
+                if (!past && !delivered && tracking != null)
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.done_rounded, size: 16, color: skin.textFaint),
+                    tooltip: 'Mark delivered',
+                    onPressed: () async {
+                      await state.store.setDeliveryDelivered(tracking);
+                      await onChanged();
+                    },
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

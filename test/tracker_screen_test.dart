@@ -173,6 +173,97 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
   });
 
+  testWidgets('departed journeys and stale deliveries move to History',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = _kPhone;
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final AppState state = (await tester.runAsync(() async {
+      final RulesEngine engine =
+          RulesEngine.fromJsonString(File('assets/rules.json').readAsStringSync());
+      final Directory dir = await Directory.systemTemp.createTemp('smsgrid_history_');
+      final Store store = await Store.open(path: '${dir.path}/history.db');
+      final int now = DateTime.now().millisecondsSinceEpoch;
+
+      await store.addManualReminder(
+        title: 'Train · PNR 1111222233',
+        dueAt: now + 2 * _kDay,
+        kind: 'travel',
+      );
+      await store.addManualReminder(
+        title: 'Train · PNR 4343043857',
+        dueAt: now - 20 * _kDay,
+        kind: 'travel',
+      );
+      await store.ingest(
+        externalId: 'ofd_old',
+        sender: 'AD-EKART',
+        body: 'Your Ekart shipment FMPC2041883211 is out for delivery today.',
+        receivedAt: now - 10 * _kDay,
+        engine: engine,
+      );
+      await store.ingest(
+        externalId: 'transit_new',
+        sender: 'AD-EKART',
+        body: 'Your Ekart shipment FMPC2041883212 is in transit.',
+        receivedAt: now - 1 * _kDay,
+        engine: engine,
+      );
+      final AppState s = AppState(store: store, engine: engine);
+      s.phase = AppPhase.ready;
+      s.localCount = await store.messageCount();
+      s.unreadCount = await store.unreadCount();
+      s.deviceCount = s.localCount;
+      s.synced = true;
+      return s;
+    }))!;
+    await tester.pumpWidget(MaterialApp(
+      theme: themeFor(Skin.darkSkin),
+      home: SkinScope(
+        skin: Skin.darkSkin,
+        child: Scaffold(
+          backgroundColor: Colors.transparent,
+          body: Aurora(child: RemindersScreen(state: state)),
+        ),
+      ),
+    ));
+    await _settle(tester);
+
+    // Trips: only the upcoming journey is active; the departed one is hidden.
+    await tester.tap(find.text('Trips'));
+    await _settle(tester, frames: 4);
+    expect(find.textContaining('PNR 1111222233'), findsWidgets);
+    expect(find.textContaining('4343043857'), findsNothing,
+        reason: 'a journey whose time passed must not sit in the active Trips tab');
+    expect(find.text('DEPARTURE ALARM'), findsOneWidget);
+
+    // Parcels: the old out-for-delivery parcel is hidden; the fresh one stays.
+    await tester.tap(find.text('Parcels'));
+    await _settle(tester, frames: 4);
+    expect(find.textContaining('FMPC2041883212'), findsOneWidget);
+    expect(find.textContaining('FMPC2041883211'), findsNothing,
+        reason: 'an out-for-delivery parcel from 10 days ago is history');
+
+    // Show history: the completed journey and the old parcel reappear, clearly
+    // labelled, and the completed journey has no alarm picker.
+    await tester.tap(find.byTooltip('Show history'));
+    await _settle(tester, frames: 8);
+    expect(find.text('HISTORY'), findsOneWidget);
+    expect(find.textContaining('FMPC2041883211'), findsOneWidget);
+    expect(find.textContaining('moved to History'), findsOneWidget);
+
+    await tester.tap(find.text('Trips'));
+    await _settle(tester, frames: 4);
+    expect(find.textContaining('4343043857'), findsWidgets);
+    expect(find.text('Journey completed'), findsOneWidget);
+    expect(find.text('JOURNEY COMPLETED'), findsOneWidget);
+    expect(find.text('DEPARTURE ALARM'), findsOneWidget,
+        reason: 'only the upcoming trip should offer an alarm; the completed one must not');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 50));
+  });
+
   testWidgets('a subscription can be hidden and restored with Undo',
       (WidgetTester tester) async {
     final AppState state = await _seedTracker(tester);
