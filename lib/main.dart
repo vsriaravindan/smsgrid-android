@@ -111,7 +111,9 @@ class _SmsGridAppState extends State<SmsGridApp> with WidgetsBindingObserver {
         // the ContentResolver read.
         _state.startWatching();
         unawaited(_state.checkNotificationOpen());
-        unawaited(_state.syncInbox());
+        // Incremental only. A due full sweep is deferred by AppState so the
+        // inbox and the other tabs never queue behind a whole-mailbox import.
+        unawaited(_state.syncInbox(allowFull: false));
       } else if (!status.isPermanentlyDenied) {
         _state.showPermissionGate();
       }

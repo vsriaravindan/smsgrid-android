@@ -106,6 +106,9 @@ class AppState extends ChangeNotifier {
   /// Set by [dispose]; deferred housekeeping can finish after the owner left.
   bool _disposed = false;
 
+  /// The pending deferred daily sweep, cancelled on dispose.
+  Timer? _deferredFullSweep;
+
   void _safeNotify() {
     if (!_disposed) notifyListeners();
   }
@@ -794,7 +797,9 @@ class AppState extends ChangeNotifier {
     await checkNotificationOpen();
     await refreshDefaultSmsApp();
     if (await Permission.sms.status.isGranted) {
-      await syncInbox();
+      // Incremental only: a due full sweep is deferred so returning to the app
+      // never makes the open tabs wait on a whole-mailbox read.
+      await syncInbox(allowFull: false);
     }
     await refreshCounts();
     notifyListeners();
@@ -840,8 +845,12 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// [allowFull] false runs only the incremental sweep and defers a due full
+  /// sweep a few seconds, so launch and resume never sit behind (or queue the
+  /// UI's database reads behind) a whole-mailbox sweep.
   Future<void> syncInbox({
     bool full = false,
+    bool allowFull = true,
     int limit = 0,
     int pageSize = kSweepPage,
   }) async {
@@ -859,7 +868,9 @@ class AppState extends ChangeNotifier {
 
       // A full sweep every so often, not only on first run: restored messages,
       // a clock change or a back-dated SMS all sit behind the incremental window.
-      final bool mustSweepEverything = full || await _fullSweepDue();
+      final bool sweepDue = full || await _fullSweepDue();
+      final bool mustSweepEverything = full || (sweepDue && allowFull);
+      if (sweepDue && !mustSweepEverything) _scheduleDeferredFullSweep();
       final int? mark = mustSweepEverything ? null : await store.deviceHighWaterMark();
       // Overlap by a minute. Device timestamps arrive out of order, and two SMS
       // can share a millisecond; `ingest` is keyed on the platform id, so
@@ -928,33 +939,47 @@ class AppState extends ChangeNotifier {
         // transient and the next sweep picks it up.
       }
 
-      lastImported = await store.ingestMany(
-        <SmsRecord>[
-          for (final DeviceSms sms in fromInbox)
-            SmsRecord(
-              externalId: 'sms_${sms.id}',
-              sender: sms.address,
-              body: sms.body,
-              receivedAt: sms.date,
-              direction: 'in',
-              read: sms.read,
-              sim: sms.sim,
-            ),
-          for (final DeviceSms sms in fromOutbox)
-            SmsRecord(
-              externalId: 'sent_${sms.id}',
-              sender: sms.address,
-              body: sms.body,
-              receivedAt: sms.date,
-              direction: 'out',
-              // The owner wrote it, so it was never unread. Taking the provider's
-              // flag would count the owner's own words in the unread badge.
-              read: true,
-            ),
-        ],
-        engine: engine,
-        userRules: rules,
-      );
+      final List<SmsRecord> records = <SmsRecord>[
+        for (final DeviceSms sms in fromInbox)
+          SmsRecord(
+            externalId: 'sms_${sms.id}',
+            sender: sms.address,
+            body: sms.body,
+            receivedAt: sms.date,
+            direction: 'in',
+            read: sms.read,
+            sim: sms.sim,
+          ),
+        for (final DeviceSms sms in fromOutbox)
+          SmsRecord(
+            externalId: 'sent_${sms.id}',
+            sender: sms.address,
+            body: sms.body,
+            receivedAt: sms.date,
+            direction: 'out',
+            // The owner wrote it, so it was never unread. Taking the provider's
+            // flag would count the owner's own words in the unread badge.
+            read: true,
+          ),
+      ];
+      // Short transactions, not one transaction for the whole batch. A first
+      // full sweep on an inbox larger than the old 3,000 cap imports the older
+      // messages for the first time; one transaction for all of them held the
+      // database for tens of seconds and every screen's read (Money, Tracker,
+      // Inbox) queued behind it — the spinner on every tab. Batches cap each
+      // lock at a fraction of a second, persist progress if the app is closed
+      // mid-sweep, and yield so queued UI reads run between batches.
+      lastImported = 0;
+      const int kIngestBatch = 100;
+      for (int i = 0; i < records.length; i += kIngestBatch) {
+        final int end = i + kIngestBatch > records.length ? records.length : i + kIngestBatch;
+        lastImported += await store.ingestMany(
+          records.sublist(i, end),
+          engine: engine,
+          userRules: rules,
+        );
+        if (end < records.length) await Future<void>.delayed(Duration.zero);
+      }
       lastRemoved = 0;
 
       // Reconcile only when this read walked the whole inbox. Reconciling against
@@ -1060,6 +1085,23 @@ class AppState extends ChangeNotifier {
       beforeId = last.id;
       if (limit > 0 && rows.length >= limit) return (rows: rows, complete: false);
     }
+  }
+
+  /// A due full sweep runs a few seconds after launch/resume, never in front of
+  /// the first taps.
+  void _scheduleDeferredFullSweep() {
+    if (_disposed || _deferredFullSweep != null) return;
+    _deferredFullSweep = Timer(const Duration(seconds: 8), () {
+      _deferredFullSweep = null;
+      if (_disposed) return;
+      // A sweep already in flight: retry shortly rather than dropping today's
+      // full sweep for this session.
+      if (busy) {
+        _scheduleDeferredFullSweep();
+        return;
+      }
+      unawaited(syncInbox());
+    });
   }
 
   Future<bool> _fullSweepDue() async {
@@ -1332,6 +1374,8 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _deferredFullSweep?.cancel();
+    _deferredFullSweep = null;
     stopWatching();
     unawaited(_store?.close());
     super.dispose();

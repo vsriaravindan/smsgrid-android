@@ -317,6 +317,31 @@ void main() {
           reason: 'date-only paging would drop rows across the boundary');
     });
 
+    test('a launch sync with allowFull false stays incremental; the full sweep waits', () async {
+      final List<DeviceSms> inbox = <DeviceSms>[
+        for (int i = 1; i <= 5; i++) sms('$i', 'Message $i', now - i * kDay),
+      ];
+      final (AppState state, Store store, FakeSmsBridge bridge) = await boot(inbox);
+      await state.syncInbox(full: true, pageSize: 2);
+      expect(await store.messageCount(), 5);
+
+      // The 24-hour sweep is due again, and one new SMS arrives.
+      await store.setSetting('last_full_sweep', '0');
+      inbox.add(sms('42', 'Fresh message', now + 5000));
+      bridge.reads = 0;
+      bridge.lastSince = null;
+
+      await state.syncInbox(allowFull: false);
+
+      expect(await store.messageCount(), 6);
+      expect(bridge.reads, 1,
+          reason: 'only the incremental page is read, not the whole inbox');
+      expect(bridge.lastSince, isNotNull);
+      expect(await store.getSetting('last_full_sweep'), '0',
+          reason: 'the incremental pass must not pretend the full sweep ran');
+      state.dispose();
+    });
+
     test('deleted messages are still reconciled after a paged sweep', () async {
       final List<DeviceSms> inbox = <DeviceSms>[
         for (int i = 1; i <= 5; i++) sms('$i', 'Message $i', now - i * kDay),

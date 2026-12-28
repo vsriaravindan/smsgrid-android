@@ -2491,14 +2491,23 @@ class Store {
           knownExternal.add('${row['external_id']}');
         }
       }
+      // The sent-copy adoption below only has work to do when a local_sent_ row
+      // exists. Asking that once lets a sweep of existing `sent_*` rows skip
+      // before the adoption query, which is a table scan per record.
+      final bool hasLocalSent = (await txn.rawQuery(
+        "SELECT 1 AS hit FROM messages WHERE external_id LIKE 'local_sent\\_%' ESCAPE '\\' LIMIT 1",
+      )).isNotEmpty;
+
       int inserted = 0;
       for (final SmsRecord record in records) {
+        if (!hasLocalSent && knownExternal.contains(record.externalId)) continue;
+
         // A sent-folder copy of a message the owner just sent through SMSGrid
         // adopts the local row written at send time, so the conversation never
         // shows the same outgoing SMS twice. The provider stamps its own `date`
         // a few milliseconds after ours, so the match is on recipient, body and
         // a five-minute window rather than exact time.
-        if (record.direction == 'out' && record.externalId.startsWith('sent_')) {
+        if (hasLocalSent && record.direction == 'out' && record.externalId.startsWith('sent_')) {
           final List<Map<String, Object?>> local = await txn.query(
             'messages',
             columns: <String>['id'],

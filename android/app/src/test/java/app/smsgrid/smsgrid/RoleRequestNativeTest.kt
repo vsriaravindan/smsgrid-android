@@ -25,7 +25,7 @@ import org.robolectric.Shadows.shadowOf
  * for-result launch (and the request code MainActivity listens for).
  */
 @RunWith(RobolectricTestRunner::class)
-@org.robolectric.annotation.Config(sdk = [34])
+@org.robolectric.annotation.Config(sdk = [35])
 class RoleRequestNativeTest {
 
     private fun activity(): Activity =

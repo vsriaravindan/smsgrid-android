@@ -272,46 +272,81 @@ class _MoneyScreenState extends State<MoneyScreen> {
   List<Map<String, Object?>> _cardCycles = <Map<String, Object?>>[];
   bool _loading = true;
 
+  /// Last dataVersion this screen loaded; the shell keeps the tab alive, so a
+  /// new import must refresh it in place instead of remounting the screen.
+  int _seenVersion = -1;
+
   @override
   void initState() {
     super.initState();
+    _seenVersion = widget.state.dataVersion;
+    widget.state.addListener(_onStateChanged);
     _load();
   }
 
-  Future<void> _load() async {
-    setState(() => _loading = true);
-    final int? since =
-        _days == 0 ? null : DateTime.now().subtract(Duration(days: _days)).millisecondsSinceEpoch;
-    final Map<String, Object?> summary = await widget.state.store.ledgerSummary(sinceMs: since);
-    final List<Map<String, Object?>> byCategory =
-        await widget.state.store.spendByCategory(sinceMs: since);
-    final List<Map<String, Object?>> byDay = await widget.state.store.spendByDay(
-      sinceMs: DateTime.now().subtract(Duration(days: _days == 0 ? 90 : _days)).millisecondsSinceEpoch,
-    );
-    final List<Map<String, Object?>> merchants =
-        await widget.state.store.merchantSpend(sinceMs: since);
-    final List<Map<String, Object?>> transactions =
-        await widget.state.store.transactions(sinceMs: since);
-    // Every account, not just the last one to speak: the owner holds more than
-    // one, and a single tile silently swapped a savings balance for whatever
-    // message arrived most recently.
-    final List<Map<String, Object?>> accounts =
-        await widget.state.store.latestBalances();
-    // Cards come from the card tables, not from the transaction ledger: a limit
-    // is credit and a statement is a debt, and neither belongs in "accounts".
-    final List<Map<String, Object?>> cardCycles =
-        await widget.state.store.cardCycles();
+  @override
+  void dispose() {
+    widget.state.removeListener(_onStateChanged);
+    super.dispose();
+  }
+
+  void _onStateChanged() {
     if (!mounted) return;
-    setState(() {
-      _summary = summary;
-      _byCategory = byCategory;
-      _byDay = byDay;
-      _merchants = merchants;
-      _transactions = transactions;
-      _accounts = accounts;
-      _cardCycles = cardCycles;
-      _loading = false;
-    });
+    // New messages or an edit: reload quietly, keeping the current figures on
+    // screen until the fresh ones arrive (no spinner on a kept-alive tab).
+    if (widget.state.dataVersion != _seenVersion) {
+      _seenVersion = widget.state.dataVersion;
+      _load(silent: true);
+      return;
+    }
+    setState(() {});
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) setState(() => _loading = true);
+    try {
+      final int? since =
+          _days == 0 ? null : DateTime.now().subtract(Duration(days: _days)).millisecondsSinceEpoch;
+      final Map<String, Object?> summary = await widget.state.store.ledgerSummary(sinceMs: since);
+      final List<Map<String, Object?>> byCategory =
+          await widget.state.store.spendByCategory(sinceMs: since);
+      final List<Map<String, Object?>> byDay = await widget.state.store.spendByDay(
+        sinceMs: DateTime.now().subtract(Duration(days: _days == 0 ? 90 : _days)).millisecondsSinceEpoch,
+      );
+      final List<Map<String, Object?>> merchants =
+          await widget.state.store.merchantSpend(sinceMs: since);
+      final List<Map<String, Object?>> transactions =
+          await widget.state.store.transactions(sinceMs: since);
+      // Every account, not just the last one to speak: the owner holds more than
+      // one, and a single tile silently swapped a savings balance for whatever
+      // message arrived most recently.
+      final List<Map<String, Object?>> accounts =
+          await widget.state.store.latestBalances();
+      // Cards come from the card tables, not from the transaction ledger: a limit
+      // is credit and a statement is a debt, and neither belongs in "accounts".
+      final List<Map<String, Object?>> cardCycles =
+          await widget.state.store.cardCycles();
+      if (!mounted) return;
+      setState(() {
+        _summary = summary;
+        _byCategory = byCategory;
+        _byDay = byDay;
+        _merchants = merchants;
+        _transactions = transactions;
+        _accounts = accounts;
+        _cardCycles = cardCycles;
+        _loading = false;
+      });
+    } catch (error) {
+      // A failed read must never leave the spinner turning forever: stop
+      // loading and say what happened, keeping whatever figures were already on
+      // screen from an earlier successful load.
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text('Could not read the local database: $error')),
+      );
+    }
   }
 
   /// Fill the days between the oldest transaction and today, so the chart shows

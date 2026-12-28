@@ -168,9 +168,13 @@ class _RemindersScreenState extends State<RemindersScreen> {
     }).length;
   }
 
+  /// Last dataVersion this screen loaded, for in-place refresh of a kept-alive tab.
+  int _seenVersion = -1;
+
   @override
   void initState() {
     super.initState();
+    _seenVersion = widget.state.dataVersion;
     widget.state.addListener(_onStateChanged);
     _load();
   }
@@ -185,7 +189,15 @@ class _RemindersScreenState extends State<RemindersScreen> {
   /// new messages), so an eye button or reveal action updates this screen even
   /// when it sits inside a shell that is not rebuilding it.
   void _onStateChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    if (widget.state.dataVersion != _seenVersion) {
+      _seenVersion = widget.state.dataVersion;
+      // Silent: rows stay on screen while the fresh ones load; no spinner on a
+      // tab the shell keeps alive.
+      _load();
+      return;
+    }
+    setState(() {});
   }
 
   Future<void> _load() async {

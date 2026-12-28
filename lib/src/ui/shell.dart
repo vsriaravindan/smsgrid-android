@@ -40,6 +40,20 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> {
   late int _index = widget.initialIndex;
 
+  /// Tabs whose screen has been opened at least once. Once built, a screen stays
+  /// alive in the [IndexedStack] so switching back is instant instead of
+  /// re-querying the database behind a spinner every single visit. Tabs are
+  /// still created lazily: a tab that was never opened costs nothing at launch.
+  late final Set<int> _built = <int>{widget.initialIndex};
+
+  void _select(int index) {
+    if (index == _index) return;
+    setState(() {
+      _index = index;
+      _built.add(index);
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -191,26 +205,18 @@ class _AppShellState extends State<AppShell> {
   @override
   Widget build(BuildContext context) {
     final Skin skin = SkinScope.of(context);
-    final Widget body = AnimatedSwitcher(
-      duration: const Duration(milliseconds: 220),
-      switchInCurve: Curves.easeOutCubic,
-      switchOutCurve: Curves.easeInCubic,
-      transitionBuilder: (Widget child, Animation<double> animation) {
-        return FadeTransition(
-          opacity: animation,
-          child: SlideTransition(
-            position: Tween<Offset>(
-              begin: const Offset(0, 0.02),
-              end: Offset.zero,
-            ).animate(animation),
-            child: child,
-          ),
-        );
-      },
-      child: KeyedSubtree(
-        key: ValueKey<int>(_index),
-        child: _screen(_index),
-      ),
+    // Kept-alive tabs: switching back shows the screen exactly as it was and
+    // screens refresh themselves in place when new messages land (dataVersion).
+    final Widget body = IndexedStack(
+      index: _index,
+      sizing: StackFit.expand,
+      children: <Widget>[
+        for (int i = 0; i < _destinations.length; i++)
+          if (_built.contains(i))
+            KeyedSubtree(key: ValueKey<int>(i), child: _screen(i))
+          else
+            const SizedBox.shrink(),
+      ],
     );
 
     return Aurora(
@@ -227,7 +233,7 @@ class _AppShellState extends State<AppShell> {
                 _Rail(
                   destinations: _destinations,
                   index: _index,
-                  onSelect: (int i) => setState(() => _index = i),
+                  onSelect: _select,
                 ),
                 Expanded(child: body),
               ],
@@ -240,7 +246,7 @@ class _AppShellState extends State<AppShell> {
                 destinations: _destinations,
                 index: _index,
                 unread: widget.state.unreadCount,
-                onSelect: (int i) => setState(() => _index = i),
+                onSelect: _select,
                 onCompose: _openCompose,
                 skin: skin,
               ),

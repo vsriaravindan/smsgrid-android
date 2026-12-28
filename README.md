@@ -33,6 +33,26 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.22.1
+
+- **Tabs no longer sit on a spinner — launch and tab switching are instant.**
+  The first full sweep on a mailbox larger than the old 3,000-message cap
+  imported all the previously unseen older messages in one database
+  transaction; every screen's read queued behind it (Money and Tracker spun),
+  and closing the app rolled the sweep back so it started over next launch.
+  Launch and resume now run the incremental sweep only — a due full sweep is
+  deferred 8 seconds — and the sweep's imports are batched into short
+  100-record transactions that commit progress and yield between batches.
+  Already-known rows are skipped in memory, and the sent-copy lookup is skipped
+  entirely when the database has no locally sent rows to adopt.
+- **Opened tabs stay alive.** The shell keeps each visited tab mounted
+  (`IndexedStack`), so returning to Money, Tracker or Settings never remounts
+  the screen or re-runs its queries behind a spinner; new imports refresh the
+  visible tab silently in place (`dataVersion`). Money also stops loading and
+  reports the error if a read ever fails instead of spinning forever.
+- Kotlin role-request test runs on the same Robolectric SDK (35) as the rest of
+  the suite, so CI does not download an extra Android image.
+
 ## What changed in 1.22.0
 
 - **"Set as default SMS app" now opens Android's real SMS chooser.** The role
