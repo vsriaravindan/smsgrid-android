@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themed (Android 13+) icon: the grid bubble as a single-colour mask. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:translateX="17.136" android:translateY="16.200"
+        android:scaleX="0.072" android:scaleY="0.072">
+    <!-- Speech bubble: outer + inner rounded rect with evenOdd leaves a ring; tail is a stroked V. -->
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M358,196 H666 A190,190 0 0 1 856,386 V554 A190,190 0 0 1 666,744 H358 A190,190 0 0 1 168,554 V386 A190,190 0 0 1 358,196 Z M360,218 H664 A170,170 0 0 1 834,388 V552 A170,170 0 0 1 664,722 H360 A170,170 0 0 1 190,552 V388 A170,170 0 0 1 360,218 Z" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="38" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000" android:pathData="M198,650 L206,836 L376,720" />
+    <!-- 2x2 grid: top row lit, bottom row dim. -->
+    <path android:fillColor="#FFFFFFFF" android:fillAlpha="1" android:pathData="M312,292 H426 A42,42 0 0 1 468,334 V424 A42,42 0 0 1 426,466 H312 A42,42 0 0 1 270,424 V334 A42,42 0 0 1 312,292 Z" />
+    <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.72" android:pathData="M534,292 H648 A42,42 0 0 1 690,334 V424 A42,42 0 0 1 648,466 H534 A42,42 0 0 1 492,424 V334 A42,42 0 0 1 534,292 Z" />
+    <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.45" android:pathData="M312,490 H426 A42,42 0 0 1 468,532 V622 A42,42 0 0 1 426,664 H312 A42,42 0 0 1 270,622 V532 A42,42 0 0 1 312,490 Z" />
+    <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.45" android:pathData="M534,490 H648 A42,42 0 0 1 690,532 V622 A42,42 0 0 1 648,664 H534 A42,42 0 0 1 492,622 V532 A42,42 0 0 1 534,490 Z" />
+    </group>
+</vector>

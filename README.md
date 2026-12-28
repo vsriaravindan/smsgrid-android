@@ -33,6 +33,22 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.21.0
+
+- **New launcher icon — the Grid Bubble.** The app icon is now logo #1: a teal chat
+  bubble holding a 2×2 grid, one tile lit. The adaptive foreground ships at every density
+  (`mipmap-*/ic_launcher_foreground.png`), the background is the logo's navy gradient with
+  the teal glow, Android 13+ themed icons get a single-colour `ic_launcher_monochrome`
+  mask, and legacy launchers get regenerated `ic_launcher.png` tiles. `tool/make_icon.py`
+  redraws every resource from the same shapes; the preview sheet is in
+  `/home/ubuntu/projects/smsgrid-logos/icon-1-adaptive-preview.png`.
+- **Notification taps open that exact SMS.** Tapping a message notification while the app
+  is open or cold-starting opens the message it announced (matching sender + timestamp,
+  within a 5-minute window for OTP alerts), marks it read, and falls back to that sender's
+  conversation if the SMS is not in the local database. Per-sender PendingIntent request
+  codes stop one conversation's tap intent from overwriting another's. OTP code alerts carry
+  the sender and time their SMS arrived.
+
 ## What changed in 1.17.0
 
 **All contacts with an A–Z fast rail, a scrolling Jio strip, neon accents and
