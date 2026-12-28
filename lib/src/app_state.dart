@@ -204,6 +204,8 @@ class AppState extends ChangeNotifier {
       id: id,
       title: sender.isEmpty ? 'One-time code' : 'Code from $sender',
       body: '$code · valid for $minutes min',
+      code: code,
+      expiresAt: expires,
     );
   }
 
@@ -960,7 +962,7 @@ class AppState extends ChangeNotifier {
     final int now = DateTime.now().millisecondsSinceEpoch;
     for (final DeviceSms sms in arrivals) {
       final List<Map<String, Object?>> codes = await store.db.rawQuery('''
-        SELECT c.id, c.expires_at FROM codes c
+        SELECT c.id, c.code, c.expires_at FROM codes c
           JOIN messages m ON m.id = c.message_id
          WHERE m.external_id = ? AND c.used = 0
            AND c.expires_at IS NOT NULL AND c.expires_at > ?
@@ -969,10 +971,16 @@ class AppState extends ChangeNotifier {
           (((c['expires_at'] as num?) ?? now).toInt() - now) <=
           kOtpNotifyWindowMs);
       if (!hasUrgentOtp) {
+        // A live but longer-lived code still gets the notification's Copy code
+        // action; an ordinary message passes no code and stays a plain alert.
+        final Map<String, Object?>? codeRow =
+            codes.isEmpty ? null : codes.first;
         await _notifications.notifyMessage(
           sender: sms.address,
           body: sms.body,
           date: sms.date,
+          code: '${codeRow?['code'] ?? ''}',
+          expiresAt: (codeRow?['expires_at'] as num?)?.toInt() ?? 0,
         );
       }
     }

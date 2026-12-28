@@ -103,12 +103,14 @@ object BackgroundIngest {
     private val handler = Handler(Looper.getMainLooper())
     private var engine: FlutterEngine? = null
     private var appContext: Context? = null
+    private var generation = 0
 
     fun schedule(context: Context) {
         val app = context.applicationContext
         appContext = app
         if (isForeground) return
         if (engine != null) return
+        val mine = ++generation
         try {
             val flutterEngine = FlutterEngine(app)
             engine = flutterEngine
@@ -125,10 +127,18 @@ object BackgroundIngest {
                         val id = call.argument<Int>("id") ?: 0
                         val title = call.argument<String>("title") ?: "One-time code"
                         val body = call.argument<String>("body") ?: ""
+                        val code = call.argument<String>("code") ?: ""
+                        val expiresAt = call.argument<Number>("expiresAt")?.toLong() ?: 0L
                         try {
                             if (Notifier.enabled(app)) {
                                 ReminderScheduler.showNow(
-                                    app, id, title, body, ReminderScheduler.OTP_CHANNEL_ID,
+                                    app,
+                                    id,
+                                    title,
+                                    body,
+                                    ReminderScheduler.OTP_CHANNEL_ID,
+                                    code,
+                                    expiresAt,
                                 )
                             }
                         } catch (_: Exception) {
@@ -139,8 +149,10 @@ object BackgroundIngest {
                         val sender = call.argument<String>("sender") ?: ""
                         val body = call.argument<String>("body") ?: ""
                         val date = call.argument<Number>("date")?.toLong() ?: System.currentTimeMillis()
+                        val code = call.argument<String>("code") ?: ""
+                        val expiresAt = call.argument<Number>("expiresAt")?.toLong() ?: 0L
                         try {
-                            Notifier.message(app, sender, body, date)
+                            Notifier.message(app, sender, body, date, code, expiresAt)
                         } catch (_: Exception) {
                         }
                         result.success(null)
@@ -198,15 +210,33 @@ object BackgroundIngest {
 
             flutterEngine.dartExecutor.executeDartEntrypoint(
                 DartExecutor.DartEntrypoint(
-                    "package:smsgrid/background.dart",
+                    // lib/src/background.dart — the wrong path here made every
+                    // headless run fail to find its entry point, so background
+                    // SMS produced no notification until the 20 s timeout.
+                    "package:smsgrid/src/background.dart",
                     "backgroundMain",
                 )
             )
-            handler.postDelayed({ finish(app) }, TIMEOUT_MS)
+            handler.postDelayed({
+                // The engine never called back within the window (hung or
+                // crashed before done). A message waiting in the queue must
+                // still reach the shade, so alert on the raw text and let the
+                // next app open sync the parsed copy from the system inbox.
+                if (mine != generation || engine == null) return@postDelayed
+                notifyRawQueue(app)
+                finish(app)
+            }, TIMEOUT_MS)
         } catch (_: Exception) {
             engine = null
             // If the engine cannot start, at least alert on the raw SMS; parsing
             // will happen on the next app open from the system inbox.
+            notifyRawQueue(app)
+        }
+    }
+
+    /** Alert on every still-queued raw SMS, then empty the queue. */
+    private fun notifyRawQueue(app: Context) {
+        try {
             PendingSmsStore.drain(app).forEach { m ->
                 try {
                     Notifier.message(
@@ -218,6 +248,7 @@ object BackgroundIngest {
                 } catch (_: Exception) {
                 }
             }
+        } catch (_: Exception) {
         }
     }
 

@@ -534,8 +534,10 @@ class MainActivity : FlutterFragmentActivity() {
                         val sender = call.argument<String>("sender") ?: ""
                         val body = call.argument<String>("body") ?: ""
                         val date = call.argument<Number>("date")?.toLong() ?: System.currentTimeMillis()
+                        val code = call.argument<String>("code") ?: ""
+                        val expiresAt = call.argument<Number>("expiresAt")?.toLong() ?: 0L
                         try {
-                            Notifier.message(this, sender, body, date)
+                            Notifier.message(this, sender, body, date, code, expiresAt)
                             result.success(null)
                         } catch (error: Exception) {
                             result.error("notify_failed", error.message, null)
@@ -567,8 +569,10 @@ class MainActivity : FlutterFragmentActivity() {
                         val body = call.argument<String>("body") ?: ""
                         val channel = call.argument<String>("channel")
                             ?: ReminderScheduler.OTP_CHANNEL_ID
+                        val code = call.argument<String>("code") ?: ""
+                        val expiresAt = call.argument<Number>("expiresAt")?.toLong() ?: 0L
                         try {
-                            ReminderScheduler.showNow(this, id, title, body, channel)
+                            ReminderScheduler.showNow(this, id, title, body, channel, code, expiresAt)
                             result.success(null)
                         } catch (error: Exception) {
                             result.error("notify_failed", error.message, null)

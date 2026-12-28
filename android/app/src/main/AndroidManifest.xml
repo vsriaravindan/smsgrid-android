@@ -76,6 +76,17 @@
             </intent-filter>
         </activity>
 
+        <!-- Invisible activity behind the notification's "Copy code" action:
+             Android 10+ blocks clipboard writes from background receivers,
+             so the copy runs from a translucent activity that finishes at once. -->
+        <activity
+            android:name=".CopyCodeActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="" />
+
         <!-- New-SMS receiver. It buffers the message in-process; Dart drains that
              buffer through the app.smsgrid/sms channel. -->
         <receiver

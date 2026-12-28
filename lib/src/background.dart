@@ -37,6 +37,12 @@ Future<void> runBackgroundIngestForTest({
   void Function()? onDone,
 }) async {
   final Store s = store ?? await Store.open();
+  // Tracked outside the try so a failure anywhere after the queue was drained
+  // can still alert the owner on every message that has not been announced.
+  // Draining removes the queue, so without this an exception between drain and
+  // notify lost the alert entirely.
+  List<DeviceSms> arrivals = const <DeviceSms>[];
+  final Set<String> alerted = <String>{};
   try {
     final RulesEngine engine = RulesEngine.fromJsonString(
       await (loadRules?.call() ??
@@ -47,7 +53,7 @@ Future<void> runBackgroundIngestForTest({
       onDone?.call();
       return;
     }
-    final List<DeviceSms> arrivals = raw
+    arrivals = raw
         .where((Map<String, Object?> m) => '${m['body'] ?? ''}'.isNotEmpty)
         .map((Map<String, Object?> m) => DeviceSms.fromMap(m))
         .toList();
@@ -107,14 +113,24 @@ Future<void> runBackgroundIngestForTest({
               'id': id,
               'title': sender.isEmpty ? 'One-time code' : 'Code from $sender',
               'body': '${c['code']} · valid for $minutes min',
+              'code': '${c['code'] ?? ''}',
+              'expiresAt': expires,
+              'sender': sender,
             });
           }
+          alerted.add(sms.id);
         } else {
+          final Map<String, Object?>? codeRow =
+              codes.isEmpty ? null : codes.first;
           await notifyMessage(<String, Object?>{
             'sender': sms.address,
             'body': sms.body,
             'date': sms.date,
+            if (codeRow != null) 'code': '${codeRow['code'] ?? ''}',
+            if (codeRow != null)
+              'expiresAt': (codeRow['expires_at'] as num?)?.toInt() ?? 0,
           });
+          alerted.add(sms.id);
         }
       }
     }
@@ -154,6 +170,22 @@ Future<void> runBackgroundIngestForTest({
       }
       await sync(alarms);
     }
+  } catch (_) {
+    // Parsing or scheduling failed after the queue had already been drained.
+    // The raw message is still worth an alert: send a plain notification for
+    // any arrival that has not been announced yet, then let the caller report
+    // the failure so native can also fall back on anything still queued.
+    for (final DeviceSms sms in arrivals) {
+      if (!alerted.add(sms.id)) continue;
+      try {
+        await notifyMessage(<String, Object?>{
+          'sender': sms.address,
+          'body': sms.body,
+          'date': sms.date,
+        });
+      } catch (_) {}
+    }
+    rethrow;
   } finally {
     if (store == null) await s.close();
     onDone?.call();

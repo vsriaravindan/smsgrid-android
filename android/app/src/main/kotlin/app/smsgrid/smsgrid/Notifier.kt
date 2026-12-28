@@ -7,7 +7,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Posts a notification for an arriving message, from the receiver itself.
@@ -26,6 +29,16 @@ object Notifier {
     private const val PREFS = "smsgrid_flutter"
     private const val KEY_ENABLED = "notifications_enabled"
 
+    /// Recent messages per sender, so a second text from the same person updates
+    /// one conversation notification instead of stacking another copy.
+    private const val THREAD_PREFS = "smsgrid_notify_threads"
+    private const val THREAD_MAX = 8
+    private const val THREAD_TTL_MS = 24 * 60 * 60 * 1000L
+
+    /// Same teal the app uses for its accent; tinting the icon and app name
+    /// makes the alert read as SMSGrid at a glance in a crowded shade.
+    private val ACCENT = Color.parseColor("#56E1E6")
+
     /** Channels are created once; creating an existing one is a no-op. */
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -42,6 +55,7 @@ object Notifier {
                 ).apply {
                     description = "Alerts for messages as they arrive"
                     enableVibration(true)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
             )
         }
@@ -67,15 +81,30 @@ object Notifier {
     }
 
     /**
-     * One notification per arriving message, keyed by a stable id so two
-     * deliveries of the same SMS update rather than stack.
+     * One conversation notification per sender, keyed by the sender so a second
+     * text updates the same card instead of stacking another one. [code] is the
+     * one-time code found in the message, when there is one: it adds a Copy code
+     * action and shows the code in the action row's expanded text.
      */
-    fun message(context: Context, sender: String, body: String, date: Long) {
+    fun message(
+        context: Context,
+        sender: String,
+        body: String,
+        date: Long,
+        code: String = "",
+        expiresAt: Long = 0L,
+        purpose: String = "",
+    ) {
         if (!canPost(context)) return
         ensureChannels(context)
 
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val who = sender.ifBlank { "Unknown sender" }
+        val whenMs = if (date > 0) date else System.currentTimeMillis()
+
+        // Fold this message into the sender's recent history, keeping the order
+        // the messages arrived in and dropping anything from yesterday.
+        val history = appendThreadMessage(context, who, body, whenMs)
 
         val open = PendingIntent.getActivity(
             context,
@@ -93,26 +122,127 @@ object Notifier {
             Notification.Builder(context)
         }
 
+        val style = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            Notification.MessagingStyle(who).setConversationTitle(who).apply {
+                for (item in history) {
+                    addMessage(item.second, item.first, who)
+                }
+            }
+        } else {
+            null
+        }
+
         builder
             .setContentTitle(who)
             .setContentText(body)
             .setSmallIcon(R.drawable.ic_stat_message)
-            .setWhen(if (date > 0) date else System.currentTimeMillis())
+            .setColor(ACCENT)
+            .setWhen(whenMs)
             .setShowWhen(true)
             .setAutoCancel(true)
             .setContentIntent(open)
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setPriority(Notification.PRIORITY_HIGH)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(false)
 
-        if (body.length > 120) {
+        if (style != null) {
+            builder.style = style
+        } else if (body.length > 120) {
             builder.style = Notification.BigTextStyle().bigText(body)
         }
 
+        val id = conversationId(who)
+        actionCopyCode(context, builder, context, id, code, expiresAt)
+        if (code.isNotBlank() && expiresAt > System.currentTimeMillis() &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+        ) {
+            builder.setTimeoutAfter((expiresAt - System.currentTimeMillis()).coerceAtLeast(1000L))
+        }
+
         try {
-            manager.notify(stableId(sender, date), builder.build())
+            // The old build posted one notification per message keyed by its
+            // timestamp. Clearing that key on upgrade stops a stale copy of this
+            // same message sitting beside the new conversation card.
+            manager.cancel(stableId(sender, whenMs))
+            manager.notify(id, builder.build())
         } catch (_: SecurityException) {
             // Permission revoked between the check and the post.
         }
+    }
+
+    /**
+     * Add a "Copy code" action that copies straight to the clipboard and closes
+     * the notification, without opening the app.
+     */
+    fun actionCopyCode(
+        context: Context,
+        builder: Notification.Builder,
+        notificationContext: Context,
+        notificationId: Int,
+        code: String,
+        expiresAt: Long,
+    ) {
+        if (code.isBlank()) return
+        val copy = Intent(notificationContext, CopyCodeActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra(CopyCodeActivity.EXTRA_CODE, code.trim())
+            putExtra(CopyCodeActivity.EXTRA_NOTIFICATION_ID, notificationId)
+        }
+        val pending = PendingIntent.getActivity(
+            notificationContext,
+            notificationId * 31 + 7,
+            copy,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        builder.addAction(
+            Notification.Action.Builder(
+                android.graphics.drawable.Icon.createWithResource(context, R.drawable.ic_notif_copy),
+                "Copy code",
+                pending,
+            ).build()
+        )
+    }
+
+    /** Keep the last few messages from one sender, newest last. */
+    private fun appendThreadMessage(
+        context: Context,
+        sender: String,
+        body: String,
+        date: Long,
+    ): List<Pair<Long, String>> {
+        val prefs = context.applicationContext
+            .getSharedPreferences(THREAD_PREFS, Context.MODE_PRIVATE)
+        val key = "t_" + sender.hashCode()
+        val cutoff = System.currentTimeMillis() - THREAD_TTL_MS
+        val items = ArrayList<Pair<Long, String>>()
+        try {
+            val array = JSONArray(prefs.getString(key, "[]") ?: "[]")
+            for (i in 0 until array.length()) {
+                val o = array.optJSONObject(i) ?: continue
+                val at = o.optLong("date")
+                if (at >= cutoff) items.add(at to o.optString("body"))
+            }
+        } catch (_: Exception) {
+        }
+        // Same message delivered twice (receiver + headless engine) must not
+        // appear twice in the conversation card.
+        if (items.none { it.first == date && it.second == body }) {
+            items.add(date to body)
+        }
+        while (items.size > THREAD_MAX) items.removeAt(0)
+        val out = JSONArray()
+        for (item in items) {
+            out.put(JSONObject().put("date", item.first).put("body", item.second))
+        }
+        prefs.edit().putString(key, out.toString()).apply()
+        return items
+    }
+
+    /** Positive, stable, distinct per sender conversation. */
+    private fun conversationId(sender: String): Int {
+        val raw = "conversation|$sender".hashCode()
+        return if (raw == Int.MIN_VALUE) 1 else kotlin.math.abs(raw)
     }
 
     /** Positive, stable, and distinct per message. */

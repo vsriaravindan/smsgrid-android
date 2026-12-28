@@ -69,6 +69,8 @@ class NotificationBridge {
     required String sender,
     required String body,
     required int date,
+    String code = '',
+    int expiresAt = 0,
   }) async {
     if (!_available) return;
     try {
@@ -76,6 +78,10 @@ class NotificationBridge {
         'sender': sender,
         'body': body,
         'date': date,
+        // When the message carries a live code, native adds a "Copy code"
+        // action straight to the notification.
+        if (code.isNotEmpty) 'code': code,
+        if (code.isNotEmpty && expiresAt > 0) 'expiresAt': expiresAt,
       });
     } on MissingPluginException {
       _available = false;
@@ -93,6 +99,8 @@ class NotificationBridge {
     required String title,
     required String body,
     String channel = 'smsgrid_otp',
+    String code = '',
+    int expiresAt = 0,
   }) async {
     if (!_available) return;
     try {
@@ -101,6 +109,10 @@ class NotificationBridge {
         'title': title,
         'body': body,
         'channel': channel,
+        // `code` powers the notification's Copy code action; `expiresAt` lets
+        // the card dismiss itself when the code is no longer valid.
+        if (code.isNotEmpty) 'code': code,
+        if (expiresAt > 0) 'expiresAt': expiresAt,
       });
     } on MissingPluginException {
       _available = false;

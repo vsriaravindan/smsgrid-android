@@ -11,12 +11,14 @@ import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** One scheduled reminder. */
+/** One scheduled reminder. [code]/[expiresAt] are set for one-time-code alerts. */
 data class ReminderAlarm(
     val id: Int,
     val at: Long,
     val title: String,
     val body: String,
+    val code: String = "",
+    val expiresAt: Long = 0L,
 )
 
 /**
@@ -60,16 +62,31 @@ object ReminderScheduler {
     }
 
     /// Post a notification immediately (used for arriving OTPs).
+    /// [code] adds the "Copy code" action; [expiresAt] lets the code card remove
+    /// itself from the shade once the code is dead.
     fun showNow(
         context: Context,
         id: Int,
         title: String,
         body: String,
         channelId: String,
+        code: String = "",
+        expiresAt: Long = 0L,
     ) {
         ensureChannel(context)
         ensureOtpChannel(context)
-        notify(context, ReminderAlarm(id = id, at = System.currentTimeMillis(), title = title, body = body), channelId)
+        notify(
+            context,
+            ReminderAlarm(
+                id = id,
+                at = System.currentTimeMillis(),
+                title = title,
+                body = body,
+                code = code,
+                expiresAt = expiresAt,
+            ),
+            channelId,
+        )
     }
 
     fun ensureChannel(context: Context) {
@@ -205,6 +222,17 @@ object ReminderScheduler {
                 actionIntent(context, alarm, ReminderActionReceiver.ACTION_SNOOZE, 2),
             )
         }
+        val isOtp = channelId == OTP_CHANNEL_ID
+        if (isOtp) {
+            // Copy straight from the shade: the whole point of a code alert is
+            // that the owner never has to open anything to use it.
+            Notifier.actionCopyCode(context, builder, context, alarm.id, alarm.code, alarm.expiresAt)
+            if (alarm.code.isNotBlank()) {
+                builder.setStyle(Notification.BigTextStyle().bigText(alarm.body))
+            }
+        } else if (alarm.body.length > 90) {
+            builder.setStyle(Notification.BigTextStyle().bigText(alarm.body))
+        }
         builder
             .setContentTitle(alarm.title)
             .setContentText(alarm.body)
@@ -214,12 +242,26 @@ object ReminderScheduler {
             // sent); everything else — bills, tickets, parcels — gets its own
             // bell, so a reminder is distinguishable from a new message.
             .setSmallIcon(
-                if (channelId == OTP_CHANNEL_ID) R.drawable.ic_stat_message
+                if (isOtp) R.drawable.ic_stat_message
                 else R.drawable.ic_stat_reminder,
             )
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
             .setWhen(alarm.at)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setCategory(if (isOtp) Notification.CATEGORY_MESSAGE else Notification.CATEGORY_REMINDER)
+        if (isOtp) {
+            builder.setColor(android.graphics.Color.parseColor("#56E1E6"))
+            builder.setPriority(Notification.PRIORITY_HIGH)
+            // A dead code is noise: drop the card from the shade when it expires.
+            if (alarm.expiresAt > System.currentTimeMillis() &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            ) {
+                builder.setTimeoutAfter(
+                    (alarm.expiresAt - System.currentTimeMillis()).coerceAtLeast(1000L)
+                )
+            }
+        }
         manager.notify(alarm.id, builder.build())
     }
 
@@ -270,6 +312,8 @@ object ReminderScheduler {
                     at = item.optLong("at"),
                     title = item.optString("title"),
                     body = item.optString("body"),
+                    code = item.optString("code"),
+                    expiresAt = item.optLong("expiresAt"),
                 )
             }
         } catch (_: Exception) {
@@ -286,6 +330,8 @@ object ReminderScheduler {
                     .put("at", alarm.at)
                     .put("title", alarm.title)
                     .put("body", alarm.body)
+                    .put("code", alarm.code)
+                    .put("expiresAt", alarm.expiresAt)
             )
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

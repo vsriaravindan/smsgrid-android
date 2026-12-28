@@ -105,6 +105,9 @@ void main() {
         reason: 'the code expiring soonest is the one worth announcing');
     expect(first['title'], 'Code from VM-HDFCBK');
     expect(first['channel'], 'smsgrid_otp');
+    expect(first['code'], '482913',
+        reason: 'native needs the bare code for the notification Copy action');
+    expect(first['expiresAt'], isA<int>());
 
     state.dispose();
   });

@@ -21,12 +21,21 @@ import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:permission_handler/permission_handler.dart';
 
 import 'src/app_state.dart';
+// Imported for its @pragma('vm:entry-point') backgroundMain: without the import
+// the headless SMS entry point is not compiled into the release snapshot, so the
+// receiver's engine could not find it and background SMS produced no alert.
+import 'src/background.dart' as background;
 import 'src/ui/design.dart';
 import 'src/ui/role_warning.dart';
 import 'src/ui/shell.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // Never taken at runtime; it exists so the AOT compiler sees the background
+  // entry point as referenced from main as well as through its vm pragma.
+  if (const bool.fromEnvironment('smsgrid.unreachable')) {
+    background.backgroundMain();
+  }
   runApp(const SmsGridApp());
 }
 
