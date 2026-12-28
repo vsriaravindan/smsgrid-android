@@ -1,0 +1,197 @@
+/// Pure Tracker logic: subscription detection, payday, safe-to-spend, trip alarms.
+library;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:smsgrid/src/core/tracker.dart';
+
+int _at(int y, int m, int d, [int h = 10]) =>
+    DateTime(y, m, d, h).millisecondsSinceEpoch;
+
+Map<String, Object?> _spend(String merchant, double amount, int at,
+        {String category = 'entertainment', int? messageId}) =>
+    <String, Object?>{
+      'merchant': merchant,
+      'amount': amount,
+      'occurred_at': at,
+      'category': category,
+      'message_id_ref': messageId,
+    };
+
+void main() {
+  group('detectSubscriptions', () {
+    final int now = _at(2026, 12, 28);
+
+    test('three consistent monthly charges make a monthly subscription', () {
+      final List<Subscription> subs = detectSubscriptions(
+        <Map<String, Object?>>[
+          _spend('Netflix', 649, _at(2026, 10, 26), messageId: 1),
+          _spend('Netflix', 649, _at(2026, 11, 25), messageId: 2),
+          _spend('Netflix', 649, _at(2026, 12, 25), messageId: 3),
+        ],
+        nowMs: now,
+      );
+      expect(subs, hasLength(1));
+      final Subscription s = subs.single;
+      expect(s.key, 'netflix');
+      expect(s.amount, 649);
+      expect(s.cycle, BillingCycle.monthly);
+      expect(s.count, 3);
+      expect(s.nextAt, closeTo(_at(2027, 1, 24), 2 * kTrackerDayMs));
+      expect(s.monthlyEquivalent, closeTo(649, 0.01));
+      expect(s.messageId, 3);
+    });
+
+    test('same merchant with different amounts is not a subscription', () {
+      expect(
+        detectSubscriptions(<Map<String, Object?>>[
+          _spend('Amazon', 499, _at(2026, 10, 20)),
+          _spend('Amazon', 899, _at(2026, 11, 20)),
+          _spend('Amazon', 1299, _at(2026, 12, 20)),
+        ], nowMs: now),
+        isEmpty,
+      );
+    });
+
+    test('a yearly premium is detected with its monthly equivalent', () {
+      final List<Subscription> subs = detectSubscriptions(
+        <Map<String, Object?>>[
+          _spend('LIC Premium', 12000, _at(2025, 12, 1), category: 'insurance'),
+          _spend('LIC Premium', 12000, _at(2026, 12, 1), category: 'insurance'),
+        ],
+        nowMs: now,
+      );
+      expect(subs, hasLength(1));
+      expect(subs.single.cycle, BillingCycle.yearly);
+      expect(subs.single.monthlyEquivalent, closeTo(1000, 0.01));
+    });
+
+    test('duplicate same-day alerts collapse instead of faking a cycle', () {
+      final List<Subscription> subs = detectSubscriptions(
+        <Map<String, Object?>>[
+          _spend('Spotify', 119, _at(2026, 11, 28)),
+          _spend('Spotify', 119, _at(2026, 11, 28, 11)),
+          _spend('Spotify', 119, _at(2026, 12, 28)),
+        ],
+        nowMs: now,
+      );
+      expect(subs, hasLength(1));
+      expect(subs.single.count, 2);
+    });
+
+    test('ignored merchants are removed', () {
+      expect(
+        detectSubscriptions(
+          <Map<String, Object?>>[
+            _spend('Netflix', 649, _at(2026, 11, 25)),
+            _spend('Netflix', 649, _at(2026, 12, 25)),
+          ],
+          nowMs: now,
+          ignored: <String>{'netflix'},
+        ),
+        isEmpty,
+      );
+    });
+
+    test('a subscription whose expected charge is long past is dropped', () {
+      expect(
+        detectSubscriptions(<Map<String, Object?>>[
+          _spend('Old Gym', 1000, _at(2026, 8, 1)),
+          _spend('Old Gym', 1000, _at(2026, 9, 1)),
+        ], nowMs: now),
+        isEmpty,
+      );
+    });
+  });
+
+  group('detectPayday', () {
+    test('two salary credits on the 1st put payday on the next 1st', () {
+      final Payday p = detectPayday(
+        <Map<String, Object?>>[
+          <String, Object?>{'amount': 50000, 'occurred_at': _at(2026, 11, 1, 9), 'body': 'Salary credited by NEFT'},
+          <String, Object?>{'amount': 50000, 'occurred_at': _at(2026, 12, 1, 9), 'body': 'salary credited by NEFT'},
+          <String, Object?>{'amount': 500, 'occurred_at': _at(2026, 12, 10, 9), 'body': 'cashback credited'},
+        ],
+        nowMs: _at(2026, 12, 28),
+      );
+      expect(p.detected, isTrue);
+      expect(p.dayOfMonth, 1);
+      expect(p.expectedAmount, 50000);
+      expect(p.nextAt, _at(2027, 1, 1, 0));
+    });
+
+    test('no salary means month end fallback', () {
+      final Payday p = detectPayday(
+        <Map<String, Object?>>[
+          <String, Object?>{'amount': 500, 'occurred_at': _at(2026, 12, 10), 'body': 'cashback credited'},
+        ],
+        nowMs: _at(2026, 12, 28),
+      );
+      expect(p.detected, isFalse);
+      expect(p.nextAt, _at(2027, 1, 1, 0));
+      expect(p.expectedAmount, 0);
+    });
+  });
+
+  test('safeToSpend reserves bills and subscriptions due before payday only',
+      () {
+    final int now = _at(2026, 12, 28);
+    final Payday payday = Payday(
+      nextAt: _at(2027, 1, 1, 0),
+      dayOfMonth: 1,
+      expectedAmount: 50000,
+      detected: true,
+    );
+    final List<Map<String, Object?>> reminders = <Map<String, Object?>>[
+      <String, Object?>{'kind': 'bill', 'status': 'pending', 'amount': 5000, 'due_at': _at(2026, 12, 30)},
+      <String, Object?>{'kind': 'bill', 'status': 'pending', 'amount': 1000, 'due_at': _at(2027, 1, 5)},
+      <String, Object?>{'kind': 'bill', 'status': 'done', 'amount': 999, 'due_at': _at(2026, 12, 29)},
+      <String, Object?>{'kind': 'travel', 'status': 'pending', 'amount': 2000, 'due_at': _at(2026, 12, 30)},
+    ];
+    final List<Subscription> subs = <Subscription>[
+      const Subscription(
+        key: 'netflix', merchant: 'Netflix', amount: 500, cycle: BillingCycle.monthly,
+        count: 2, lastAt: 0, nextAt: 0, category: '', messageId: null,
+      ),
+      const Subscription(
+        key: 'gym', merchant: 'Gym', amount: 300, cycle: BillingCycle.monthly,
+        count: 2, lastAt: 0, nextAt: 0, category: '', messageId: null,
+      ),
+    ];
+    final List<Subscription> live = <Subscription>[
+      Subscription(
+        key: subs[0].key, merchant: subs[0].merchant, amount: 500,
+        cycle: BillingCycle.monthly, count: 2, lastAt: _at(2026, 12, 2),
+        nextAt: _at(2026, 12, 31), category: '', messageId: null,
+      ),
+      Subscription(
+        key: subs[1].key, merchant: subs[1].merchant, amount: 300,
+        cycle: BillingCycle.monthly, count: 2, lastAt: _at(2026, 12, 5),
+        nextAt: _at(2027, 1, 3), category: '', messageId: null,
+      ),
+    ];
+    final SafeToSpend s = safeToSpend(
+      balance: 20000,
+      reminders: reminders,
+      subscriptions: live,
+      payday: payday,
+      nowMs: now,
+    );
+    expect(s.billsTotal, 5000);
+    expect(s.billCount, 1);
+    expect(s.subsTotal, 500);
+    expect(s.subCount, 1);
+    expect(s.reserved, 5500);
+    expect(s.spendable, 14500);
+    expect(s.daysLeft, 4);
+    expect(s.perDay, closeTo(14500 / 4, 0.001));
+    expect(s.tight, isFalse);
+  });
+
+  test('trip alarm helpers', () {
+    expect(tripLeadLabel(60), '1 hour before');
+    expect(tripLeadLabel(180), '3 hours before');
+    expect(tripLeadLabel(1440), '1 day before');
+    expect(kTripLeadChoices, containsAll(<int>[60, 180, 360, 1440]));
+    expect(tripAlarmAt(100000000, 180), 100000000 - 180 * 60000);
+  });
+}

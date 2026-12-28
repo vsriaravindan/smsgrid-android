@@ -87,7 +87,7 @@ class _AppShellState extends State<AppShell> {
       Icons.account_balance_wallet_outlined,
       Icons.account_balance_wallet_rounded,
     ),
-    _Dest('Due', Icons.event_note_outlined, Icons.event_note_rounded),
+    _Dest('Tracker', Icons.track_changes_outlined, Icons.track_changes_rounded),
     // A mechanical gear rather than the stock sliders: settings reads as
     // engineering, which is what this app is.
     _Dest('Settings', Icons.settings_outlined, Icons.settings_rounded),

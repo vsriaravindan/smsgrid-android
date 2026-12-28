@@ -3261,6 +3261,43 @@ class Store {
     await _db.delete('reminders', where: 'id = ?', whereArgs: <Object?>[id]);
   }
 
+  /// Spend rows read by the subscription detector.
+  ///
+  /// One row per spend, joined to its message so the latest charge can open the
+  /// SMS it came from. Card purchases are included: a subscription charged to a
+  /// credit card is still a commitment. `_kTxnLive` and the live-message filter
+  /// keep excluded rows and hidden messages out, as everywhere else.
+  Future<List<Map<String, Object?>>> subscriptionCandidates() async {
+    return _db.rawQuery('''
+      SELECT t.id, t.merchant, t.amount, t.category, t.occurred_at,
+             t.bank, t.account,
+             m.id AS message_id_ref, m.sender AS sender, m.body AS body,
+             m.received_at AS received_at, m.category AS message_category,
+             m.thread_id AS thread_id
+        FROM transactions t
+        JOIN messages m ON m.id = t.message_id
+       WHERE t.kind = 'spend' AND COALESCE(t.excluded, 0) = 0
+         AND t.amount > 0 AND t.occurred_at IS NOT NULL
+         AND ${_Live.whereOn('m')}
+       ORDER BY t.occurred_at ASC, t.id ASC
+    ''');
+  }
+
+  /// Credit rows read by the payday detector: real income, not card payments
+  /// or internal wallet loads. Joined for the message body ("Salary credited").
+  Future<List<Map<String, Object?>>> incomeCandidates() async {
+    return _db.rawQuery('''
+      SELECT t.id, t.amount, t.occurred_at, t.kind, t.direction,
+             t.raw AS raw, m.body AS body
+        FROM transactions t
+        JOIN messages m ON m.id = t.message_id
+       WHERE t.direction = 'credit' AND t.kind = 'income'
+         AND COALESCE(t.excluded, 0) = 0 AND t.occurred_at IS NOT NULL
+         AND ${_Live.whereOn('m')}
+       ORDER BY t.occurred_at ASC, t.id ASC
+    ''');
+  }
+
   Future<List<Map<String, Object?>>> reminders({
     bool pendingOnly = true,
     String? kind,

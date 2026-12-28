@@ -266,16 +266,18 @@ void main() {
       (WidgetTester tester) async {
     await openDue(tester);
 
-    // Front: the bill due in two days and the train, never the late HDFC bill.
+    // Bills front: the bill due in two days, never the late HDFC bill. The
+    // train moved to its own Trips tab, so it is not in the Bills list at all.
     expect(find.textContaining('SBI payment'), findsOneWidget);
-    expect(find.text('Train · PNR 4512879032'), findsOneWidget);
+    expect(find.textContaining('Train · PNR'), findsNothing,
+        reason: 'travel reminders belong to the Trips tab now');
     expect(find.textContaining('HDFC Bank payment'), findsNothing,
         reason: 'an overdue bill is still drawn on the front strip');
     expect(find.text('Current'), findsOneWidget);
     expect(find.text('Overdue'), findsOneWidget);
 
     final String captionBefore = drawnText(tester)
-        .firstWhere((String s) => s.startsWith('3 items') || s.contains('items'));
+        .firstWhere((String s) => s.startsWith('2 items') || s.contains('items'));
 
     // Overdue: the late bill, and only it.
     await tester.tap(find.text('Overdue'));
@@ -290,12 +292,18 @@ void main() {
 
     // The header count is the same truth from both halves.
     final String captionAfter = drawnText(tester)
-        .firstWhere((String s) => s.startsWith('3 items') || s.contains('items'));
+        .firstWhere((String s) => s.startsWith('2 items') || s.contains('items'));
     expect(captionAfter, captionBefore,
         reason: 'the summary count changed with the strip: it must describe all work, '
             'not just the strip on screen');
-    expect(captionBefore, contains('3 items'),
-        reason: 'the caption is not counting the seeded reminders');
+    expect(captionBefore, contains('2 items'),
+        reason: 'the caption is not counting the seeded bills');
+
+    // The train is on the Trips tab with its PNR and a departure alarm.
+    await tester.tap(find.text('Trips'));
+    await settle(tester, frames: 4);
+    expect(find.textContaining('Train · PNR 4512879032'), findsOneWidget);
+    expect(find.text('DEPARTURE ALARM'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 50));
@@ -347,12 +355,15 @@ void main() {
     expect(text.any((String s) => s.contains('₹12,480')), isTrue,
         reason: 'the bill amount is not on the row');
 
-    // The ticket: its PNR, from the message body, on the row itself.
+    // The ticket's PNR lives on its Trips card now.
+    await tester.tap(find.text('Trips'));
+    await settle(tester, frames: 4);
     expect(
-      text.any((String s) => s.contains('PNR 4512879032')),
+      drawnText(tester).any((String s) => s.contains('PNR 4512879032')),
       isTrue,
-      reason: 'the ticket row does not show the PNR: two trains are indistinguishable',
+      reason: 'the trip card does not show the PNR: two trains are indistinguishable',
     );
+    expect(find.text('DEPARTURE ALARM'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 50));
