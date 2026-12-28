@@ -54,6 +54,9 @@ const String kLastBackupKey = 'last_backup_at';
 /// Persisted key for hiding every figure at a glance.
 const String kHideNumbersKey = 'hide_numbers';
 
+/// Persisted key for the Jio Daily Data strip in the inbox.
+const String kJioBannerKey = 'jio_banner_enabled';
+
 /// Persisted key for the fingerprint gate on balances.
 const String kBiometricKey = 'biometric_balance_lock';
 
@@ -289,6 +292,7 @@ class AppState extends ChangeNotifier {
     // A lock that cannot be satisfied would hide the balance forever, so it is
     // switched off when the device has no enrolled fingerprint.
     hideNumbers = (await store.getSetting(kHideNumbersKey)) == '1';
+    jioBannerEnabled = (await store.getSetting(kJioBannerKey)) != 'false';
     await _loadNotifiedCodes();
     await checkBiometrics();
   }
@@ -405,6 +409,18 @@ class AppState extends ChangeNotifier {
     hideNumbers = !hideNumbers;
     await store.setSetting(kHideNumbersKey, hideNumbers ? '1' : '0');
     notifyListeners();
+  }
+
+  /// Whether the Jio Daily Data strip is shown at the top of the inbox.
+  /// Only the strip's visibility changes; Jio messages and their history stay
+  /// in the app either way, so turning it back on loses nothing.
+  bool jioBannerEnabled = true;
+
+  Future<void> setJioBannerEnabled(bool value) async {
+    if (jioBannerEnabled == value) return;
+    jioBannerEnabled = value;
+    notifyListeners();
+    await store.setSetting(kJioBannerKey, value ? 'true' : 'false');
   }
 
   Future<void> setBiometricLock(bool value) async {

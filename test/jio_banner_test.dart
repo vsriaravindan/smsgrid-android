@@ -152,4 +152,56 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 50));
   });
+
+  testWidgets('the Jio banner setting hides the strip and persists', (
+    WidgetTester tester,
+  ) async {
+    late AppState state;
+    late Store store;
+    await tester.runAsync(() async {
+      final Directory dir = await Directory.systemTemp.createTemp('jio_toggle');
+      addTearDown(() => dir.delete(recursive: true));
+      store = await Store.open(path: '${dir.path}/j.db');
+      addTearDown(store.close);
+      final RulesEngine engine =
+          RulesEngine.fromJsonString(File('assets/rules.json').readAsStringSync());
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      await store.ingest(
+        externalId: 'jio_50',
+        sender: 'JT-JioPay-S',
+        body: 'Data usage Alert!\n50% of your daily data used as of 03-Jun-26 15:10\n'
+            'Jio Number: 8610097064\nDaily Quota: 2.50 GB',
+        receivedAt: now - 60000,
+        engine: engine,
+      );
+      state = AppState(store: store, engine: engine);
+      expect(state.jioBannerEnabled, isTrue);
+      await state.setJioBannerEnabled(false);
+    });
+
+    expect(await tester.runAsync(() => store.getSetting(kJioBannerKey)), 'false');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: themeFor(Skin.darkSkin),
+        home: SkinScope(skin: Skin.darkSkin, child: InboxScreen(state: state)),
+      ),
+    );
+    for (int i = 0; i < 8; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+    expect(find.text('JIO DAILY DATA'), findsNothing,
+        reason: 'the setting must hide the Jio strip');
+    expect(find.text('No alert today'), findsNothing);
+
+    await tester.runAsync(() => state.setJioBannerEnabled(true));
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(find.text('JIO DAILY DATA'), findsOneWidget,
+        reason: 'turning it back on shows the strip again without a reload');
+    expect(await tester.runAsync(() => store.getSetting(kJioBannerKey)), 'true');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 50));
+  });
 }

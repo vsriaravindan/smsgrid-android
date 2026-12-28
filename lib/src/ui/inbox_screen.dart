@@ -835,7 +835,9 @@ class _InboxScreenState extends State<InboxScreen> {
                             : null,
                       )
                     : _MessageList(
-                        leading: _jio.hasData && !_selecting
+                        leading: _jio.hasData &&
+                                widget.state.jioBannerEnabled &&
+                                !_selecting
                             ? Padding(
                                 padding: const EdgeInsets.only(top: 2, bottom: 4),
                                 child: _JioDataBanner(summary: _jio, skin: skin),

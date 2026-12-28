@@ -321,6 +321,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                   ),
                 ),
+                const SizedBox(height: 10),
+                Glass(
+                  padding: const EdgeInsets.all(4),
+                  child: SwitchListTile(
+                    value: state.jioBannerEnabled,
+                    onChanged: state.setJioBannerEnabled,
+                    activeThumbColor:
+                        skin.dark ? const Color(0xFF04131A) : Colors.white,
+                    activeTrackColor: skin.accent,
+                    secondary: Icon(Icons.signal_cellular_alt_rounded,
+                        size: 18, color: skin.textDim),
+                    title: Text('Jio Daily Data banner',
+                        style: Typo.body(skin.text, size: 13.5,
+                            weight: FontWeight.w500)),
+                    subtitle: Text(
+                      'Show the Jio data strip at the top of the inbox. Turning '
+                      'it off only hides the strip — messages and history remain.',
+                      style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                    ),
+                  ),
+                ),
                 const SizedBox(height: 18),
                 const SectionHeader(
                   title: 'Messages',
