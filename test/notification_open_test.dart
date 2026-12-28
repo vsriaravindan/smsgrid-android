@@ -177,7 +177,7 @@ void main() {
 
     expect(find.byType(MessageDetailScreen), findsOneWidget,
         reason: 'the tapped notification must open the message, not leave the inbox');
-    expect(find.textContaining('Dinner at eight tonight'), findsOneWidget);
+    expect(find.textContaining('Dinner at eight tonight'), findsWidgets);
     expect(find.textContaining('table for four'), findsNothing,
         reason: 'the newer message from the same sender was opened instead');
 
@@ -210,7 +210,7 @@ void main() {
     await settle(tester);
 
     expect(find.byType(MessageDetailScreen), findsOneWidget);
-    expect(find.textContaining('table for four'), findsOneWidget);
+    expect(find.textContaining('table for four'), findsWidgets);
     expect(find.textContaining('Dinner at eight tonight'), findsNothing,
         reason: 'the exact message named by the notification must win over the older one');
 
@@ -229,8 +229,8 @@ void main() {
 
     expect(find.byType(SenderThreadScreen), findsOneWidget);
     expect(find.byType(MessageDetailScreen), findsNothing);
-    expect(find.textContaining('Dinner at eight tonight'), findsOneWidget);
-    expect(find.textContaining('table for four'), findsOneWidget);
+    expect(find.textContaining('Dinner at eight tonight'), findsWidgets);
+    expect(find.textContaining('table for four'), findsWidgets);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 50));

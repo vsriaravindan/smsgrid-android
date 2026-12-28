@@ -105,9 +105,13 @@ class _SmsGridAppState extends State<SmsGridApp> with WidgetsBindingObserver {
     try {
       final PermissionStatus status = await Permission.sms.status;
       if (status.isGranted) {
-        await _state.syncInbox();
-        await _state.checkNotificationOpen();
+        // Paint the stored inbox first: the sweep runs underneath and the list
+        // reloads itself when new messages land (dataVersion). Awaiting the
+        // sweep here kept every launch on the loading screen for the length of
+        // the ContentResolver read.
         _state.startWatching();
+        unawaited(_state.checkNotificationOpen());
+        unawaited(_state.syncInbox());
       } else if (!status.isPermanentlyDenied) {
         _state.showPermissionGate();
       }
@@ -213,17 +217,11 @@ class _Splash extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Container(
-                width: 64,
-                height: 64,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(19),
-                  gradient: skin.accentSweep,
-                  boxShadow: <BoxShadow>[
-                    BoxShadow(color: skin.accent.withValues(alpha: 0.35), blurRadius: 34),
-                  ],
-                ),
-                child: const Icon(Icons.grid_view_rounded, color: Color(0xFF04060A), size: 30),
+              Image.asset(
+                'assets/logo_mark.png',
+                width: 96,
+                height: 96,
+                filterQuality: FilterQuality.medium,
               ),
               const SizedBox(height: 20),
               Text('SMSGrid', style: Typo.hero(skin.text, size: 24)),

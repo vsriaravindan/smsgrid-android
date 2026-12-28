@@ -2427,6 +2427,20 @@ class Store {
     return rows.isEmpty ? null : rows.first['value'] as String?;
   }
 
+  /// Every setting in one query, for boot.
+  ///
+  /// Reading the eight boot preferences one by one was eight sequential
+  /// round trips across the platform channel before the first frame could be
+  /// drawn. The settings table holds a handful of rows; one read is cheaper than
+  /// one round trip.
+  Future<Map<String, String>> allSettings() async {
+    final List<Map<String, Object?>> rows = await _db.query('settings');
+    return <String, String>{
+      for (final Map<String, Object?> row in rows)
+        '${row['key']}': '${row['value'] ?? ''}',
+    };
+  }
+
   Future<void> setSetting(String key, String value) async {
     await _db.insert('settings', <String, Object?>{
       'key': key,
@@ -2457,6 +2471,26 @@ class Store {
     final int now = DateTime.now().millisecondsSinceEpoch;
     lastIngestFailures.clear();
     return _db.transaction<int>((sql.Transaction txn) async {
+      // Which external ids in this batch already exist, in chunks of 400 — one
+      // query per chunk instead of a lookup per record. A 24-hour full sweep of
+      // a 3,000-message inbox is nearly all existing rows, and 3,000 queries
+      // inside one transaction is what made that sweep hold the database busy
+      // for seconds and starve the inbox's first load behind it.
+      final Set<String> knownExternal = <String>{};
+      for (int i = 0; i < records.length; i += 400) {
+        final List<String> chunk = <String>[
+          for (int j = i; j < records.length && j < i + 400; j++) records[j].externalId,
+        ];
+        if (chunk.isEmpty) continue;
+        final String marks = List<String>.filled(chunk.length, '?').join(',');
+        final List<Map<String, Object?>> knownRows = await txn.rawQuery(
+          'SELECT external_id FROM messages WHERE external_id IN ($marks)',
+          chunk,
+        );
+        for (final Map<String, Object?> row in knownRows) {
+          knownExternal.add('${row['external_id']}');
+        }
+      }
       int inserted = 0;
       for (final SmsRecord record in records) {
         // A sent-folder copy of a message the owner just sent through SMSGrid
@@ -2496,12 +2530,19 @@ class Store {
                 where: 'id = ?',
                 whereArgs: <Object?>[localId],
               );
+              knownExternal.add(record.externalId);
             } else {
               await txn.delete('messages', where: 'id = ?', whereArgs: <Object?>[localId]);
             }
             continue;
           }
         }
+
+        // Already stored under this platform id: skip without another query.
+        // Anything not in this set still goes through the content check below,
+        // because the live receiver names an SMS by sender+time where the
+        // provider sweep names it by platform id.
+        if (knownExternal.contains(record.externalId)) continue;
 
         // Two dedupe keys on purpose.
         //
@@ -2534,6 +2575,7 @@ class Store {
         try {
           if (await _ingestInTxn(txn, record, engine, userRules, now)) {
             inserted++;
+            knownExternal.add(record.externalId);
           }
           await txn.execute('RELEASE sgrid_record');
         } catch (error) {

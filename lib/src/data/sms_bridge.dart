@@ -177,11 +177,26 @@ class SmsBridge {
   ///
   /// [since] limits to messages received after that epoch-ms instant, which is
   /// how a repeat sync avoids re-reading the whole inbox.
-  Future<List<DeviceSms>> readInbox({int limit = 2000, int? since}) async {
+  ///
+  /// [beforeDate] + [beforeId] are a keyset cursor for the next older page:
+  /// "(date, _id) strictly before" the last row of the previous page. A mailbox
+  /// larger than one page is swept in pages instead of silently capping at
+  /// [limit] and never finishing its full sweep.
+  Future<List<DeviceSms>> readInbox({
+    int limit = 2000,
+    int? since,
+    int? beforeDate,
+    String? beforeId,
+  }) async {
     try {
       final List<dynamic>? rows = await _channel.invokeMethod<List<dynamic>>(
         'readInbox',
-        <String, dynamic>{'limit': limit, 'since': ?since},
+        <String, dynamic>{
+          'limit': limit,
+          'since': ?since,
+          'beforeDate': ?beforeDate,
+          'beforeId': ?beforeId,
+        },
       );
       if (rows == null) return const <DeviceSms>[];
       return _decode(rows);
@@ -203,11 +218,21 @@ class SmsBridge {
   /// `MissingPluginException` returns empty for the same reason [drainPending]
   /// does: on a platform without this channel, "nothing sent" is the truth, and a
   /// conversation that cannot be shown as two-sided must still render.
-  Future<List<DeviceSms>> readOutbox({int limit = 500, int? since}) async {
+  Future<List<DeviceSms>> readOutbox({
+    int limit = 500,
+    int? since,
+    int? beforeDate,
+    String? beforeId,
+  }) async {
     try {
       final List<dynamic>? rows = await _channel.invokeMethod<List<dynamic>>(
         'readOutbox',
-        <String, dynamic>{'limit': limit, 'since': ?since},
+        <String, dynamic>{
+          'limit': limit,
+          'since': ?since,
+          'beforeDate': ?beforeDate,
+          'beforeId': ?beforeId,
+        },
       );
       if (rows == null) return const <DeviceSms>[];
       return _decode(rows);

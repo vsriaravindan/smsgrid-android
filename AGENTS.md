@@ -17,7 +17,7 @@ notify. Everything is on-device: no account, no server, no telemetry.
 - Flutter 3.50.2, Dart, **Android only** (no iOS, no web, no desktop target)
 - minSdk 24, target/compileSdk 36
 - Repo: https://github.com/vsriaravindan/smsgrid-android (account `vsriaravindan`)
-- Current version: `1.21.0+38` (set in `pubspec.yaml`; Gradle takes it from there)
+- Current version: `1.22.0+39` (set in `pubspec.yaml`; Gradle takes it from there)
 
 ## Hard rules
 
@@ -52,7 +52,8 @@ export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 flutter analyze                 # must be clean
 flutter test                    # ~900 tests, must all pass
 # Emulator E2E runs in GitHub Actions: .github/workflows/android-e2e.yml
-# Local Kotlin/Robolectric tests:
+# Local Kotlin/Robolectric tests (includes RoleRequestNativeTest: the role prompt
+# must be started with startActivityForResult, or Android silently closes it):
 cd android && ./gradlew :app:testDebugUnitTest
 
 # Screenshots (evidence, not tests — render_screens.dart is deliberately not *_test.dart

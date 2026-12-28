@@ -33,6 +33,29 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.22.0
+
+- **"Set as default SMS app" now opens Android's real SMS chooser.** The role
+  intent was started with plain `startActivity`; AOSP's `RequestRoleActivity`
+  reads the requesting package via `getCallingPackage()`, which is null unless
+  the activity is waiting for a result, so the system screen closed itself
+  immediately and nothing appeared. It is now started with
+  `startActivityForResult` (the same pattern Fossify Messages / Simple SMS use),
+  the result is reported back through `roleRequestReturned`, and the Settings
+  button goes straight to the Android dialog (the MMS warning is already shown
+  above it). Covered by Robolectric tests that fail against the old call.
+- **Fast launches instead of seconds of loading every time.** The once-a-day
+  full inbox sweep could never finish when the inbox held more than 3,000
+  messages: the single read was capped, `length < limit` was never true, the
+  sweep never stamped itself, and so every launch and resume re-read and
+  re-checked thousands of SMS (blocking the inbox's first queries behind one
+  long transaction). The sweep now pages through the whole folder with a
+  `(date, _id)` keyset cursor, stamps itself when complete, and `ingestMany`
+  preloads existing external ids in batches instead of one query per message.
+  Sync no longer blocks the first frame, boot loads all preferences in one
+  query and marks the shell ready before biometric/role checks, the splash
+  uses the new logo mark, and the rules re-sort runs after the first frame.
+
 ## What changed in 1.21.0
 
 - **New launcher icon — the Grid Bubble.** The app icon is now logo #1: a teal chat

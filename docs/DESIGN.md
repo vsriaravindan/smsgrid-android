@@ -46,8 +46,13 @@ Two ingestion entry points matter:
 
 `AppState.syncInbox` always does an incremental ContentResolver sweep from the newest local
 timestamp minus a minute of overlap (ids make re-reading harmless), with a full sweep every
-`kFullSweepEvery` (24h) and on first run. `ingest` is keyed on `external_id` (`sms_<platformId>`),
-so overlapping sources never duplicate a message.
+`kFullSweepEvery` (24h) and on first run. Reads are paged with a `(date, _id)` keyset cursor
+(`SmsQuery.selection`), so an inbox larger than one page is walked to its end, reconciled and
+then stamped as swept — the old single capped read never finished on a 3,000+ message mailbox
+and re-ran the full sweep on every launch instead. `ingestMany` preloads known `external_id`s
+in batches, so a sweep of thousands of already-stored rows costs a handful of queries.
+`ingest` is keyed on `external_id` (`sms_<platformId>`), so overlapping sources never duplicate
+a message.
 
 ## 3. Schema (version 16)
 

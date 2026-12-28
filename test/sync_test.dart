@@ -39,26 +39,60 @@ class FakeSmsBridge extends SmsBridge {
   bool failOutbox = false;
 
   @override
-  Future<List<DeviceSms>> readInbox({int limit = 2000, int? since}) async {
+  Future<List<DeviceSms>> readInbox({
+    int limit = 2000,
+    int? since,
+    int? beforeDate,
+    String? beforeId,
+  }) async {
     if (failReads) throw StateError('provider refused the cursor');
     reads++;
     lastSince = since;
     lastLimit = limit;
-    final List<DeviceSms> filtered = since == null
-        ? <DeviceSms>[...inbox]
-        : inbox.where((DeviceSms m) => m.date > since).toList();
-    filtered.sort((DeviceSms a, DeviceSms b) => b.date.compareTo(a.date));
-    return filtered.take(limit).toList();
+    return _page(inbox, limit: limit, since: since, beforeDate: beforeDate, beforeId: beforeId);
   }
 
   @override
-  Future<List<DeviceSms>> readOutbox({int limit = 500, int? since}) async {
+  Future<List<DeviceSms>> readOutbox({
+    int limit = 500,
+    int? since,
+    int? beforeDate,
+    String? beforeId,
+  }) async {
     if (failOutbox) throw StateError('provider refused the sent folder');
     outboxReads++;
-    final List<DeviceSms> filtered = since == null
-        ? <DeviceSms>[...outbox]
-        : outbox.where((DeviceSms m) => m.date > since).toList();
-    filtered.sort((DeviceSms a, DeviceSms b) => b.date.compareTo(a.date));
+    return _page(outbox, limit: limit, since: since, beforeDate: beforeDate, beforeId: beforeId);
+  }
+
+  /// Mirrors MainActivity.readMessages: date DESC, _id DESC, keyset cursor on
+  /// (date, _id). A fake that ignored the cursor would hide a paging bug.
+  static List<DeviceSms> _page(
+    List<DeviceSms> all, {
+    required int limit,
+    int? since,
+    int? beforeDate,
+    String? beforeId,
+  }) {
+    final int? before = beforeId == null ? null : int.tryParse(beforeId);
+    final List<DeviceSms> filtered = all.where((DeviceSms m) {
+      if (since != null && m.date <= since) return false;
+      if (beforeDate != null) {
+        if (before == null) {
+          if (m.date >= beforeDate) return false;
+        } else {
+          final int id = int.tryParse(m.id) ?? 0;
+          if (!(m.date < beforeDate || (m.date == beforeDate && id < before))) {
+            return false;
+          }
+        }
+      }
+      return true;
+    }).toList()
+      ..sort((DeviceSms a, DeviceSms b) {
+        final int byDate = b.date.compareTo(a.date);
+        if (byDate != 0) return byDate;
+        return (int.tryParse(b.id) ?? 0).compareTo(int.tryParse(a.id) ?? 0);
+      });
     return filtered.take(limit).toList();
   }
 
@@ -70,6 +104,7 @@ class FakeSmsBridge extends SmsBridge {
 }
 
 const int kDay = 86400000;
+const int kHour = 3600000;
 
 DeviceSms sms(String id, String body, int at, {bool read = false}) =>
     DeviceSms(id: id, address: 'VM-HDFCBK', body: body, date: at, read: read);
@@ -223,6 +258,78 @@ void main() {
       await state.syncInbox(full: true, limit: 2);
       expect(await store.messageCount(), 5);
       expect(state.lastRemoved, 0);
+    });
+  });
+
+  group('paged full sweep', () {
+    test('a mailbox larger than one page is fully swept and the sweep is stamped', () async {
+      // The owner's inbox exceeds the old single-read cap. Back then
+      // `length < limit` could never be true, so `last_full_sweep` was never
+      // written and the full sweep ran on EVERY launch and resume — reading and
+      // re-checking thousands of messages each time. The sweep must finish and
+      // record itself, or the 24-hour throttle never starts.
+      final List<DeviceSms> inbox = <DeviceSms>[
+        for (int i = 0; i < 7; i++) sms('${i + 1}', 'Message ${i + 1}', now - i * kDay - kHour),
+      ];
+      final (AppState state, Store store, FakeSmsBridge bridge) = await boot(inbox);
+
+      await state.syncInbox(full: true, pageSize: 3);
+
+      expect(await store.messageCount(), 7, reason: 'every page is read');
+      expect(state.lastRemoved, 0);
+      expect(bridge.reads, greaterThanOrEqualTo(3), reason: 'the inbox was read page by page');
+      expect(await store.getSetting('last_full_sweep'), isNotNull,
+          reason: 'a completed full sweep starts the 24-hour throttle');
+    });
+
+    test('after a paged full sweep the next sweep is incremental, not another full read', () async {
+      final List<DeviceSms> inbox = <DeviceSms>[
+        for (int i = 0; i < 5; i++) sms('${i + 1}', 'Old ${i + 1}', now - i * kDay - kHour),
+      ];
+      final (AppState state, Store store, FakeSmsBridge bridge) = await boot(inbox);
+      await state.syncInbox(full: true, pageSize: 2);
+      expect(await store.messageCount(), 5);
+
+      inbox.add(sms('99', 'Brand new message', now + 1000));
+      bridge.lastSince = null;
+      bridge.reads = 0;
+
+      await state.syncInbox();
+
+      expect(await store.messageCount(), 6);
+      expect(bridge.lastSince, isNotNull,
+          reason: 'the incremental window is used once the sweep is stamped');
+      expect(bridge.lastSince!, greaterThanOrEqualTo(now - 2 * kDay),
+          reason: 'the window starts at the newest stored message, not the epoch');
+      expect(bridge.reads, 1, reason: 'one small page, not the whole inbox again');
+    });
+
+    test('messages sharing a timestamp survive a page boundary', () async {
+      final int at = now - kDay;
+      final List<DeviceSms> inbox = <DeviceSms>[
+        for (int i = 1; i <= 5; i++) sms('$i', 'Same second $i', at),
+      ];
+      final (AppState state, Store store, _) = await boot(inbox);
+
+      await state.syncInbox(full: true, pageSize: 2);
+
+      expect(await store.messageCount(), 5,
+          reason: 'date-only paging would drop rows across the boundary');
+    });
+
+    test('deleted messages are still reconciled after a paged sweep', () async {
+      final List<DeviceSms> inbox = <DeviceSms>[
+        for (int i = 1; i <= 5; i++) sms('$i', 'Message $i', now - i * kDay),
+      ];
+      final (AppState state, Store store, FakeSmsBridge bridge) = await boot(inbox);
+      await state.syncInbox(full: true, pageSize: 2);
+      expect(await store.messageCount(), 5);
+
+      bridge.inbox.removeWhere((DeviceSms m) => m.id == '3');
+      await state.syncInbox(full: true, pageSize: 2);
+
+      expect(await store.messageCount(), 4);
+      expect(state.lastRemoved, 1);
     });
   });
 

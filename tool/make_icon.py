@@ -263,6 +263,16 @@ ADAPTIVE_XML = """<?xml version="1.0" encoding="utf-8"?>
 """
 
 
+def write_mark():
+    """Transparent logo mark for the in-app splash screen (assets/logo_mark.png)."""
+    sprite = adaptive_foreground_sprite()
+    # Square crop around the bubble (tail included) with glow room on every side.
+    box = (512 - 400, 525 - 400, 512 + 400, 525 + 400)
+    out = Path(__file__).resolve().parent.parent / "assets" / "logo_mark.png"
+    sprite.crop(box).resize((256, 256), Image.LANCZOS).save(out, optimize=True)
+    print("wrote splash mark", out)
+
+
 def write_resources():
     sprite = adaptive_foreground_sprite()
     art = legacy_artwork()
@@ -471,5 +481,6 @@ def mono_preview(px, tint):
 
 if __name__ == "__main__":
     write_resources()
+    write_mark()
     if "--preview" in sys.argv:
         preview()

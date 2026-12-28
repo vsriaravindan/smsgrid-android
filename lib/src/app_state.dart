@@ -63,6 +63,10 @@ const String kBiometricKey = 'biometric_balance_lock';
 /// How often a sync re-reads the entire inbox instead of only what is new.
 const Duration kFullSweepEvery = Duration(hours: 24);
 
+/// Rows per provider page while sweeping. Visible for tests that prove the
+/// paging and completion rules with small inboxes.
+const int kSweepPage = 500;
+
 
 // ignore_for_file: prefer_initializing_formals
 class AppState extends ChangeNotifier {
@@ -98,6 +102,13 @@ class AppState extends ChangeNotifier {
   AppPhase phase = AppPhase.loading;
   String? error;
   bool busy = false;
+
+  /// Set by [dispose]; deferred housekeeping can finish after the owner left.
+  bool _disposed = false;
+
+  void _safeNotify() {
+    if (!_disposed) notifyListeners();
+  }
 
   /// Messages ingested in the last sweep, for the "Imported N" hint.
   int lastImported = 0;
@@ -251,54 +262,105 @@ class AppState extends ChangeNotifier {
 
   /// Load preferences, the ruleset and the database. Safe to call repeatedly.
   Future<void> boot() async {
-    if (isReady) return;
+    // `ready` is the flag, not `isReady`: a state handed a store and engine (in
+    // tests, or a restored session) has not run its preferences pass yet.
+    if (phase == AppPhase.ready) return;
     phase = AppPhase.loading;
     notifyListeners();
     try {
       _engine ??= RulesEngine.fromJsonString(await rootBundle.loadString('assets/rules.json'));
       _store ??= await Store.open();
       await _loadPrefs();
-      // When the shipped ruleset changes with a release, the messages already
-      // on the phone keep the category an older build gave them until the
-      // owner finds "Re-run classification" in Settings. Re-sort them once here
-      // so a corpus-audit fix (Indian Bank's header, -P promotions, Jio data
-      // alerts, courier OTPs) reaches the imported history too. Rows the owner
-      // corrected carry confidence 1.0 and are left alone.
-      final String? rulesRev = await store.getSetting(_kRulesRevisionKey);
-      if (rulesRev != kRulesRevision) {
-        await reclassifyAll();
-        await store.setSetting(_kRulesRevisionKey, kRulesRevision);
-      }
-      await refreshCounts();
-      // Message alerts are posted by the native receiver, so the grant has to be
-      // asked for here — not from the bill-reminder path, which returns early
-      // when that toggle is off and would leave alerts silently suppressed.
-      await _ensureNotificationPermission();
-      await _bridge.setNotificationsEnabled(notificationsEnabled);
-      await refreshDefaultSmsApp();
-      phase = AppPhase.ready;
     } catch (e) {
       phase = AppPhase.error;
       error = e.toString();
+      notifyListeners();
+      return;
     }
+    // Rules and preferences are in hand, so the stored inbox can be drawn now.
+    // Nothing below may hold the splash closed for a platform round trip or a
+    // full-table re-sort.
+    phase = AppPhase.ready;
     notifyListeners();
+    // Still awaited before boot returns: the launch flow reads the role right
+    // after boot to decide whether to offer it, and the counts are two cheap
+    // indexed queries the first screen shows beside its heading.
+    try {
+      await refreshCounts();
+    } catch (_) {}
+    // Message alerts are posted by the native receiver, so the grant has to be
+    // asked for here — not from the bill-reminder path, which returns early
+    // when that toggle is off and would leave alerts silently suppressed.
+    try {
+      await _ensureNotificationPermission();
+    } catch (_) {}
+    try {
+      await _bridge.setNotificationsEnabled(notificationsEnabled);
+    } catch (_) {}
+    try {
+      await refreshDefaultSmsApp();
+    } catch (_) {}
+    notifyListeners();
+    unawaited(_afterReady());
+  }
+
+  /// Housekeeping that no first-screen element waits for.
+  ///
+  /// A biometric capability check is a bound IPC to the biometric service and a
+  /// ruleset change re-sorts every stored message in one transaction. Both used
+  /// to sit between the splash and the inbox on every launch that followed an
+  /// update; neither changes what the first frame shows.
+  Future<void> _afterReady() async {
+    try {
+      await checkBiometrics();
+    } catch (_) {
+      biometricsAvailable = false;
+    }
+    try {
+      final String? rulesRev = await store.getSetting(_kRulesRevisionKey);
+      if (rulesRev != kRulesRevision) {
+        // When the shipped ruleset changes with a release, the messages already
+        // on the phone keep the category an older build gave them until the
+        // owner finds "Re-run classification" in Settings. Re-sort them once
+        // here so a corpus-audit fix (Indian Bank's header, -P promotions, Jio
+        // data alerts, courier OTPs) reaches the imported history too. Rows the
+        // owner corrected carry confidence 1.0 and are left alone.
+        final int changed = await reclassifyAll();
+        await store.setSetting(_kRulesRevisionKey, kRulesRevision);
+        if (changed > 0) {
+          dataVersion++;
+          _safeNotify();
+        }
+      }
+    } catch (_) {
+      // The revision is stamped only after a successful pass, so a failed
+      // re-sort retries on the next launch instead of being silently skipped.
+    }
+    _safeNotify();
   }
 
   Future<void> _loadPrefs() async {
-    final String? theme = await store.getSetting(_kThemeKey);
+    // One SELECT for every preference: eight sequential reads were eight round
+    // trips across the platform channel before the first frame.
+    final Map<String, String> prefs = await store.allSettings();
     themeMode = AppThemeMode.values.firstWhere(
-      (AppThemeMode m) => m.name == theme,
+      (AppThemeMode m) => m.name == prefs[_kThemeKey],
       orElse: () => AppThemeMode.dark,
     );
-    notificationsEnabled = (await store.getSetting(_kNotifyKey)) != 'false';
-    lastBackupAt = int.tryParse(await store.getSetting(kLastBackupKey) ?? '');
-    biometricLock = (await store.getSetting(kBiometricKey)) == '1';
+    notificationsEnabled = prefs[_kNotifyKey] != 'false';
+    lastBackupAt = int.tryParse(prefs[kLastBackupKey] ?? '');
+    biometricLock = prefs[kBiometricKey] == '1';
     // A lock that cannot be satisfied would hide the balance forever, so it is
-    // switched off when the device has no enrolled fingerprint.
-    hideNumbers = (await store.getSetting(kHideNumbersKey)) == '1';
-    jioBannerEnabled = (await store.getSetting(kJioBannerKey)) != 'false';
-    await _loadNotifiedCodes();
-    await checkBiometrics();
+    // switched off when the device has no enrolled fingerprint — checked after
+    // the first frame by checkBiometrics.
+    hideNumbers = prefs[kHideNumbersKey] == '1';
+    jioBannerEnabled = prefs[kJioBannerKey] != 'false';
+    _notifiedCodeIds
+      ..clear()
+      ..addAll(<int>[
+        for (final String part in (prefs['notified_codes'] ?? '').split(','))
+          if (int.tryParse(part) case final int id) id,
+      ]);
   }
 
   Future<void> setThemeMode(AppThemeMode mode) async {
@@ -403,6 +465,8 @@ class AppState extends ChangeNotifier {
   Map<String, Object?> roleReport = <String, Object?>{};
 
   Future<void> checkBiometrics() async {
+    final bool hadBiometrics = biometricsAvailable;
+    final bool wasLocked = biometricLock;
     try {
       final LocalAuthentication auth = LocalAuthentication();
       biometricsAvailable =
@@ -414,6 +478,11 @@ class AppState extends ChangeNotifier {
       biometricLock = false;
       balanceUnlocked = true;
       await store.setSetting(kBiometricKey, '0');
+    }
+    // The check now finishes after the first frame, so Settings has to be told
+    // when the answer differs from what it painted with.
+    if (biometricsAvailable != hadBiometrics || biometricLock != wasLocked) {
+      _safeNotify();
     }
   }
 
@@ -771,7 +840,11 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> syncInbox({bool full = false, int limit = 3000}) async {
+  Future<void> syncInbox({
+    bool full = false,
+    int limit = 0,
+    int pageSize = kSweepPage,
+  }) async {
     if (!isReady) await boot();
     if (busy) return;
     busy = true;
@@ -792,7 +865,31 @@ class AppState extends ChangeNotifier {
       // can share a millisecond; `ingest` is keyed on the platform id, so
       // re-reading a handful costs one lookup each and never duplicates a row.
       final int? since = mark == null ? null : mark - 60000;
-      final List<DeviceSms> fromInbox = await _bridge.readInbox(limit: limit, since: since);
+
+      // Read in pages. A single read capped at `limit` meant a mailbox larger
+      // than the page could never report "read everything", so the once-a-day
+      // full sweep never recorded itself and every launch and resume re-read and
+      // re-checked all 3,000+ messages — the seconds-long loading screen on
+      // every open. Paging walks the folder to its end so the sweep completes
+      // and its 24-hour clock actually starts.
+      final ({List<DeviceSms> rows, bool complete}) inboxRead = await _readPages(
+        ({
+          required int limit,
+          int? since,
+          int? beforeDate,
+          String? beforeId,
+        }) =>
+            _bridge.readInbox(
+              limit: limit,
+              since: since,
+              beforeDate: beforeDate,
+              beforeId: beforeId,
+            ),
+        since: since,
+        limit: limit,
+        pageSize: pageSize,
+      );
+      final List<DeviceSms> fromInbox = inboxRead.rows;
 
       // The sent folder, read with the same window. A one-sided conversation —
       // the owner replying and getting no answer — used to look like the other
@@ -808,7 +905,24 @@ class AppState extends ChangeNotifier {
       // outbound this sweep".
       List<DeviceSms> fromOutbox = const <DeviceSms>[];
       try {
-        fromOutbox = await _bridge.readOutbox(limit: limit, since: since);
+        fromOutbox = (await _readPages(
+          ({
+            required int limit,
+            int? since,
+            int? beforeDate,
+            String? beforeId,
+          }) =>
+              _bridge.readOutbox(
+                limit: limit,
+                since: since,
+                beforeDate: beforeDate,
+                beforeId: beforeId,
+              ),
+          since: since,
+          limit: limit,
+          pageSize: pageSize,
+        ))
+            .rows;
       } catch (_) {
         // Permission is reported by the inbox read above; anything else here is
         // transient and the next sweep picks it up.
@@ -843,10 +957,9 @@ class AppState extends ChangeNotifier {
       );
       lastRemoved = 0;
 
-      // Reconcile only when this read saw the whole inbox. Reconciling against a
-      // partial page would mark every message outside the page as deleted.
-      final bool readEverything = since == null && fromInbox.length < limit;
-      if (readEverything) {
+      // Reconcile only when this read walked the whole inbox. Reconciling against
+      // a partial page would mark every message outside the page as deleted.
+      if (since == null && inboxRead.complete) {
         lastRemoved = await store.reconcileDeviceMessages(
           <String>{for (final DeviceSms sms in fromInbox) 'sms_${sms.id}'},
         );
@@ -899,6 +1012,56 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Read one provider folder newest-first until it is exhausted, or until
+  /// [limit] rows have been read when a non-zero [limit] caps the sweep.
+  ///
+  /// [complete] is true only when the provider was walked to its end; a capped
+  /// or cursor-ignoring provider reports false so nothing reconciles against a
+  /// partial view. Paging is keyset on `(date, _id)` so rows that share a
+  /// timestamp cannot fall between two pages.
+  Future<({List<DeviceSms> rows, bool complete})> _readPages(
+    Future<List<DeviceSms>> Function({
+      required int limit,
+      int? since,
+      int? beforeDate,
+      String? beforeId,
+    }) read, {
+    int? since,
+    int limit = 0,
+    int pageSize = kSweepPage,
+  }) async {
+    final List<DeviceSms> rows = <DeviceSms>[];
+    int? beforeDate;
+    String? beforeId;
+    while (true) {
+      int want = pageSize;
+      if (limit > 0) {
+        final int left = limit - rows.length;
+        if (left <= 0) return (rows: rows, complete: false);
+        if (want > left) want = left;
+      }
+      final List<DeviceSms> page = await read(
+        limit: want,
+        since: since,
+        beforeDate: beforeDate,
+        beforeId: beforeId,
+      );
+      rows.addAll(page);
+      if (page.length < want) return (rows: rows, complete: true);
+      // An incremental read stops once the page has reached back past its
+      // window; anything older than `since` is outside what it asked for.
+      if (since != null && page.last.date <= since) return (rows: rows, complete: true);
+      final DeviceSms last = page.last;
+      if (beforeDate == last.date && beforeId == last.id) {
+        // A provider that ignores the cursor: stop rather than loop forever.
+        return (rows: rows, complete: false);
+      }
+      beforeDate = last.date;
+      beforeId = last.id;
+      if (limit > 0 && rows.length >= limit) return (rows: rows, complete: false);
+    }
+  }
+
   Future<bool> _fullSweepDue() async {
     final String? raw = await store.getSetting(_kFullSweepKey);
     final int? last = int.tryParse(raw ?? '');
@@ -946,7 +1109,7 @@ class AppState extends ChangeNotifier {
     });
     if (changed > 0) {
       await refreshCounts();
-      notifyListeners();
+      _safeNotify();
     }
     return changed;
   }
@@ -1112,7 +1275,7 @@ class AppState extends ChangeNotifier {
   Future<void> refreshCounts() async {
     localCount = await store.messageCount();
     unreadCount = await store.unreadCount();
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> refresh() => refreshCounts();
@@ -1168,6 +1331,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     stopWatching();
     unawaited(_store?.close());
     super.dispose();
