@@ -185,6 +185,28 @@ void main() {
     expect(s.daysLeft, 4);
     expect(s.perDay, closeTo(14500 / 4, 0.001));
     expect(s.tight, isFalse);
+
+    // A bill long past the grace window is History on the Bills tab; it must not
+    // inflate the reserved total (the "bills 3,60,332 · 0 items" bug).
+    final SafeToSpend withOld = safeToSpend(
+      balance: 20000,
+      reminders: <Map<String, Object?>>[
+        ...reminders,
+        <String, Object?>{
+          'kind': 'bill',
+          'status': 'pending',
+          'title': 'Old card statement',
+          'amount': 360332.12,
+          'due_at': now - 40 * kTrackerDayMs,
+        },
+      ],
+      subscriptions: live,
+      payday: payday,
+      nowMs: now,
+    );
+    expect(withOld.billsTotal, 5000);
+    expect(withOld.billCount, 1);
+    expect(withOld.spendable, 14500);
   });
 
   group('history rules', () {

@@ -5,6 +5,8 @@
 /// database. The screen only draws what these functions decide.
 library;
 
+import 'sort.dart' show kOverdueGraceMs;
+
 const int kTrackerDayMs = 24 * 60 * 60 * 1000;
 
 /// A repeating charge cadence. [minDays]/[maxDays] bound the gap between two
@@ -402,6 +404,12 @@ SafeToSpend safeToSpend({
     final int? due = (row['due_at'] as num?)?.toInt();
     if (amount <= 0) continue;
     if (due != null && due >= limit) continue;
+    // A bill more than the grace window past due is History on the Bills tab:
+    // it is no longer drawn as active, so it must not silently reserve money in
+    // Safe to Spend either. That mismatch was why the card could say
+    // "₹3,60,332 bills · 0 items" — the total came from old reminders the list
+    // no longer showed.
+    if (due != null && due < nowMs - kOverdueGraceMs) continue;
     bills += amount;
     billCount++;
     billTitles.add(normaliseMerchant(row['title']));
