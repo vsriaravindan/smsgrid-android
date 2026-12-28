@@ -264,6 +264,50 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
   });
 
+  testWidgets('Hide all figures can be turned back on from the Tracker header',
+      (WidgetTester tester) async {
+    final AppState state = await _seedTracker(tester);
+    await tester.runAsync(() => state.setHideNumbers(true));
+    await _settle(tester, frames: 3);
+
+    expect(find.textContaining('₹48,451'), findsNothing);
+    expect(find.textContaining('•••• left after bills & subs'), findsOneWidget);
+
+    // One tap on the eye brings every figure back, and persists the choice.
+    await tester.tap(find.byTooltip('Show figures'));
+    await _settle(tester, frames: 6);
+    expect(find.textContaining('₹48,451 left after bills & subs'), findsOneWidget);
+    expect(state.numbersHidden, isFalse);
+    final String? saved = await tester.runAsync<String?>(
+        () => state.store.getSetting('hide_numbers'));
+    expect(saved, '0');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 50));
+  });
+
+  testWidgets('fingerprint lock hides only balances and offers Reveal balances',
+      (WidgetTester tester) async {
+    final AppState state = await _seedTracker(tester);
+    state.biometricLock = true;
+    state.balanceUnlocked = false;
+    state.notifyListeners();
+    await _settle(tester, frames: 3);
+
+    expect(state.numbersHidden, isFalse,
+        reason: 'the fingerprint switch promises amounts and totals still show');
+    expect(state.balancesHidden, isTrue);
+    expect(find.textContaining('₹48,451 left after bills'), findsNothing,
+        reason: 'balance-derived safe-to-spend must hide while locked');
+    expect(find.textContaining('•••• left after bills & subs'), findsOneWidget);
+    expect(find.text('Reveal balances'), findsOneWidget);
+    expect(find.text('₹30,900'), findsOneWidget,
+        reason: 'bill amounts are not balances and stay readable');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 50));
+  });
+
   testWidgets('a subscription can be hidden and restored with Undo',
       (WidgetTester tester) async {
     final AppState state = await _seedTracker(tester);

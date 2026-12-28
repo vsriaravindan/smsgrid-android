@@ -540,6 +540,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 const SizedBox(height: 10),
+                Glass(
+                  padding: const EdgeInsets.all(4),
+                  child: SwitchListTile(
+                    value: state.hideNumbers,
+                    onChanged: state.setHideNumbers,
+                    activeThumbColor: skin.dark ? const Color(0xFF04131A) : Colors.white,
+                    activeTrackColor: skin.accent,
+                    secondary: Icon(
+                      state.hideNumbers
+                          ? Icons.visibility_off_rounded
+                          : Icons.visibility_rounded,
+                      size: 18,
+                      color: skin.textDim,
+                    ),
+                    title: Text('Hide all figures',
+                        style: Typo.body(skin.text, size: 13.5,
+                            weight: FontWeight.w500)),
+                    subtitle: Text(
+                      'Masks every amount, balance and total across the app. Turn '
+                      'it off to show them again; the eye button on Money and '
+                      'Tracker toggles the same switch.',
+                      style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
                 // Blocking is a one-way door unless something lists what you
                 // blocked. The count is on the row so "did I block anyone?" is
                 // answerable without opening the screen.

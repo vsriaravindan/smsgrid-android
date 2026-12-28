@@ -171,7 +171,21 @@ class _RemindersScreenState extends State<RemindersScreen> {
   @override
   void initState() {
     super.initState();
+    widget.state.addListener(_onStateChanged);
     _load();
+  }
+
+  @override
+  void dispose() {
+    widget.state.removeListener(_onStateChanged);
+    super.dispose();
+  }
+
+  /// Rebuild whenever app-level state changes (hide figures, fingerprint unlock,
+  /// new messages), so an eye button or reveal action updates this screen even
+  /// when it sits inside a shell that is not rebuilding it.
+  void _onStateChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _load() async {
@@ -393,6 +407,20 @@ class _RemindersScreenState extends State<RemindersScreen> {
             caption: caption,
             actions: <Widget>[
               RoundButton(
+                icon: widget.state.numbersHidden
+                    ? Icons.visibility_off_rounded
+                    : Icons.visibility_rounded,
+                tooltip: widget.state.numbersHidden ? 'Show figures' : 'Hide figures',
+                color: widget.state.numbersHidden ? skin.accent : null,
+                onPressed: () async {
+                  if (widget.state.numbersHidden) {
+                    await widget.state.showFigures();
+                  } else {
+                    await widget.state.setHideNumbers(true);
+                  }
+                },
+              ),
+              RoundButton(
                 icon: _showDone ? Icons.visibility_off_rounded : Icons.history_rounded,
                 tooltip: _showDone ? 'Hide history' : 'Show history',
                 color: _showDone ? skin.accent : null,
@@ -414,6 +442,9 @@ class _RemindersScreenState extends State<RemindersScreen> {
               bills: bills,
               skin: skin,
               hidden: widget.state.numbersHidden,
+              balanceLocked: widget.state.biometricLock &&
+                  !widget.state.balanceUnlocked,
+              onReveal: () async => widget.state.unlockBalance(),
               onBills: () => setState(() {
                 _tab = 0;
                 _showOverdue = false;
@@ -544,6 +575,8 @@ class _SafeToSpendCard extends StatelessWidget {
     required this.bills,
     required this.skin,
     required this.hidden,
+    required this.balanceLocked,
+    required this.onReveal,
     required this.onBills,
     required this.onSubs,
     required this.onOverdue,
@@ -553,6 +586,8 @@ class _SafeToSpendCard extends StatelessWidget {
   final List<Map<String, Object?>> bills;
   final Skin skin;
   final bool hidden;
+  final bool balanceLocked;
+  final Future<bool> Function() onReveal;
   final VoidCallback onBills;
   final VoidCallback onSubs;
   final VoidCallback? onOverdue;
@@ -561,8 +596,11 @@ class _SafeToSpendCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final DueOverview o =
         dueOverviewOf(bills, nowMs: DateTime.now().millisecondsSinceEpoch);
-    final String perDay = hidden ? kHiddenMoney : money(safe.perDay.round());
-    final String left = hidden ? kHiddenMoney : money(safe.spendable);
+    // Balance-derived figures hide under the fingerprint lock; the rest hide
+    // only when "Hide all figures" is on.
+    final bool balHidden = hidden || balanceLocked;
+    final String perDay = balHidden ? kHiddenMoney : money(safe.perDay.round());
+    final String left = balHidden ? kHiddenMoney : money(safe.spendable);
     final String until = safe.paydayDetected
         ? 'till payday ${istDateLabel(safe.paydayAt)}'
         : 'till month end ${istDateLabel(safe.paydayAt)}';
@@ -608,6 +646,23 @@ class _SafeToSpendCard extends StatelessWidget {
                         '$left left after bills & subs · ${safe.daysLeft} ${safe.daysLeft == 1 ? 'day' : 'days'} $until',
                         style: Typo.body(skin.textFaint, size: 11, height: 1.35),
                       ),
+                      if (balanceLocked) ...<Widget>[
+                        const SizedBox(height: 4),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 2),
+                            minimumSize: const Size(0, 28),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: () => onReveal(),
+                          icon: Icon(Icons.fingerprint_rounded,
+                              size: 15, color: skin.accent),
+                          label: Text('Reveal balances',
+                              style: Typo.body(skin.accent, size: 11.5,
+                                  weight: FontWeight.w600)),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -621,7 +676,7 @@ class _SafeToSpendCard extends StatelessWidget {
                 Expanded(
                   child: _SafeStat(
                     label: 'Balance',
-                    value: hidden ? kHiddenMoney : money(safe.balance),
+                    value: balHidden ? kHiddenMoney : money(safe.balance),
                     skin: skin,
                   ),
                 ),

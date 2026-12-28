@@ -403,7 +403,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
                 fit: BoxFit.scaleDown,
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  _masked(state.numbersHidden, money(_totalBalance)),
+                  _masked(state.balancesHidden, money(_totalBalance)),
                   maxLines: 1,
                   style: Typo.hero(
                     _totalBalance >= 0 ? skin.text : skin.danger,
@@ -448,7 +448,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
                 _AccountRow(
                   row: visibleAccounts[i],
                   skin: skin,
-                  hidden: state.numbersHidden,
+                  hidden: state.balancesHidden,
                   last: i == visibleAccounts.length - 1 && accounts.length <= 3,
                   onTap: () => _renameAccount(visibleAccounts[i]),
                 ),
@@ -787,10 +787,15 @@ class _MoneyScreenState extends State<MoneyScreen> {
                 tooltip: widget.state.numbersHidden ? 'Show figures' : 'Hide figures',
                 color: widget.state.numbersHidden ? skin.accent : null,
                 onPressed: () async {
-                  if (widget.state.biometricLock && !widget.state.balanceUnlocked) {
-                    await widget.state.unlockBalance();
+                  // One press always does the obvious thing: when figures are
+                  // hidden it brings them back (unlocking fingerprint first if
+                  // needed), otherwise it hides them. The old branch unlocked
+                  // the fingerprint but left "Hide all figures" on, so a tap
+                  // appeared to do nothing.
+                  if (widget.state.numbersHidden) {
+                    await widget.state.showFigures();
                   } else {
-                    await widget.state.toggleHideNumbers();
+                    await widget.state.setHideNumbers(true);
                   }
                 },
               ),

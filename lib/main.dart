@@ -71,6 +71,10 @@ class _SmsGridAppState extends State<SmsGridApp> with WidgetsBindingObserver {
         _state.startWatching();
         unawaited(_state.resume());
       case AppLifecycleState.paused:
+        _state.stopWatching();
+        // Leaving the app re-arms the fingerprint lock, so the next glance
+        // shows hidden balances until the owner unlocks again.
+        _state.lockBalanceAgain();
       case AppLifecycleState.inactive:
         _state.stopWatching();
       default:

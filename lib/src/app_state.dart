@@ -357,9 +357,17 @@ class AppState extends ChangeNotifier {
   /// For showing someone a message without also showing what you paid for it.
   bool hideNumbers = false;
 
-  /// Figures should be masked when the owner asked to hide them, or when the
+  /// Every figure is masked only when the owner turned on "Hide all figures".
+  bool get numbersHidden => hideNumbers;
+
+  /// Account balances are masked when all figures are hidden, or when the
   /// fingerprint lock is armed and this session has not proved itself yet.
-  bool get numbersHidden =>
+  ///
+  /// Kept separate from [numbersHidden] because the fingerprint switch promises
+  /// that only balances hide while amounts and totals still show — and tying the
+  /// two together masked every figure in the app after enabling it, with no
+  /// reveal control on the Tracker at all.
+  bool get balancesHidden =>
       hideNumbers || (biometricLock && !balanceUnlocked);
 
   /// Whether this device has any enrolled biometric.
@@ -405,10 +413,25 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> toggleHideNumbers() async {
-    hideNumbers = !hideNumbers;
-    await store.setSetting(kHideNumbersKey, hideNumbers ? '1' : '0');
+  Future<void> setHideNumbers(bool value) async {
+    if (hideNumbers == value) return;
+    hideNumbers = value;
     notifyListeners();
+    await store.setSetting(kHideNumbersKey, value ? '1' : '0');
+  }
+
+  Future<void> toggleHideNumbers() => setHideNumbers(!hideNumbers);
+
+  /// Bring the figures back: turns off "Hide all figures", and if the
+  /// fingerprint lock is armed and still locked, asks for the fingerprint first.
+  /// Returns false only when that prompt was cancelled or failed.
+  Future<bool> showFigures() async {
+    if (biometricLock && !balanceUnlocked) {
+      final bool ok = await unlockBalance();
+      if (!ok) return false;
+    }
+    await setHideNumbers(false);
+    return true;
   }
 
   /// Whether the Jio Daily Data strip is shown at the top of the inbox.
