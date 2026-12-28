@@ -19,6 +19,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
 import '../core/jio_data.dart';
+import '../core/links.dart';
 import '../core/rules.dart';
 import '../core/sort.dart' as sort;
 import '../data/store.dart';
@@ -1473,34 +1474,20 @@ class _TravelBanner extends StatelessWidget {
     final Map<String, Object?> t = summary.journey;
     final int dueAt = ((t['due_at'] as num?) ?? 0).toInt();
     final String title = '${t['title'] ?? 'Upcoming journey'}';
-    final String notes = '${t['notes'] ?? ''}';
-
-    // The booking SMS usually carries the operator's own tracking link; use it
-    // when present, otherwise fall back to the PNR enquiry page.
-    final RegExpMatch? url = RegExp(r'https?://[^\s]+').firstMatch(notes);
-    final String? pnr = (t['ref_no'] as String?)?.trim().isNotEmpty == true
-        ? t['ref_no'] as String
-        : t['pnr'] as String?;
     final String seats = travelSeatLabel(t);
-    final String? link = url?.group(0) ??
-        (pnr == null
-            ? null
-            : 'https://www.indianrail.gov.in/enquiry/PNR/PnrEnquiry.html?locale=en&inputPnrNo=$pnr');
     final String when = '${summary.countdown} · ${istTimeLabel(dueAt)}'
         '${seats.isEmpty ? '' : ' · $seats'}'
         '${summary.moreCount > 0 ? ' · +${summary.moreCount} more' : ''}';
 
+    // The banner opens the booking SMS, not an external site. Tapping a banner
+    // used to jump straight to the IRCTC enquiry page, which hid the message
+    // the reminder came from and gave no chance to copy the PNR first. The
+    // message screen lists the links found in the text, and opening one copies
+    // the PNR before the browser takes over.
+    //
     // One handler shared by the ink and the semantics node: a Semantics marked
     // `button` with no `onTap` is announced as a button TalkBack cannot press.
     Future<void> openJourney() async {
-      if (link != null) {
-        final Uri uri = Uri.parse(link);
-        if (await canLaunchUrl(uri)) {
-          await launchUrl(uri, mode: LaunchMode.externalApplication);
-          return;
-        }
-      }
-      // No link reachable: show the booking SMS instead of doing nothing.
       final int? id = (t['message_id_ref'] as num?)?.toInt();
       if (id == null || !context.mounted) return;
       await Navigator.of(context).push(
@@ -1529,7 +1516,7 @@ class _TravelBanner extends StatelessWidget {
         child: Semantics(
           button: true,
           label: 'Upcoming journey: $title, ${summary.countdown}. '
-              'Open ${summary.carrier}.',
+              'View message.',
           onTap: openJourney,
           child: ExcludeSemantics(
             child: InkWell(
@@ -1561,8 +1548,9 @@ class _TravelBanner extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  // A named button, not a bare icon: "this opens the operator"
-                  // has to be readable without tapping it first.
+                  // A named button, not a bare icon: "this opens the message,
+                  // where its links live" has to be readable without tapping
+                  // it first.
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                     decoration: BoxDecoration(
@@ -1576,13 +1564,13 @@ class _TravelBanner extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
                         Text(
-                          'Open ${summary.carrier}',
+                          'View SMS',
                           style: Typo.body(skin.warning, size: 10,
                               weight: FontWeight.w600, height: 1.2),
                         ),
-                        const SizedBox(width: 3),
-                        Icon(Icons.open_in_new_rounded,
-                            size: 11, color: skin.warning),
+                        const SizedBox(width: 2),
+                        Icon(Icons.chevron_right_rounded,
+                            size: 13, color: skin.warning),
                       ],
                     ),
                   ),
@@ -2606,6 +2594,45 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
     Navigator.of(context).pop();
   }
 
+  /// Copy the PNR (when the text has one) and then open [url].
+  ///
+  /// The PNR is copied before the browser launches: the operator's site asks
+  /// for it immediately, so the user only has to paste. If the phone cannot
+  /// open the link, the PNR stays on the clipboard and a note says so.
+  Future<void> _openLink(String url, String? pnr) async {
+    final bool hasPnr = pnr != null && pnr.isNotEmpty;
+    if (hasPnr) {
+      await Clipboard.setData(ClipboardData(text: pnr));
+    }
+    bool opened = false;
+    try {
+      final Uri uri = Uri.parse(url);
+      if (await canLaunchUrl(uri)) {
+        opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      }
+    } catch (_) {
+      opened = false;
+    }
+    if (!mounted) return;
+    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+    if (opened) {
+      if (hasPnr) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('PNR $pnr copied — paste it on the site')),
+        );
+      }
+    } else if (hasPnr) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not open the link — PNR $pnr is copied')),
+      );
+    } else {
+      await Clipboard.setData(ClipboardData(text: url));
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Could not open the link — link copied instead')),
+      );
+    }
+  }
+
   Future<void> _block() async {
     final bool? ok = await showDialog<bool>(
       context: context,
@@ -2641,6 +2668,16 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
     final int? codeExpiry = (_message['next_code_expiry'] as num?)?.toInt();
     final double? amount = (_message['txn_amount'] as num?)?.toDouble();
     final String? direction = _message['txn_direction'] as String?;
+    final List<String> foundLinks = extractLinks(body);
+    final String? pnr = extractPnr(body);
+    // A booking message with a PNR but no operator link still gets the PNR
+    // enquiry page as a clearly labelled suggestion, never a surprise jump.
+    final List<({String url, bool fromMessage})> linkItems =
+        <({String url, bool fromMessage})>[
+      for (final String url in foundLinks) (url: url, fromMessage: true),
+      if (foundLinks.isEmpty && pnr != null)
+        (url: pnrEnquiryUrl(pnr), fromMessage: false),
+    ];
 
     return Aurora(
       child: Scaffold(
@@ -2749,6 +2786,95 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
                         ],
                       ),
                     ),
+                    if (linkItems.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 18),
+                      SectionHeader(
+                        title: foundLinks.isEmpty
+                            ? 'PNR enquiry'
+                            : 'Links in this message',
+                        caption: pnr == null
+                            ? 'Opening a link leaves SMSGrid.'
+                            : foundLinks.isEmpty
+                                ? 'No link in this message. Opening PNR enquiry copies PNR $pnr first.'
+                                : 'Opening a link copies PNR $pnr to your clipboard so you can paste it on the site.',
+                      ),
+                      for (final ({String url, bool fromMessage}) item
+                          in linkItems)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Glass(
+                            radius: 16,
+                            padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+                            child: Row(
+                              children: <Widget>[
+                                Container(
+                                  width: 34,
+                                  height: 34,
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(10),
+                                    color: skin.accent.withValues(alpha: 0.12),
+                                    border: Border.all(
+                                      color: skin.accent.withValues(alpha: 0.25),
+                                    ),
+                                  ),
+                                  child: Icon(Icons.link_rounded,
+                                      size: 17, color: skin.accent),
+                                ),
+                                const SizedBox(width: 11),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Text(
+                                        item.fromMessage
+                                            ? linkHost(item.url)
+                                            : 'PNR enquiry · indianrail.gov.in',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Typo.body(skin.text,
+                                            size: 13,
+                                            weight: FontWeight.w600),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        item.url,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Typo.body(skin.textFaint,
+                                            size: 11),
+                                      ),
+                                      if (pnr != null) ...<Widget>[
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          'Copies PNR $pnr',
+                                          style: Typo.body(skin.warning,
+                                              size: 10.5,
+                                              weight: FontWeight.w600),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                FilledButton.tonalIcon(
+                                  onPressed: () => _openLink(item.url, pnr),
+                                  icon: const Icon(
+                                      Icons.open_in_new_rounded,
+                                      size: 14),
+                                  label: const Text('Open'),
+                                  style: FilledButton.styleFrom(
+                                    minimumSize: const Size(0, 36),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
                     if (codeExpiry != null || dueAt != null || amount != null) ...<Widget>[
                       const SizedBox(height: 18),
                       const SectionHeader(title: 'What it contains'),
