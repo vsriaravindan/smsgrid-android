@@ -74,7 +74,7 @@ void main() {
 
     expect(find.text('LINKS IN THIS MESSAGE'), findsOneWidget);
     expect(find.text('irctc.co.in'), findsOneWidget);
-    expect(find.text('Copies PNR 5013063932'), findsOneWidget);
+    expect(find.text('Opening copies PNR 5013063932'), findsOneWidget);
     expect(find.widgetWithText(FilledButton, 'Open'), findsOneWidget);
   });
 
@@ -132,7 +132,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(find.text('LINKS IN THIS MESSAGE'), findsOneWidget);
-    expect(find.text('Copies PNR 5013063932'), findsOneWidget);
+    expect(find.text('Opening copies PNR 5013063932'), findsOneWidget);
 
     await tester.tap(find.widgetWithText(FilledButton, 'Open'));
     await tester.pump();
@@ -146,5 +146,71 @@ void main() {
       find.textContaining('PNR 5013063932'),
       findsWidgets,
     );
+  });
+
+  testWidgets('any message with a link gets LINK DETECTED, Copy link and Open',
+      (WidgetTester tester) async {
+    late AppState state;
+    String? copied;
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (MethodCall call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map<Object?, Object?>)['text'] as String?;
+        }
+        return null;
+      },
+    );
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+
+    await tester.runAsync(() async {
+      final Directory dir = await Directory.systemTemp.createTemp('any_link');
+      addTearDown(() => dir.delete(recursive: true));
+      final Store store = await Store.open(path: '${dir.path}/t.db');
+      addTearDown(store.close);
+      final RulesEngine engine =
+          RulesEngine.fromJsonString(File('assets/rules.json').readAsStringSync());
+      state = AppState(store: store, engine: engine);
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: themeFor(Skin.darkSkin),
+        home: SkinScope(
+          skin: Skin.darkSkin,
+          child: MessageDetailScreen(
+            state: state,
+            message: <String, Object?>{
+              'id': 1,
+              'sender': 'AD-EXAMPLE',
+              'body': 'Track your parcel: https://example.com/track/ABC123. '
+                  'Call us for help.',
+              'received_at': DateTime.now().millisecondsSinceEpoch,
+              'category': 'order',
+              'starred': 0,
+              'read': 1,
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.text('LINKS IN THIS MESSAGE'), findsOneWidget);
+    expect(find.text('LINK DETECTED'), findsOneWidget);
+    expect(find.text('example.com'), findsOneWidget);
+    expect(find.text('https://example.com/track/ABC123'), findsOneWidget);
+    expect(find.text('Copy link'), findsOneWidget);
+    expect(find.text('Open'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('message-link-copy')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(copied, 'https://example.com/track/ABC123');
+    expect(find.text('Link copied'), findsOneWidget);
   });
 }

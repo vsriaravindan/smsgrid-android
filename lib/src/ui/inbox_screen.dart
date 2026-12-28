@@ -2594,6 +2594,15 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
     Navigator.of(context).pop();
   }
 
+  /// Put the link itself on the clipboard without opening anything.
+  Future<void> _copyLink(String url) async {
+    await Clipboard.setData(ClipboardData(text: url));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Link copied')),
+    );
+  }
+
   /// Copy the PNR (when the text has one) and then open [url].
   ///
   /// The PNR is copied before the browser launches: the operator's site asks
@@ -2792,11 +2801,11 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
                         title: foundLinks.isEmpty
                             ? 'PNR enquiry'
                             : 'Links in this message',
-                        caption: pnr == null
-                            ? 'Opening a link leaves SMSGrid.'
-                            : foundLinks.isEmpty
-                                ? 'No link in this message. Opening PNR enquiry copies PNR $pnr first.'
-                                : 'Opening a link copies PNR $pnr to your clipboard so you can paste it on the site.',
+                        caption: foundLinks.isEmpty
+                            ? 'No link in this message. Opening PNR enquiry copies PNR $pnr first.'
+                            : pnr == null
+                                ? 'A link was detected in this message. Copy it, or open it in your browser.'
+                                : 'A link was detected in this message. Copy it, or open it — opening copies PNR $pnr first.',
                       ),
                       for (final ({String url, bool fromMessage}) item
                           in linkItems)
@@ -2804,71 +2813,127 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
                           padding: const EdgeInsets.only(bottom: 8),
                           child: Glass(
                             radius: 16,
-                            padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
-                            child: Row(
+                            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: <Widget>[
-                                Container(
-                                  width: 34,
-                                  height: 34,
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(10),
-                                    color: skin.accent.withValues(alpha: 0.12),
-                                    border: Border.all(
-                                      color: skin.accent.withValues(alpha: 0.25),
+                                Row(
+                                  children: <Widget>[
+                                    Container(
+                                      width: 34,
+                                      height: 34,
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(10),
+                                        color: skin.accent
+                                            .withValues(alpha: 0.12),
+                                        border: Border.all(
+                                          color: skin.accent
+                                              .withValues(alpha: 0.25),
+                                        ),
+                                      ),
+                                      child: Icon(Icons.link_rounded,
+                                          size: 17, color: skin.accent),
                                     ),
-                                  ),
-                                  child: Icon(Icons.link_rounded,
-                                      size: 17, color: skin.accent),
+                                    const SizedBox(width: 11),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: <Widget>[
+                                          Text(
+                                            item.fromMessage
+                                                ? linkHost(item.url)
+                                                : 'PNR enquiry · indianrail.gov.in',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: Typo.body(skin.text,
+                                                size: 13,
+                                                weight: FontWeight.w600),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            item.url,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: Typo.body(skin.textFaint,
+                                                size: 11),
+                                          ),
+                                          if (pnr != null) ...<Widget>[
+                                            const SizedBox(height: 3),
+                                            Text(
+                                              'Opening copies PNR $pnr',
+                                              style: Typo.body(skin.warning,
+                                                  size: 10.5,
+                                                  weight: FontWeight.w600),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                const SizedBox(width: 11),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: <Widget>[
-                                      Text(
+                                const SizedBox(height: 9),
+                                Row(
+                                  children: <Widget>[
+                                    Icon(
+                                      item.fromMessage
+                                          ? Icons.check_circle_rounded
+                                          : Icons.info_outline_rounded,
+                                      size: 12,
+                                      color: item.fromMessage
+                                          ? skin.accent
+                                          : skin.textFaint,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Expanded(
+                                      child: Text(
                                         item.fromMessage
-                                            ? linkHost(item.url)
-                                            : 'PNR enquiry · indianrail.gov.in',
+                                            ? 'LINK DETECTED'
+                                            : 'SUGGESTED PNR LINK',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: Typo.body(skin.text,
-                                            size: 13,
+                                        style: Typo.label(
+                                          item.fromMessage
+                                              ? skin.accent
+                                              : skin.textFaint,
+                                          size: 9.5,
+                                        ),
+                                      ),
+                                    ),
+                                    OutlinedButton.icon(
+                                      key: const Key('message-link-copy'),
+                                      onPressed: () => _copyLink(item.url),
+                                      icon: const Icon(
+                                          Icons.content_copy_rounded,
+                                          size: 13),
+                                      label: const Text('Copy link'),
+                                      style: OutlinedButton.styleFrom(
+                                        minimumSize: const Size(0, 34),
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 10),
+                                        visualDensity: VisualDensity.compact,
+                                        textStyle: Typo.body(skin.text, size: 11.5,
                                             weight: FontWeight.w600),
                                       ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        item.url,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: Typo.body(skin.textFaint,
-                                            size: 11),
+                                    ),
+                                    const SizedBox(width: 7),
+                                    FilledButton.tonalIcon(
+                                      key: const Key('message-link-open'),
+                                      onPressed: () => _openLink(item.url, pnr),
+                                      icon: const Icon(
+                                          Icons.open_in_new_rounded,
+                                          size: 13),
+                                      label: const Text('Open'),
+                                      style: FilledButton.styleFrom(
+                                        minimumSize: const Size(0, 34),
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 10),
+                                        visualDensity: VisualDensity.compact,
+                                        textStyle: Typo.body(skin.text, size: 11.5,
+                                            weight: FontWeight.w600),
                                       ),
-                                      if (pnr != null) ...<Widget>[
-                                        const SizedBox(height: 3),
-                                        Text(
-                                          'Copies PNR $pnr',
-                                          style: Typo.body(skin.warning,
-                                              size: 10.5,
-                                              weight: FontWeight.w600),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                FilledButton.tonalIcon(
-                                  onPressed: () => _openLink(item.url, pnr),
-                                  icon: const Icon(
-                                      Icons.open_in_new_rounded,
-                                      size: 14),
-                                  label: const Text('Open'),
-                                  style: FilledButton.styleFrom(
-                                    minimumSize: const Size(0, 36),
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 10),
-                                    visualDensity: VisualDensity.compact,
-                                  ),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
