@@ -658,21 +658,23 @@ class _InboxScreenState extends State<InboxScreen> {
                 color: _hasFilters && !_searchOpen ? skin.accent : null,
                 onPressed: () => setState(() => _searchOpen = !_searchOpen),
               ),
-              RoundButton(
-                icon: Icons.edit_rounded,
-                tooltip: 'New message',
-                color: Neon.cyan,
-                onPressed: () async {
-                  await Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (BuildContext _) => ComposeScreen(state: state),
-                    ),
-                  );
-                  if (!mounted) return;
-                  await state.refreshCounts();
-                  await _load();
-                },
-              ),
+              // The bottom bar owns the plus on phones. On wide screens there
+              // is no bar, so the header keeps a compose button for the rail.
+              if (MediaQuery.sizeOf(context).width >= 940)
+                RoundButton(
+                  icon: Icons.edit_rounded,
+                  tooltip: 'New message',
+                  onPressed: () async {
+                    await Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (BuildContext _) => ComposeScreen(state: state),
+                      ),
+                    );
+                    if (!mounted) return;
+                    await state.refreshCounts();
+                    await _load();
+                  },
+                ),
             ],
           ),
           if (_searchOpen)
