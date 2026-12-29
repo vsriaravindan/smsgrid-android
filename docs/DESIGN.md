@@ -180,9 +180,15 @@ class, coach/seat, route and boarding point. The compact format
 `_compactClassRe`, `_compactRouteRe` and `_compactSeatRe` in `extract.dart`.
 
 Station codes are rendered through `lib/src/core/rail_stations.dart`, a bundled
-`kRailStations` map of 10,384 codes to readable station/city names generated
-from the combined DataMeet Railways (CC0) and IamYVJ (MIT) dataset via
-`shrinivas-sn/india-railway-stations-api` (fetched 2026-12-06). `travelDetailBits`
+`kRailStations` map of 10,730 codes to readable station/city names generated
+from the combined DataMeet Railways (CC0), IamYVJ (MIT) and Wikidata (CC0)
+dataset via `shrinivas-sn/india-railway-stations-api` (fetched 2026-12-06).
+1.26.2 restored the 346 real codes the first generator dropped because their
+dataset name was the code in capitals (Okha, Bhuj, Beas, Puri, Rewa, Durg,
+Ajni, Barh, …) plus the one-letter codes (R Raipur Junction, G Gondia Junction,
+J Jalna, S Shrirangapatna, Y Yeliyur, D Deula, F Divine Nagar Halt, H
+Venkatagiri Kote Halt); `_compactRouteRe` and `_boardingPoint` accept them.
+`travelDetailBits`
 and the message-detail Ticket details card use `railStationName()` for route
 and boarding point; unknown codes stay as the raw code.
 

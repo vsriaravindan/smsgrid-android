@@ -656,7 +656,43 @@ void main() {
       expect(railStationName('QZXQ'), 'QZXQ',
           reason: 'unknown codes stay visible rather than becoming blank');
       expect(railStationName(null), '');
-      expect(kRailStations.length, greaterThan(10000));
+      expect(kRailStations.length, 10730,
+          reason: 'every real station code from the dataset is bundled');
+      expect(kRailStations.keys.where((String k) => k.startsWith('XX-') || k.startsWith('YY-')),
+          isEmpty);
+    });
+
+    test('small and one-letter station codes are covered, not only big cities', () {
+      expect(railStationName('OKHA'), 'Okha');
+      expect(railStationName('AJNI'), 'Ajni');
+      expect(railStationName('BHUJ'), 'Bhuj');
+      expect(railStationName('BEAS'), 'Beas');
+      expect(railStationName('PURI'), 'Puri');
+      expect(railStationName('REWA'), 'Rewa');
+      expect(railStationName('DURG'), 'Durg');
+      expect(railStationName('SION'), 'Sion');
+      expect(railStationName('DIVA'), 'Diva');
+      expect(railStationName('VAPI'), 'Vapi');
+      expect(railStationName('R'), 'Raipur Junction');
+      expect(railStationName('G'), 'Gondia Junction');
+      expect(railStationName('J'), 'Jalna');
+      expect(railStationName('S'), 'Shrirangapatna');
+      expect(railStationName('D'), 'Deula');
+    });
+
+    test('compact IRCTC route with a one-letter origin resolves both station names', () {
+      final int now = DateTime.utc(2026, 12, 28, 10).millisecondsSinceEpoch;
+      final Reminder? r = extractReminder(
+        'PNR:5013063933,TRN:18239,DOJ:29-12-26,SL,R-BSP,DP:21:50,'
+        'Boarding at R only,\nSRI ARAVINDAN V,S4 1,\nFare:345 -IRCTC',
+        nowMs: now,
+      );
+      expect(r, isNotNull);
+      expect(r!.fromStation, 'R');
+      expect(r.toStation, 'BSP');
+      expect(r.boardingPoint, 'R');
+      expect(railStationName(r.fromStation), 'Raipur Junction');
+      expect(railStationName(r.toStation), isNot('BSP'));
     });
 
     test('ticket facts use station names instead of bare codes', () {

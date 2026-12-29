@@ -744,7 +744,7 @@ final RegExp _compactClassRe = RegExp(
   caseSensitive: false,
 );
 final RegExp _compactRouteRe = RegExp(
-  r'(?:^|[,\n])\s*([A-Z]{2,5})-([A-Z]{2,5})\s*(?=[,\n]|$)',
+  r'(?:^|[,\n])\s*([A-Z]{1,5})-([A-Z]{1,5})\s*(?=[,\n]|$)',
 );
 final RegExp _compactSeatRe = RegExp(
   r'(?:^|[,\n])\s*([A-Z]{1,2}\d{1,3})\s+(\d{1,3})\s*(?=[,\n]|$)',
@@ -759,7 +759,7 @@ String? _firstGroup(RegExp re, String body) {
 String? _stationCode(String raw) {
   String v = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
   if (v.isEmpty) return null;
-  final RegExpMatch? paren = RegExp(r'\(([A-Za-z]{2,6})\)').firstMatch(v);
+  final RegExpMatch? paren = RegExp(r'\(([A-Za-z0-9]{1,6})\)').firstMatch(v);
   if (paren != null) return paren.group(1)!.toUpperCase();
   v = v.replaceAll(RegExp(r'[.,;:]+$'), '').trim();
   if (v.isEmpty) return null;
@@ -771,7 +771,7 @@ String? _boardingPoint(String body) {
   final RegExpMatch? m = RegExp(
     r'boarding\s+(?:point\s*[:.-]?\s*|(?:is\s+)?allowed\s+(?:from|at)\s*[:.-]?\s*|(?:from|at)\s*[:.-]?\s*|'
     r'board\s+(?:at|from)\s*[:.-]?\s*)'
-    r'([A-Za-z][A-Za-z0-9 .()/&-]{1,30}?)(?=\s+only\b|[.,;\n]|$)',
+    r'([A-Za-z][A-Za-z0-9 .()/&-]{0,30}?)(?=\s+only\b|[.,;\n]|$)',
     caseSensitive: false,
   ).firstMatch(body);
   if (m == null) return null;

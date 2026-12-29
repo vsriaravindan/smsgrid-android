@@ -33,6 +33,25 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.26.2
+
+- **The station map now covers every real code in the dataset, not 10,384 of
+  them.** The previous build's generator dropped rows whose dataset name was
+  just the code in capitals, which silently lost **346 real stations** —
+  including Okha, Bhuj, Beas, Puri, Rewa, Durg, Sion, Diva, Vapi, Ajni,
+  Barh and Ara, plus the one-letter codes **R (Raipur Junction), G (Gondia
+  Junction), J (Jalna), S (Shrirangapatna), Y (Yeliyur), D (Deula), F
+  (Divine Nagar Halt), H (Venkatagiri Kote Halt)**. All are back, bringing the
+  bundled map to **10,730 codes** from the same CC0/MIT source (only XX-/YY-
+  placeholder, nameless and XXX rows excluded).
+- **Compact IRCTC routes with one-letter codes parse now** (`R-BSP` → Raipur
+  Junction → Bilaspur Jn), and `Boarding at R only` resolves to Raipur
+  Junction instead of the raw code or `R ONLY`.
+- No schema change: the map and parser are read live, so codes already stored
+  in travel reminders render with names immediately after installing.
+- Verified: `flutter analyze` clean, **1024 Flutter tests passed**, Kotlin
+  unit tests green, release APK signed v1+v2+v3.
+
 ## What changed in 1.26.1
 
 - **Compact IRCTC booking SMS now yields class, coach, seat, route and
@@ -43,8 +62,8 @@ as the thing the numbers come from.
   reads the bare class token (`Class SL`), route token (`TJ-MS`), coach/seat
   pair (`Coach S4`, `Seat 1`) and boarding station from that line.
 - **RAILWAY STATION CODES SHOW AS REAL PLACE NAMES.** Every station code is
-  bundled offline (10,384 Indian Railways codes — DataMeet Railways CC0 +
-  IamYVJ MIT via the India Railway Station Directory, fetched 2026-12-06).
+  bundled offline (DataMeet Railways CC0 + IamYVJ MIT via the India Railway
+  Station Directory, fetched 2026-12-06; 10,730 codes as of 1.26.2).
   `TJ` now reads **Thanjavur**, `MS` **Chennai Egmore**, `TBM` **Tambaram**,
   `SBC` **Bangalore City Jn**, `NDLS` **New Delhi** — on the inbox banner,
   board row, Tracker chips and Ticket details card, for both station codes and
