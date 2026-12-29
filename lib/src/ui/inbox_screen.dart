@@ -752,13 +752,6 @@ class _InboxScreenState extends State<InboxScreen> {
                 ],
               ),
             ),
-          if ((_travel.isNotEmpty || _bookings.isNotEmpty) && !_selecting)
-            _TravelBanner(
-              travel: _travel,
-              bookings: _bookings,
-              state: state,
-              skin: skin,
-            ),
           if (_codes.isNotEmpty && !_selecting)
             _CodesBanner(
               codes: _codes,
@@ -860,14 +853,30 @@ class _InboxScreenState extends State<InboxScreen> {
                             : null,
                       )
                     : _MessageList(
-                        leading: _jio.hasData &&
-                                widget.state.jioBannerEnabled &&
-                                !_selecting
-                            ? Padding(
-                                padding: const EdgeInsets.only(top: 2, bottom: 4),
-                                child: _JioDataBanner(summary: _jio, skin: skin),
-                              )
-                            : null,
+                        // The journey ticket and the Jio strip scroll with the
+                        // list instead of sitting above it. Pinned cards ate
+                        // most of a phone screen before the first message; the
+                        // header, counters and filters stay put, everything
+                        // else belongs to the scroll the user is already in.
+                        leading: _selecting
+                            ? null
+                            : ((_travel.isNotEmpty || _bookings.isNotEmpty) ||
+                                    (_jio.hasData && widget.state.jioBannerEnabled))
+                                ? Column(
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                                    children: <Widget>[
+                                      if (_travel.isNotEmpty || _bookings.isNotEmpty)
+                                        _TravelBanner(
+                                          travel: _travel,
+                                          bookings: _bookings,
+                                          state: state,
+                                          skin: skin,
+                                        ),
+                                      if (_jio.hasData && widget.state.jioBannerEnabled)
+                                        _JioDataBanner(summary: _jio, skin: skin),
+                                    ],
+                                  )
+                                : null,
                         selectedIds: _selecting ? _selected : null,
                         onSelect: (int id) => setState(() {
                           if (_selected.contains(id)) {
@@ -951,8 +960,10 @@ class _SearchField extends StatelessWidget {
   }
 }
 
-/// Three live counters. These are the reason the header is worth its height:
-/// they answer "is anything waiting on me" before the user scrolls.
+/// Two live counters in a pair of matched tiles: how much is waiting on the
+/// user and how much is stored on the device. A single wide slab read as an
+/// empty band; two compact cards with their own icon badges give each figure a
+/// clear home and take less height above the list.
 class _StatusStrip extends StatelessWidget {
   const _StatusStrip({required this.state, required this.skin});
 
@@ -961,38 +972,108 @@ class _StatusStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final Widget unread = _StatCard(
+      value: countLabel(state.unreadCount),
+      label: 'unread',
+      icon: Icons.mark_email_unread_rounded,
+      color: skin.accent2,
+      skin: skin,
+    );
+    final Widget device = _StatCard(
+      value: countLabel(state.localCount),
+      label: 'on device',
+      icon: Icons.sd_storage_rounded,
+      color: skin.accent,
+      skin: skin,
+    );
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 2, 20, 12),
-      child: Glass(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-        radius: 16,
-        child: Row(
-          children: <Widget>[
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.only(left: 14),
-                child: StatTile(
-                  value: '${state.unreadCount}',
-                  label: 'unread',
-                  color: skin.accent2,
-                  icon: Icons.mark_email_unread_rounded,
-                ),
-              ),
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints c) {
+          // On the wide rail two half-width tiles read as empty slabs; cap
+          // them at a comfortable card width and let them sit on the left.
+          if (c.maxWidth >= 620) {
+            return Row(
+              children: <Widget>[
+                ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 250), child: unread),
+                const SizedBox(width: 10),
+                ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 250), child: device),
+              ],
+            );
+          }
+          return Row(
+            children: <Widget>[
+              Expanded(child: unread),
+              const SizedBox(width: 10),
+              Expanded(child: device),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _StatCard extends StatelessWidget {
+  const _StatCard({
+    required this.value,
+    required this.label,
+    required this.icon,
+    required this.color,
+    required this.skin,
+  });
+
+  final String value;
+  final String label;
+  final IconData icon;
+  final Color color;
+  final Skin skin;
+
+  @override
+  Widget build(BuildContext context) {
+    return Glass(
+      radius: 16,
+      padding: const EdgeInsets.fromLTRB(11, 10, 12, 10),
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: skin.dark ? 0.14 : 0.11),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: color.withValues(alpha: 0.24)),
             ),
-            Container(width: 1, height: 26, color: skin.line),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.only(left: 14),
-                child: StatTile(
-                  value: '${state.localCount}',
-                  label: 'on device',
-                  color: skin.textDim,
-                  icon: Icons.sd_storage_rounded,
+            child: Icon(icon, size: 15, color: color),
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    value,
+                    maxLines: 1,
+                    style: Typo.num(skin.text, size: 17, weight: FontWeight.w700),
+                  ),
                 ),
-              ),
+                const SizedBox(height: 1),
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Typo.body(skin.textFaint, size: 10.5, height: 1.15),
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -1019,45 +1100,71 @@ class _FilterRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return SizedBox(
       height: 44,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+      child: Stack(
         children: <Widget>[
-          FilterPill(
-            label: 'All',
-            selected: selected == 'all',
-            onTap: () => onSelect('all'),
-          ),
-          for (final String category in kCategoryOrder)
-            Padding(
-              padding: const EdgeInsets.only(left: 7),
-              child: FilterPill(
-                label: categoryLabel(category),
-                selected: selected == category,
-                count: counts[category] ?? 0,
-                color: skin.categoryColor(category),
-                onTap: () => onSelect(category),
+          ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(20, 4, 36, 4),
+            children: <Widget>[
+              FilterPill(
+                label: 'All',
+                selected: selected == 'all',
+                onTap: () => onSelect('all'),
               ),
-            ),
-          Padding(
-            padding: const EdgeInsets.only(left: 7),
-            child: FilterPill(
-              label: 'Starred',
-              selected: selected == 'starred',
-              color: skin.warning,
-              onTap: () => onSelect('starred'),
-            ),
+              for (final String category in kCategoryOrder)
+                Padding(
+                  padding: const EdgeInsets.only(left: 7),
+                  child: FilterPill(
+                    label: categoryLabel(category),
+                    selected: selected == category,
+                    count: counts[category] ?? 0,
+                    color: skin.categoryColor(category),
+                    onTap: () => onSelect(category),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.only(left: 7),
+                child: FilterPill(
+                  label: 'Starred',
+                  selected: selected == 'starred',
+                  color: skin.warning,
+                  onTap: () => onSelect('starred'),
+                ),
+              ),
+              // Archived mail is reachable, not gone. Archiving used to be another
+              // one-way queue: a sender disappeared and nothing said where to. The
+              // pill carries its count so an empty archive says so plainly.
+              Padding(
+                padding: const EdgeInsets.only(left: 7),
+                child: FilterPill(
+                  label: 'Archived',
+                  selected: selected == 'archived',
+                  count: archivedCount,
+                  onTap: () => onSelect('archived'),
+                ),
+              ),
+            ],
           ),
-          // Archived mail is reachable, not gone. Archiving used to be another
-          // one-way queue: a sender disappeared and nothing said where to. The
-          // pill carries its count so an empty archive says so plainly.
-          Padding(
-            padding: const EdgeInsets.only(left: 7),
-            child: FilterPill(
-              label: 'Archived',
-              selected: selected == 'archived',
-              count: archivedCount,
-              onTap: () => onSelect('archived'),
+          // Soft edge so a pill leaving the viewport fades out instead of being
+          // sliced mid-word at the right edge of the phone.
+          Positioned(
+            top: 0,
+            bottom: 0,
+            right: 0,
+            width: 24,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    colors: <Color>[
+                      skin.bg.withValues(alpha: 0),
+                      skin.bg.withValues(alpha: 0.92),
+                    ],
+                  ),
+                ),
+              ),
             ),
           ),
         ],
@@ -1208,7 +1315,7 @@ class _JioDataBanner extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(0, 2, 0, 8),
       child: Glass(
-        padding: const EdgeInsets.fromLTRB(14, 11, 12, 11),
+        padding: const EdgeInsets.fromLTRB(14, 12, 12, 13),
         glow: bar,
         child: Semantics(
           button: true,
@@ -1221,63 +1328,90 @@ class _JioDataBanner extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
+                  // Header: icon badge, title, quota pill.
                   Row(
                     children: <Widget>[
-                      const Icon(Icons.signal_cellular_alt_rounded,
-                          size: 15, color: _jioBlue),
-                      const SizedBox(width: 7),
-                      Text('JIO DAILY DATA',
-                          style: Typo.label(skin.textFaint)),
-                      const Spacer(),
+                      Container(
+                        width: 26,
+                        height: 26,
+                        decoration: BoxDecoration(
+                          color: _jioBlue.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                              color: _jioBlue.withValues(alpha: 0.26)),
+                        ),
+                        child: const Icon(Icons.signal_cellular_alt_rounded,
+                            size: 14, color: _jioBlue),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'JIO DAILY DATA',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Typo.label(skin.textDim, size: 10.5),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 3),
+                            horizontal: 9, vertical: 4),
                         decoration: BoxDecoration(
                           color: _jioBlue.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(999),
                           border: Border.all(
                               color: _jioBlue.withValues(alpha: 0.28)),
                         ),
                         child: Text(
                           '${summary.quotaLabel} / day',
                           style: Typo.body(bar, size: 10.5,
-                              weight: FontWeight.w600),
+                              weight: FontWeight.w700, height: 1.1),
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 5),
+                  const SizedBox(height: 10),
+                  // Headline and detail stack instead of competing for one
+                  // narrow line; the chevron sits in its own gutter.
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: <Widget>[
-                      Text(
-                        headline,
-                        style: Typo.num(
-                          summary.today == null ? skin.textDim : bar,
-                          size: 19,
-                          weight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(width: 9),
                       Expanded(
-                        child: Text(
-                          detail,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: Typo.body(skin.textDim,
-                              size: 10.5, height: 1.3),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              headline,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Typo.num(
+                                summary.today == null ? skin.text : bar,
+                                size: 20,
+                                weight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              detail,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: Typo.body(skin.textDim,
+                                  size: 11.5, height: 1.35),
+                            ),
+                          ],
                         ),
                       ),
-                      const SizedBox(width: 4),
+                      const SizedBox(width: 8),
                       Icon(Icons.chevron_right_rounded,
-                          size: 16, color: skin.textFaint),
+                          size: 18, color: skin.textFaint),
                     ],
                   ),
-                  const SizedBox(height: 7),
+                  const SizedBox(height: 10),
                   ClipRRect(
-                    borderRadius: BorderRadius.circular(5),
+                    borderRadius: BorderRadius.circular(999),
                     child: LinearProgressIndicator(
                       value: summary.fraction,
-                      minHeight: 7,
+                      minHeight: 6,
                       backgroundColor: skin.line,
                       valueColor: AlwaysStoppedAnimation<Color>(bar),
                     ),
@@ -1707,25 +1841,162 @@ class _TravelBanner extends StatelessWidget {
     );
   }
 
-  Widget _viewSmsPill(Color color, {String label = 'View SMS'}) {
+  Widget _pill(Color color, {String label = 'View SMS'}) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withValues(alpha: 0.32)),
+        color: color.withValues(alpha: skin.dark ? 0.16 : 0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.36)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Text(
             label,
-            style: Typo.body(color, size: 10, weight: FontWeight.w600, height: 1.2),
+            style: Typo.body(color, size: 11, weight: FontWeight.w700, height: 1.15),
           ),
-          const SizedBox(width: 2),
-          Icon(Icons.chevron_right_rounded, size: 13, color: color),
+          const SizedBox(width: 3),
+          Icon(Icons.chevron_right_rounded, size: 14, color: color),
         ],
       ),
+    );
+  }
+
+  static String _field(Map<String, Object?> row, String key) =>
+      '${row[key] ?? ''}'.trim();
+
+  /// Every ticket detail as a labelled fact tile, in the order a traveller
+  /// reads them. The old banner glued these into one dot-separated paragraph
+  /// that wrapped across three lines; separate tiles keep each value findable.
+  List<_TicketFact> _facts(Map<String, Object?> t) {
+    final List<_TicketFact> out = <_TicketFact>[];
+    final String status = _field(t, 'ticket_status');
+    if (status.isNotEmpty) out.add(_TicketFact('STATUS', status));
+    final String cls = _field(t, 'travel_class');
+    if (cls.isNotEmpty) out.add(_TicketFact('CLASS', cls));
+    final String coach = _field(t, 'coach');
+    if (coach.isNotEmpty) out.add(_TicketFact('COACH', coach));
+    final String seat = _field(t, 'seat');
+    if (seat.isNotEmpty) out.add(_TicketFact('SEAT', seat));
+    final String berth = _field(t, 'berth');
+    if (berth.isNotEmpty) out.add(_TicketFact('BERTH', berth));
+    final String boarding = _field(t, 'boarding_point');
+    if (boarding.isNotEmpty) {
+      out.add(_TicketFact('BOARDING', railStationName(boarding)));
+    }
+    final String trainNo = _field(t, 'vehicle_no');
+    if (trainNo.isNotEmpty) out.add(_TicketFact('TRAIN', trainNo));
+    final String chart = _field(t, 'chart_status');
+    if (chart.isNotEmpty) {
+      out.add(_TicketFact('CHART', chart.replaceFirst(RegExp(r'^Chart\s+'), '')));
+    }
+    return out;
+  }
+
+  String _shortDate(int epochMs) {
+    final DateTime d =
+        DateTime.fromMillisecondsSinceEpoch(epochMs + kIstOffset, isUtc: true);
+    return '${d.day} ${DateFormat('MMM').format(d)}';
+  }
+
+  /// `Thanjavur → Chennai Egmore` in display type, with the train name (when
+  /// the SMS gave one) tucked underneath instead of inside a facts paragraph.
+  Widget _routeLine(Map<String, Object?> t) {
+    final String from = _field(t, 'from_code');
+    final String to = _field(t, 'to_code');
+    final String trainName = _field(t, 'train_name');
+    final bool hasRoute = from.isNotEmpty && to.isNotEmpty;
+    if (!hasRoute) {
+      if (trainName.isEmpty) return const SizedBox.shrink();
+      return Text(
+        trainName,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: Typo.title(skin.text, size: 15, weight: FontWeight.w700),
+      );
+    }
+    final TextStyle place = Typo.title(skin.text, size: 16, weight: FontWeight.w700);
+    final TextStyle arrow = Typo.title(skin.warning, size: 16, weight: FontWeight.w700);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Text.rich(
+          TextSpan(children: <InlineSpan>[
+            TextSpan(text: railStationName(from), style: place),
+            TextSpan(text: ' → ', style: arrow),
+            TextSpan(text: railStationName(to), style: place),
+          ]),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        if (trainName.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 3),
+          Text(
+            trainName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Typo.body(skin.textDim, size: 11, height: 1.2),
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// The ticket-stub grid: three labelled tiles per row on a softly tinted
+  /// inset, with long station names shrinking to fit instead of ellipsizing.
+  Widget _factsPanel(List<_TicketFact> facts) {
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints c) {
+        // A phone shows three tiles per row; a wide desktop rail shows four so
+        // the grid does not stretch into huge empty columns.
+        const double gap = 8;
+        const double inset = 22; // 11 left + 11 right inside the panel
+        final int cols = c.maxWidth >= 560 ? 4 : 3;
+        final double tileWidth = (c.maxWidth - inset - gap * (cols - 1)) / cols;
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
+          decoration: BoxDecoration(
+            color: skin.warning.withValues(alpha: skin.dark ? 0.07 : 0.08),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: skin.warning.withValues(alpha: 0.18)),
+          ),
+          child: Wrap(
+            spacing: gap,
+            runSpacing: 9,
+            children: <Widget>[
+              for (final _TicketFact f in facts)
+                SizedBox(
+                  width: tileWidth,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        f.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Typo.label(skin.textFaint, size: 8.5),
+                      ),
+                      const SizedBox(height: 2),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          f.value,
+                          maxLines: 1,
+                          style: Typo.num(skin.text, size: 14, weight: FontWeight.w700),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -1739,59 +2010,115 @@ class _TravelBanner extends StatelessWidget {
     final bool showAllRow = total > 1;
     final Color accent = hasTrip ? skin.warning : const Color(0xFFF472B6);
 
-    final Widget? mainRow;
+    Widget body;
     if (hasTrip) {
       final Map<String, Object?> t = trips.first;
       final int dueAt = ((t['due_at'] as num?) ?? 0).toInt();
       final String title = '${t['title'] ?? 'Upcoming journey'}';
-      final List<String> details = travelDetailBits(t);
-      final String when = '${travelCountdown(dueAt, nowMs: now)} · ${istTimeLabel(dueAt)}';
-      // The banner opens the booking SMS, not an external site. Tapping a
-      // banner used to jump straight to the IRCTC enquiry page, which hid the
-      // message the reminder came from and gave no chance to copy the PNR first.
-      mainRow = Semantics(
+      final List<_TicketFact> facts = _facts(t);
+      final String countdown = travelCountdown(dueAt, nowMs: now);
+      final String spoken = <String>[
+        'Upcoming journey',
+        title,
+        '$countdown ${istTimeLabel(dueAt)}',
+        for (final _TicketFact f in facts) '${f.label.toLowerCase()} ${f.value}',
+        'View message',
+      ].join('. ');
+
+      // The card opens the booking SMS, not an external site. Tapping a banner
+      // used to jump straight to the IRCTC enquiry page, which hid the message
+      // the reminder came from and gave no chance to copy the PNR first.
+      body = Semantics(
         button: true,
-        label: 'Upcoming journey: $title, ${travelCountdown(dueAt, nowMs: now)}. View message.',
+        label: spoken,
         onTap: () => _openMessage(context, t),
         child: ExcludeSemantics(
           child: InkWell(
             borderRadius: BorderRadius.circular(20),
             onTap: () => _openMessage(context, t),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                Icon(Icons.train_rounded, size: 18, color: skin.warning),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Typo.body(skin.text, size: 12.5, weight: FontWeight.w600),
+                // Header: transport badge, title and the View SMS action.
+                Row(
+                  children: <Widget>[
+                    Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: skin.warning.withValues(alpha: skin.dark ? 0.15 : 0.12),
+                        borderRadius: BorderRadius.circular(11),
+                        border: Border.all(color: skin.warning.withValues(alpha: 0.30)),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        when,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Typo.body(skin.warning, size: 10.5),
+                      child: Icon(Icons.train_rounded, size: 18, color: skin.warning),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Typo.body(skin.text,
+                                size: 13.5, weight: FontWeight.w700, height: 1.2),
+                          ),
+                          const SizedBox(height: 2),
+                          Text('UPCOMING JOURNEY',
+                              style: Typo.label(skin.textFaint, size: 8.5)),
+                        ],
                       ),
-                      if (details.isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 2),
-                        Text(
-                          details.join(' · '),
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: Typo.body(skin.textDim, size: 10, height: 1.3),
-                        ),
-                      ],
-                    ],
-                  ),
+                    ),
+                    const SizedBox(width: 8),
+                    _pill(skin.warning),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                _viewSmsPill(skin.warning),
+                const SizedBox(height: 12),
+                // Itinerary: departure time in its own column, route beside it.
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: <Widget>[
+                    SizedBox(
+                      width: 86,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              istTimeLabel(dueAt),
+                              maxLines: 1,
+                              style: Typo.num(skin.text,
+                                  size: 24, weight: FontWeight.w700, tracking: -0.8),
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            countdown.toUpperCase(),
+                            style: Typo.label(skin.warning, size: 9.5, weight: FontWeight.w700),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _shortDate(dueAt),
+                            style: Typo.body(skin.textFaint, size: 10.5, height: 1.15),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(width: 1, height: 50, color: skin.line),
+                    const SizedBox(width: 12),
+                    Expanded(child: _routeLine(t)),
+                  ],
+                ),
+                if (facts.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 12),
+                  _factsPanel(facts),
+                ],
               ],
             ),
           ),
@@ -1801,7 +2128,11 @@ class _TravelBanner extends StatelessWidget {
       final Map<String, Object?> latest = bookings.first;
       final String brand = '${latest['brand'] ?? 'Booking'}';
       final String category = '${latest['category'] ?? 'other'}';
-      mainRow = Semantics(
+      final String headline = total == 1 ? bookingTitle(latest) : 'Bookings';
+      final String line = total == 1
+          ? _bookingLine(latest)
+          : '$total saved · BookMyShow, RedBus, District and more';
+      body = Semantics(
         button: true,
         label: 'Bookings: $total saved. View all.',
         onTap: () => _openBoard(context, trips),
@@ -1811,30 +2142,41 @@ class _TravelBanner extends StatelessWidget {
             onTap: () => _openBoard(context, trips),
             child: Row(
               children: <Widget>[
-                Icon(bookingIcon(brand, category), size: 18, color: accent),
-                const SizedBox(width: 9),
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: skin.dark ? 0.15 : 0.12),
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(color: accent.withValues(alpha: 0.30)),
+                  ),
+                  child: Icon(bookingIcon(brand, category), size: 17, color: accent),
+                ),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
                       Text(
-                        total == 1 ? bookingTitle(latest) : 'Bookings',
+                        headline,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: Typo.body(skin.text, size: 12.5, weight: FontWeight.w600),
+                        style: Typo.body(skin.text,
+                            size: 13.5, weight: FontWeight.w700, height: 1.2),
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 3),
                       Text(
-                        total == 1 ? _bookingLine(latest) : '$total saved · BookMyShow, RedBus, District and more',
-                        maxLines: 1,
+                        line,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: Typo.body(accent, size: 10.5),
+                        style: Typo.body(skin.textDim, size: 11.5, height: 1.3),
                       ),
                     ],
                   ),
                 ),
                 const SizedBox(width: 8),
-                _viewSmsPill(accent, label: 'View all'),
+                _pill(accent, label: 'View all'),
               ],
             ),
           ),
@@ -1843,18 +2185,18 @@ class _TravelBanner extends StatelessWidget {
     }
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
+      padding: const EdgeInsets.only(top: 2, bottom: 8),
       child: Glass(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
         glow: accent,
+        borderColor: hasTrip ? skin.warning.withValues(alpha: 0.24) : null,
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            mainRow,
+            body,
             if (showAllRow) ...<Widget>[
-              const SizedBox(height: 8),
-              Divider(height: 1, color: skin.lineSoft),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               Semantics(
                 button: true,
                 label: 'View all $total trips and bookings',
@@ -1863,14 +2205,21 @@ class _TravelBanner extends StatelessWidget {
                   child: InkWell(
                     borderRadius: BorderRadius.circular(10),
                     onTap: () => _openBoard(context, trips),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
                       child: Row(
                         children: <Widget>[
+                          Icon(Icons.confirmation_number_outlined, size: 14, color: accent),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               'View all $total trips & bookings',
-                              style: Typo.body(accent, size: 11.5, weight: FontWeight.w600),
+                              style: Typo.body(accent,
+                                  size: 11.5, weight: FontWeight.w600, height: 1.2),
                             ),
                           ),
                           Icon(Icons.chevron_right_rounded, size: 16, color: accent),
@@ -1895,6 +2244,14 @@ class _TravelBanner extends StatelessWidget {
     final int received = ((row['received_at'] as num?) ?? 0).toInt();
     return received > 0 ? 'Confirmed ${istDateLabel(received)}' : 'Saved from SMS';
   }
+}
+
+/// One labelled fact on the itinerary card (label above, value below).
+class _TicketFact {
+  const _TicketFact(this.label, this.value);
+
+  final String label;
+  final String value;
 }
 
 /// Live one-time codes, at the top of the inbox where they are needed.
@@ -2395,11 +2752,15 @@ class _SenderGroupState extends State<_SenderGroup> {
                     color: skin.textFaint,
                   ),
                   const SizedBox(width: 6),
-                  Text(
-                    '$count older ${count == 1 ? 'message' : 'messages'} from this sender',
-                    style: Typo.body(skin.textFaint, size: 11),
+                  Expanded(
+                    child: Text(
+                      '$count older ${count == 1 ? 'message' : 'messages'} from this sender',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Typo.body(skin.textFaint, size: 11),
+                    ),
                   ),
-                  const Spacer(),
+                  const SizedBox(width: 6),
                   Text(dayLabel(oldest), style: Typo.body(skin.textFaint, size: 10)),
                 ],
               ),
@@ -2465,8 +2826,21 @@ class _BucketHeader extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-          ] else
-            const Spacer(),
+          ],
+          const SizedBox(width: 10),
+          Expanded(
+            child: Container(
+              height: 1,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: <Color>[
+                    skin.line,
+                    skin.line.withValues(alpha: 0),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -2580,23 +2954,34 @@ class _MessageRow extends StatelessWidget {
                 children: <Widget>[
                   Row(
                     children: <Widget>[
-                      Flexible(
-                        child: _SenderName(
-                          name: display,
-                          address: name == null ? null : sender,
-                          skin: skin,
-                          unread: unread,
-                          onTap: onOpenThread,
+                      Expanded(
+                        child: Row(
+                          children: <Widget>[
+                            Flexible(
+                              child: _SenderName(
+                                name: display,
+                                address: name == null ? null : sender,
+                                skin: skin,
+                                unread: unread,
+                                onTap: onOpenThread,
+                              ),
+                            ),
+                            if (starred) ...<Widget>[
+                              const SizedBox(width: 5),
+                              Icon(Icons.star_rounded, size: 13, color: skin.warning),
+                            ],
+                          ],
                         ),
                       ),
-                      if (starred) ...<Widget>[
-                        const SizedBox(width: 5),
-                        Icon(Icons.star_rounded, size: 13, color: skin.warning),
-                      ],
-                      const Spacer(),
+                      const SizedBox(width: 8),
                       Text(
                         stampLabel(receivedAt),
-                        style: Typo.body(skin.textFaint, size: 11, height: 1.2),
+                        style: Typo.num(
+                          skin.textFaint,
+                          size: 10.5,
+                          weight: FontWeight.w500,
+                          tracking: 0,
+                        ),
                       ),
                       if (unread) ...<Widget>[
                         const SizedBox(width: 6),
@@ -2604,57 +2989,71 @@ class _MessageRow extends StatelessWidget {
                       ],
                     ],
                   ),
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 5),
                   Text(
                     body,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: Typo.body(skin.textDim, size: 12.5, height: 1.35),
+                    style: Typo.body(
+                      unread ? skin.text.withValues(alpha: 0.88) : skin.textDim,
+                      size: 12.5,
+                      height: 1.35,
+                    ),
                   ),
                   const SizedBox(height: 8),
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: <Widget>[
-                      CategoryChip(category, dense: true),
-                      if (liveCodes > 0) ...<Widget>[
-                        const SizedBox(width: 6),
-                        _Hint(icon: Icons.password_rounded, label: 'Code', color: skin.accent),
-                      ],
-                      if (dueAt != null) ...<Widget>[
-                        const SizedBox(width: 6),
-                        _Hint(
-                          icon: Icons.event_rounded,
-                          label: dueLabel(dueAt).replaceAll(' · ', ' '),
-                          color: dueAt < DateTime.now().millisecondsSinceEpoch
-                              ? skin.danger
-                              : skin.warning,
+                      // The chips wrap inside their own column so a busy row
+                      // (category + code + due + parcel + SIM) can never push
+                      // the amount off the right edge at large font sizes.
+                      Expanded(
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: <Widget>[
+                            CategoryChip(category, dense: true),
+                            if (liveCodes > 0)
+                              _Hint(
+                                icon: Icons.password_rounded,
+                                label: 'Code',
+                                color: skin.accent,
+                              ),
+                            if (dueAt != null)
+                              _Hint(
+                                icon: Icons.event_rounded,
+                                label: dueLabel(dueAt).replaceAll(' · ', ' '),
+                                color: dueAt < DateTime.now().millisecondsSinceEpoch
+                                    ? skin.danger
+                                    : skin.warning,
+                              ),
+                            if (parcel != null)
+                              _Hint(
+                                icon: Icons.local_shipping_rounded,
+                                label: parcel.replaceAll('_', ' '),
+                                color: skin.accent2,
+                              ),
+                            if (sim != null)
+                              _Hint(
+                                icon: Icons.sim_card_outlined,
+                                label: sim,
+                                color: skin.textFaint,
+                              ),
+                          ],
                         ),
-                      ],
-                      if (parcel != null) ...<Widget>[
-                        const SizedBox(width: 6),
-                        _Hint(
-                          icon: Icons.local_shipping_rounded,
-                          label: parcel.replaceAll('_', ' '),
-                          color: skin.accent2,
-                        ),
-                      ],
-                      if (sim != null) ...<Widget>[
-                        const SizedBox(width: 6),
-                        _Hint(
-                          icon: Icons.sim_card_outlined,
-                          label: sim,
-                          color: skin.textFaint,
-                        ),
-                      ],
-                      const Spacer(),
-                      if (amount != null)
+                      ),
+                      if (amount != null) ...<Widget>[
+                        const SizedBox(width: 8),
                         Text(
                           '${direction == 'credit' ? '+' : '−'}${money(amount.abs())}',
                           style: Typo.num(
                             direction == 'credit' ? skin.positive : skin.text,
-                            size: 13,
-                            weight: FontWeight.w600,
+                            size: 13.5,
+                            weight: FontWeight.w700,
                           ),
                         ),
+                      ],
                     ],
                   ),
                 ],
@@ -2696,37 +3095,37 @@ class _SenderName extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Widget nameText = Text(
-      name,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: Typo.body(
-        unread ? skin.text : skin.textDim,
-        size: 14,
-        weight: unread ? FontWeight.w600 : FontWeight.w500,
-        height: 1.2,
-      ),
+    final TextStyle nameStyle = Typo.body(
+      unread ? skin.text : skin.textDim,
+      size: 14,
+      weight: unread ? FontWeight.w700 : FontWeight.w500,
+      height: 1.2,
     );
     final bool showAddress =
         address != null && address!.isNotEmpty && address != name;
+    // One rich line instead of two flexible halves: on a wide rail the old
+    // name/address split only got half the row and pushed the timestamp into
+    // the middle. A single ellipsizing line keeps the address beside the name
+    // and lets the row's Expanded area own the whole width.
     return _makeTappable(
       showAddress
-          ? Row(
-              children: <Widget>[
-                Flexible(flex: 3, child: nameText),
-                const SizedBox(width: 6),
-                Flexible(
-                  flex: 2,
-                  child: Text(
-                    address!,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Typo.body(skin.textFaint, size: 10.5, height: 1.2),
-                  ),
+          ? Text.rich(
+              TextSpan(children: <InlineSpan>[
+                TextSpan(text: name, style: nameStyle),
+                TextSpan(
+                  text: '  $address',
+                  style: Typo.body(skin.textFaint, size: 10.5, height: 1.2),
                 ),
-              ],
+              ]),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             )
-          : nameText,
+          : Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: nameStyle,
+            ),
       onTap,
     );
   }

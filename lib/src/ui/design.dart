@@ -734,7 +734,7 @@ class FilterPill extends StatelessWidget {
             if (count != null && count! > 0) ...<Widget>[
               const SizedBox(width: 6),
               Text(
-                '$count',
+                countLabel(count!),
                 style: Typo.num(
                   selected ? tint : skin.textFaint,
                   size: 11.5,

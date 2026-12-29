@@ -125,10 +125,15 @@ void main() {
     // reachable through one explicit row (the old banner stopped at "+1 more").
     expect(find.text('View SMS'), findsOneWidget);
     expect(find.textContaining('PNR 5013063932'), findsWidgets);
-    // The banner itself states class, coach and seat with explicit labels.
-    expect(find.textContaining('Class SL'), findsWidgets);
-    expect(find.textContaining('Coach S11'), findsWidgets);
-    expect(find.textContaining('Seat 31'), findsWidgets);
+    // The banner states class, coach and seat in labelled fact tiles.
+    expect(find.text('CLASS'), findsOneWidget);
+    expect(find.text('SL'), findsOneWidget);
+    expect(find.text('COACH'), findsOneWidget);
+    expect(find.text('S11'), findsOneWidget);
+    expect(find.text('SEAT'), findsOneWidget);
+    expect(find.text('31'), findsOneWidget);
+    expect(find.text('TRAIN'), findsOneWidget);
+    expect(find.text('16866'), findsOneWidget);
     expect(find.text('View all 5 trips & bookings'), findsOneWidget);
 
     await tester.tap(find.text('View all 5 trips & bookings'));
@@ -185,14 +190,21 @@ void main() {
     ));
     await _settle(tester);
 
-    // Inbox banner carries the details, each labelled: class, coach, seat,
-    // boarding point, train, route and chart status.
-    expect(find.textContaining('Class 3A'), findsWidgets);
-    expect(find.textContaining('Coach B5 · Seat 11'), findsWidgets);
-    expect(find.textContaining('Board Thanjavur'), findsWidgets);
-    expect(find.textContaining('Train 22676'), findsWidgets);
-    expect(find.textContaining('Thanjavur → Tambaram'), findsWidgets);
-    expect(find.textContaining('Chart Prepared'), findsWidgets);
+    // Inbox banner carries every ticket detail as its own labelled tile:
+    // class, coach, seat, boarding point, train, route and chart status.
+    expect(find.text('CLASS'), findsOneWidget);
+    expect(find.text('3A'), findsOneWidget);
+    expect(find.text('COACH'), findsOneWidget);
+    expect(find.text('B5'), findsOneWidget);
+    expect(find.text('SEAT'), findsOneWidget);
+    expect(find.text('11'), findsOneWidget);
+    expect(find.text('BOARDING'), findsOneWidget);
+    expect(find.text('Thanjavur'), findsOneWidget);
+    expect(find.text('TRAIN'), findsOneWidget);
+    expect(find.text('22676'), findsOneWidget);
+    expect(find.text('Thanjavur → Tambaram'), findsOneWidget);
+    expect(find.text('CHART'), findsOneWidget);
+    expect(find.text('Prepared'), findsOneWidget);
 
     // The board row repeats them with View SMS.
     await tester.tap(find.text('View all 4 trips & bookings'));
@@ -242,13 +254,28 @@ void main() {
     ));
     await _settle(tester);
 
-    // The banner carries the compact ticket's class, coach/seat and city
-    // names rather than the bare TJ/MS codes.
-    expect(find.textContaining('Class SL'), findsWidgets);
-    expect(find.textContaining('Coach S4 · Seat 1'), findsWidgets);
-    expect(find.textContaining('Board Thanjavur'), findsWidgets);
-    expect(find.textContaining('Train 16866'), findsWidgets);
-    expect(find.textContaining('Thanjavur → Chennai Egmore'), findsWidgets);
+    // The banner carries every compact ticket detail in its labelled tiles,
+    // with city names rather than the bare TJ/MS codes.
+    expect(find.text('CLASS'), findsOneWidget);
+    expect(find.text('SL'), findsOneWidget);
+    expect(find.text('COACH'), findsOneWidget);
+    expect(find.text('S4'), findsOneWidget);
+    expect(find.text('SEAT'), findsOneWidget);
+    // "1" also appears in other counters on screen; pin it to the seat tile.
+    expect(
+      find.descendant(
+        of: find
+            .ancestor(of: find.text('SEAT'), matching: find.byType(Column))
+            .first,
+        matching: find.text('1'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('BOARDING'), findsOneWidget);
+    expect(find.text('Thanjavur'), findsOneWidget);
+    expect(find.text('TRAIN'), findsOneWidget);
+    expect(find.text('16866'), findsOneWidget);
+    expect(find.text('Thanjavur → Chennai Egmore'), findsOneWidget);
 
     await tester.tap(find.textContaining('PNR 5013063932').first);
     await tester.pumpAndSettle();

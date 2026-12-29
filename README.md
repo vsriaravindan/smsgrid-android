@@ -33,6 +33,42 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.27.0
+
+- **Inbox redesign: the journey card is a structured itinerary instead of a
+  run-on paragraph.** Header row: transport badge, `IRCTC · PNR …` title and the
+  `View SMS →` pill. Itinerary row: `9:50 PM` with `TOMORROW` and the date in
+  its own column, a hairline divider, then `Thanjavur → Chennai Egmore` in
+  display type (train name underneath when the SMS gives one). Ticket facts sit
+  in a tinted grid of labelled tiles: `STATUS`, `CLASS`, `COACH`, `SEAT`,
+  `BERTH`, `BOARDING`, `TRAIN`, `CHART`, three per row on phones and four on the
+  wide rail; long station names shrink to fit. Every detail the old banner
+  showed is kept — nothing was dropped for looks. `View all N trips & bookings`
+  is a full-width tinted action under the card.
+- **The journey card and the Jio strip now scroll with the message list.**
+  Previously the journey card and counters were pinned above the list while
+  the Jio strip scrolled inside it, so a phone spent most of its first screen
+  on cards before the first SMS. Now only the header, counters and filter row
+  are fixed; the journey ticket and Jio card lead the scroll (and still hide in
+  selection mode).
+- **Counters are two matched tiles** with icon badges and Indian digit grouping
+  (`4,682 unread`, `12,574 on device`), instead of one wide slab; filter pill
+  counts use the same grouping, and the filter row fades its right edge so
+  chips scroll off cleanly rather than being sliced mid-word.
+- **Jio daily data card is stacked and aligned:** icon badge + `JIO DAILY DATA`
+  + quota pill header; the headline (`50% used` / `No alert today`) sits above
+  the full-width usage detail; chevron in its own gutter; rounded progress bar.
+- **Message rows refined:** unread sender and preview are stronger, timestamps
+  use tabular numerals, the chip row wraps inside its own column so busy hints
+  can never push the amount off the right edge, and date headings carry a
+  fading hairline. On the wide desktop rail timestamps now sit at the right
+  edge instead of drifting to the middle.
+- **Verified:** `flutter analyze` clean; **1028 Flutter tests passed** (new
+  `test/inbox_layout_test.dart`: digit grouping, fact-grid labels and route,
+  the journey card scrolling away with the list, grouped counters). Goldens
+  regenerated and opened for phone, desktop, desktop light, grouped and
+  selection. Kotlin untouched (Dart-only change).
+
 ## What changed in 1.26.2
 
 - **The station map now covers every real code in the dataset, not 10,384 of

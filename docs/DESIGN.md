@@ -170,6 +170,18 @@ rows the old parser dropped; rebuilds pending automatic reminders through the
 current extractor. Restores run the same repair through v13/v16. A rules
 revision in settings triggers a one-time `reclassifyAll()` on boot.
 
+### Inbox layout pass (1.27.0, no schema change)
+
+The inbox journey banner is a structured ticket card: header (badge, title,
+`View SMS`), itinerary row (time/countdown/date column beside the route in
+display type, train name underneath) and a tinted facts grid (`_TicketFact`
+tiles for status, class, coach, seat, berth, boarding, train, chart) in
+`inbox_screen.dart`. The journey card and Jio strip are passed as the
+`_MessageList.leading` column so they scroll with the list; the header, two
+compact stat tiles (`_StatusStrip`) and filter row stay fixed. `countLabel()`
+in `format.dart` supplies Indian digit grouping for counters and filter pills.
+No schema or parser changes.
+
 ### v20 (1.26.1)
 
 No schema shape change: the bump re-runs `_backfillTravelDetails` once so

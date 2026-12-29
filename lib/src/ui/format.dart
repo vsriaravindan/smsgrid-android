@@ -20,6 +20,14 @@ final NumberFormat _inrPaise = NumberFormat.currency(
   decimalDigits: 2,
 );
 
+final NumberFormat _counts = NumberFormat.decimalPattern('en_IN');
+
+/// Whole-number count with Indian digit grouping: 4682 → "4,682".
+///
+/// Used wherever a running total sits on screen (stat tiles, filter pills) so
+/// five-digit inboxes read at a glance instead of as a wall of digits.
+String countLabel(int value) => _counts.format(value);
+
 /// Rupees, exactly: whole rupees unless the value carries paise.
 ///
 /// This is the only money formatter. There used to be a `moneyCompact` beside it
