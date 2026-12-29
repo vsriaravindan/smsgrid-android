@@ -48,6 +48,16 @@ object ReminderScheduler {
     const val OTP_CHANNEL_ID = "smsgrid_otp"
     const val EXTRA_ID = "reminder_id"
 
+    /// Notification ids are namespaced per kind so a code row id and a reminder
+    /// row id (independent autoincrement sequences) can never overwrite each
+    /// other's card, and neither can collide with message conversation ids
+    /// (0x3…, see [Notifier.conversationId]).
+    const val REMINDER_ID_BASE = 0x10000000
+    const val OTP_ID_BASE = 0x20000000
+
+    fun reminderNotificationId(id: Int): Int = REMINDER_ID_BASE or (id and 0x0FFFFFFF)
+    fun otpNotificationId(id: Int): Int = OTP_ID_BASE or (id and 0x0FFFFFFF)
+
     fun ensureOtpChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -219,6 +229,8 @@ object ReminderScheduler {
             @Suppress("DEPRECATION")
             Notification.Builder(context)
         }
+        val isOtp = channelId == OTP_CHANNEL_ID
+        val notificationId = if (isOtp) otpNotificationId(alarm.id) else reminderNotificationId(alarm.id)
         if (channelId == CHANNEL_ID) {
             builder.addAction(
                 0,
@@ -231,11 +243,10 @@ object ReminderScheduler {
                 actionIntent(context, alarm, ReminderActionReceiver.ACTION_SNOOZE, 2),
             )
         }
-        val isOtp = channelId == OTP_CHANNEL_ID
         if (isOtp) {
             // Copy straight from the shade: the whole point of a code alert is
             // that the owner never has to open anything to use it.
-            Notifier.actionCopyCode(context, builder, context, alarm.id, alarm.code, alarm.expiresAt)
+            Notifier.actionCopyCode(context, builder, context, notificationId, alarm.code, alarm.expiresAt)
             if (alarm.code.isNotBlank()) {
                 builder.setStyle(Notification.BigTextStyle().bigText(alarm.body))
             }
@@ -271,7 +282,7 @@ object ReminderScheduler {
                 )
             }
         }
-        manager.notify(alarm.id, builder.build())
+        manager.notify(notificationId, builder.build())
     }
 
     private fun actionIntent(
@@ -323,6 +334,7 @@ object ReminderScheduler {
                     body = item.optString("body"),
                     code = item.optString("code"),
                     expiresAt = item.optLong("expiresAt"),
+                    sender = item.optString("sender"),
                 )
             }
         } catch (_: Exception) {
@@ -341,6 +353,7 @@ object ReminderScheduler {
                     .put("body", alarm.body)
                     .put("code", alarm.code)
                     .put("expiresAt", alarm.expiresAt)
+                    .put("sender", alarm.sender)
             )
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

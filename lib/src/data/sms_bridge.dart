@@ -62,6 +62,7 @@ class SmsBridge {
     MethodChannel? channel,
     this.onRoleReturned,
     this.onNotificationOpen,
+    this.onDataChanged,
   }) : _channel = channel ?? const MethodChannel('app.smsgrid/sms') {
     _registerRoleCallback();
   }
@@ -74,7 +75,9 @@ class SmsBridge {
   /// where `setMethodCallHandler` asserts. Registering unconditionally turned
   /// every data test that happens to build a bridge into a failure.
   void _registerRoleCallback() {
-    if (onRoleReturned == null && onNotificationOpen == null) return;
+    if (onRoleReturned == null && onNotificationOpen == null && onDataChanged == null) {
+      return;
+    }
     try {
       _channel.setMethodCallHandler(_handleNativeCall);
     } catch (_) {
@@ -88,6 +91,10 @@ class SmsBridge {
   /// Called when a message notification was tapped while the app was open:
   /// `{sender, date}` identifies the SMS to open.
   final void Function(String sender, int date)? onNotificationOpen;
+
+  /// Called when a native receiver (notification "Mark as read", reminder Done
+  /// or Snooze) changed SQLite while the app was running.
+  final void Function()? onDataChanged;
 
   final MethodChannel _channel;
 
@@ -105,6 +112,8 @@ class SmsBridge {
         '${raw['sender'] ?? ''}',
         (raw['date'] as num?)?.toInt() ?? 0,
       );
+    } else if (call.method == 'dataChanged') {
+      onDataChanged?.call();
     }
     return null;
   }

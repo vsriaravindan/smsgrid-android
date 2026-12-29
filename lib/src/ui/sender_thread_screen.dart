@@ -125,6 +125,7 @@ class _SenderThreadScreenState extends State<SenderThreadScreen> {
   Future<void> _open(Map<String, Object?> row) async {
     final int id = ((row['id'] as num?) ?? 0).toInt();
     await widget.state.store.markRead(id);
+    unawaited(widget.state.dismissConversationNotification(widget.address));
     if (!mounted) return;
     setState(() {
       // The list owns its copies, so reflect the read state locally rather than

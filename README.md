@@ -33,6 +33,35 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.23.0
+
+Audited against **Fossify Messages** (the maintained open-source SMS app);
+the full comparison is in `docs/ROBUSTNESS-AUDIT-1.23.0.md`.
+
+- **Notification "Mark as read"** on every message card (Fossify parity): marks
+  the sender's unread rows read in SQLite, cancels only that card, clears the
+  bundled conversation history and tells the running app to refresh — no need
+  to open the app to clear a message you already read in the shade. Swiping a
+  card away now forgets its history; reading or hiding a message in the app
+  cancels its card.
+- **Notification ids are namespaced** (reminders `0x1…`, OTP alerts `0x2…`,
+  message conversations `0x3…`): a code row id and a reminder row id can no
+  longer overwrite each other's notification, and neither can collide with a
+  conversation hash.
+- **Native actions reach the live UI**: reminder Done/Snooze and message
+  Mark-as-read broadcast a package-scoped data-changed signal; the foreground
+  activity forwards it to Dart, which bumps `dataVersion` and reloads kept-alive
+  tabs (and refreshes them on returning to the foreground too). **Stored alarms
+  now keep `sender` and `code`**, closing a gap where a re-armed alert lost
+  where it came from. Boot receiver also re-arms on `TIME_SET` and
+  `TIMEZONE_CHANGED` like Fossify.
+- **Database:** `PRAGMA busy_timeout = 5000` on every connection (foreground,
+  background-ingest engine) and 3000 ms on raw receiver handles, so concurrent
+  writers wait instead of failing with `SQLITE_BUSY`. Schema v17 adds
+  `idx_messages_live_order (deleted, blocked, received_at DESC, id DESC)`: the
+  inbox's first page now streams from the index instead of sorting every live
+  message in a temp B-tree. Restore/erase also clear stale shade cards.
+
 ## What changed in 1.22.3
 
 - **Money and Tracker open instantly after a full app close.** The last-rendered

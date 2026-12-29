@@ -121,6 +121,22 @@ class NotificationBridge {
     }
   }
 
+  /// Drop the sender's message conversation card (after it was read in the
+  /// app, or its message hidden) and forget its bundled history.
+  Future<void> cancelConversation(String sender) async {
+    if (!_available || sender.trim().isEmpty) return;
+    try {
+      await _channel.invokeMethod<void>(
+        'cancelConversation',
+        <String, dynamic>{'sender': sender},
+      );
+    } on MissingPluginException {
+      _available = false;
+    } on PlatformException catch (error) {
+      debugPrint('conversation cancel failed: ${error.message}');
+    }
+  }
+
   Future<void> cancelAll() async {
     if (!_available) return;
     try {

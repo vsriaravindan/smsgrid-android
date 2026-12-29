@@ -2,8 +2,11 @@ package app.smsgrid.smsgrid
 
 import android.app.role.RoleManager
 import android.app.AlarmManager
+import android.content.BroadcastReceiver
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
@@ -16,6 +19,12 @@ import android.view.WindowManager
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+
+/// Package-scoped broadcast from native receivers (notification "Mark as read",
+/// reminder Done / Snooze) that changed SQLite behind the UI's back. The
+/// foreground activity re-broadcasts it to Dart over the SMS channel so open
+/// tabs and the cached views reload.
+const val ACTION_DATA_CHANGED = "app.smsgrid.DATA_CHANGED"
 
 /**
  * Hosts the Flutter UI and exposes exactly two native capabilities:
@@ -76,11 +85,40 @@ class MainActivity : FlutterFragmentActivity() {
     /// which is exactly what SAF exists to avoid.
     private var pendingSaveBytes: ByteArray? = null
 
+    /// Receives [ACTION_DATA_CHANGED] while the activity exists and forwards it
+    /// to Dart. Registered for the activity's lifetime (not the resumable state)
+    /// so a change made while a dialog or the role screen is on top is not lost.
+    private val dataChangedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == ACTION_DATA_CHANGED) {
+                smsChannelRef?.invokeMethod("dataChanged", null)
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         requestHighestRefreshRate()
         captureComposeIntent(intent)
         captureOpenIntent(intent)
+        try {
+            val filter = IntentFilter(ACTION_DATA_CHANGED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(dataChangedReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(dataChangedReceiver, filter)
+            }
+        } catch (_: Exception) {
+            // A missing receiver only costs an in-place refresh.
+        }
+    }
+
+    override fun onDestroy() {
+        try {
+            unregisterReceiver(dataChangedReceiver)
+        } catch (_: Exception) {
+        }
+        super.onDestroy()
     }
 
     /**
@@ -563,6 +601,13 @@ class MainActivity : FlutterFragmentActivity() {
 
                     "cancelAll" -> {
                         ReminderScheduler.cancelAll(this)
+                        result.success(null)
+                    }
+
+                    // The owner read the conversation in the app: drop its
+                    // notification, or the shade keeps claiming it is unread.
+                    "cancelConversation" -> {
+                        Notifier.cancelConversation(this, call.argument<String>("sender") ?: "")
                         result.success(null)
                     }
 

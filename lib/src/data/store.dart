@@ -36,7 +36,7 @@ import 'sms_export.dart';
 /// v14: manual money corrections (`transactions.manual`, `excluded`), explicit
 /// payment movement ids, card-payment attribution/manual-settle flags, reminder
 /// lead times and recurrence, and learned merchant categories.
-const int kSchemaVersion = 16;
+const int kSchemaVersion = 17;
 
 /// The lookback the account-movement replay reads.
 ///
@@ -275,6 +275,14 @@ class Store {
           try {
             await db.execute('PRAGMA journal_mode = WAL');
           } catch (_) {}
+          // The foreground app, the background-ingest engine and notification
+          // action receivers can hold this database open at the same moment.
+          // With SQLite's default zero timeout, the second writer fails at once
+          // with SQLITE_BUSY (a dropped ingest, a failed reminder action);
+          // waiting up to five seconds turns that into a short pause.
+          try {
+            await db.rawQuery('PRAGMA busy_timeout = 5000');
+          } catch (_) {}
         },
       ),
     );
@@ -305,6 +313,7 @@ class Store {
     await _applyV14(db);
     await _applyV15(db);
     await _applyV16(db);
+    await _applyV17(db);
   }
 
   /// The version 1 shape, byte for byte.
@@ -2239,6 +2248,23 @@ class Store {
     if (from < 16) {
       await _applyV16(db);
     }
+    if (from < 17) {
+      await _applyV17(db);
+    }
+  }
+
+  /// Version 17: an index that serves the inbox list in stored order.
+  ///
+  /// The first inbox page used `idx_messages_live_rank (deleted=?)` and then
+  /// sorted every live row in a TEMP B-TREE before LIMIT could apply — a full
+  /// scan and sort on a 3,000+ message mailbox. This index matches the WHERE
+  /// (deleted, blocked) and the ORDER BY (received_at DESC, id DESC), so SQLite
+  /// walks it and stops after the page.
+  static Future<void> _applyV17(sql.Database db) async {
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_messages_live_order '
+      'ON messages(deleted, blocked, received_at DESC, id DESC)',
+    );
   }
 
   /// Version 16: re-derive stored money rows and pending reminders from the

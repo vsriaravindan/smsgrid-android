@@ -390,6 +390,7 @@ class _InboxScreenState extends State<InboxScreen> {
       try {
         await widget.state.store.markRead(id);
         await widget.state.refreshCounts();
+        await widget.state.dismissConversationNotification('${row['sender'] ?? ''}');
       } catch (_) {
         // Bookkeeping only: the message screen is already opening.
       }
@@ -2601,6 +2602,7 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
     if (ok != true) return;
     await widget.state.store.deleteMessage((_message['id']! as num).toInt());
     await widget.state.refreshCounts();
+    unawaited(widget.state.dismissConversationNotification('${_message['sender'] ?? ''}'));
     if (!mounted) return;
     Navigator.of(context).pop();
   }

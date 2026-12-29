@@ -93,6 +93,7 @@ class AppState extends ChangeNotifier {
         SmsBridge(
           onRoleReturned: _onRoleReturned,
           onNotificationOpen: _onNotificationOpen,
+          onDataChanged: _onNativeDataChanged,
         );
   }
 
@@ -195,10 +196,16 @@ class AppState extends ChangeNotifier {
 
   /// Data changed wholesale (restore, erase, demo add/remove): drop every
   /// snapshot — memory and disk — bump the version so kept-alive tabs reload,
-  /// and refresh what the shell shows.
+  /// clear stale cards from the shade, and refresh what the shell shows.
   Future<void> onDataReplaced() async {
     await _wipeUiCache();
     dataVersion++;
+    // Cards in the shade describe data that no longer exists. cancelAll also
+    // drops the stored alarm list; scheduleReminders below re-arms it from the
+    // new rows when notifications are on.
+    try {
+      await _notifications.cancelAll();
+    } catch (_) {}
     try {
       await refreshCounts();
     } catch (_) {}
@@ -206,6 +213,31 @@ class AppState extends ChangeNotifier {
       await scheduleReminders();
     } catch (_) {}
     _safeNotify();
+  }
+
+  /// A native receiver (notification "Mark as read", reminder Done / Snooze)
+  /// changed SQLite while the app was open: bump the version so kept-alive tabs
+  /// reload, refresh the counters and re-arm alarms from the new state.
+  void _onNativeDataChanged() {
+    if (_disposed) return;
+    dataVersion++;
+    unawaited(() async {
+      try {
+        await refreshCounts();
+      } catch (_) {}
+      try {
+        await scheduleReminders();
+      } catch (_) {}
+      _safeNotify();
+    }());
+  }
+
+  /// The owner read or hid this conversation in the app: drop its notification
+  /// card so the shade does not keep claiming unread messages.
+  Future<void> dismissConversationNotification(String sender) async {
+    try {
+      await _notifications.cancelConversation(sender);
+    } catch (_) {}
   }
 
   /// Messages ingested in the last sweep, for the "Imported N" hint.
@@ -912,6 +944,10 @@ class AppState extends ChangeNotifier {
       await syncInbox(allowFull: false);
     }
     await refreshCounts();
+    // Coming back to the foreground: reload kept-alive tabs silently. A
+    // notification action taken while the app was in the background (Mark as
+    // read, reminder Done/Snooze) changed SQLite without telling the paused UI.
+    dataVersion++;
     notifyListeners();
   }
 

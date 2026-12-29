@@ -22,7 +22,6 @@ class ReminderSchedulerTest {
     fun sync_does_not_cancel_the_notification_shade() {
         ReminderScheduler.sync(context, listOf(ReminderAlarm(1, System.currentTimeMillis() + 3_600_000, "Bill", "Rs 4320 due")))
         // Post something the user has not read.
-        ReminderScheduler.notify(context, ReminderAlarm(99, System.currentTimeMillis(), "Bank", "OTP 481920"))
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.notify(99, android.app.Notification.Builder(context, ReminderScheduler.CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_message).setContentTitle("Bank").setContentText("OTP").build())

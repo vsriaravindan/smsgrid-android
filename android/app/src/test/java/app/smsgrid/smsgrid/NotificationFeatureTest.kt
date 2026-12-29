@@ -62,7 +62,8 @@ class NotificationFeatureTest {
         assertEquals(1, RobolectricShadows.activeNotifications(nm))
         val intent = Intent(context, CopyCodeActivity::class.java).apply {
             putExtra(CopyCodeActivity.EXTRA_CODE, "482913")
-            putExtra(CopyCodeActivity.EXTRA_NOTIFICATION_ID, 78)
+            // The posted card lives under the OTP namespace, not the raw code id.
+            putExtra(CopyCodeActivity.EXTRA_NOTIFICATION_ID, ReminderScheduler.otpNotificationId(78))
         }
         Robolectric.buildActivity(CopyCodeActivity::class.java, intent).setup()
         val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
@@ -96,7 +97,7 @@ class NotificationFeatureTest {
         )
         val nm = context.getSystemService(NotificationManager::class.java)
         val posted = RobolectricShadows.single(nm)
-        assertEquals(1, posted.actions.size)
-        assertEquals("Copy code", posted.actions[0].title.toString())
+        val titles = posted.actions.map { it.title.toString() }
+        assertEquals(listOf("Copy code", "Mark as read"), titles)
     }
 }

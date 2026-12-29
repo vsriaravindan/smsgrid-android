@@ -604,7 +604,7 @@ void main() {
 
       final Store upgraded = await Store.open(path: path);
       addTearDown(upgraded.close);
-      expect(await upgraded.db.getVersion(), 16);
+      expect(await upgraded.db.getVersion(), kSchemaVersion);
       final Map<String, Object?> tx = (await upgraded.db.rawQuery('''
         SELECT t.* FROM transactions t JOIN messages m ON m.id = t.message_id
          WHERE m.external_id = 'slice_internal'

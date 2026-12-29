@@ -18,6 +18,11 @@ class BootReceiver : BroadcastReceiver() {
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_MY_PACKAGE_REPLACED,
             "android.intent.action.QUICKBOOT_POWERON",
+            // A changed clock or time zone can move every future instant relative
+            // to now; re-arm from the stored alarms so none is left behind
+            // (Fossify Messages reschedules on the same broadcasts).
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED,
             -> {
                 ReminderScheduler.rearm(context)
                 BackupReminder.rearm(context)

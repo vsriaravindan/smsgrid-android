@@ -11,6 +11,8 @@ library;
 // package that is newer than this app's dependency floor. Migrating is a
 // separate change from this one; suppressing it locally keeps `analyze`
 // honest about everything else.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
@@ -105,6 +107,9 @@ class _AppShellState extends State<AppShell> {
 
   Future<void> _openNotificationMessage(String sender, int date) async {
     final Store store = widget.state.store;
+    // Tapping the card consumed it; drop its bundled history too so the next
+    // message from this sender starts a fresh card.
+    unawaited(widget.state.dismissConversationNotification(sender));
     Map<String, Object?>? found;
     try {
       final List<Map<String, Object?>> rows =

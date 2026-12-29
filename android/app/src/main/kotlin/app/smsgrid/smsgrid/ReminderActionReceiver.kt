@@ -29,14 +29,16 @@ class ReminderActionReceiver : BroadcastReceiver() {
             when (action) {
                 ACTION_DONE -> {
                     markDone(context, id)
-                    manager?.cancel(id)
+                    manager?.cancel(ReminderScheduler.reminderNotificationId(id))
+                    notifyDataChanged(context)
                 }
                 ACTION_SNOOZE -> {
                     val now = System.currentTimeMillis()
                     val until = now + SNOOZE_MS
                     snooze(context, id, until)
                     ReminderScheduler.rescheduleOne(context, id, until, title, body)
-                    manager?.cancel(id)
+                    manager?.cancel(ReminderScheduler.reminderNotificationId(id))
+                    notifyDataChanged(context)
                 }
             }
         } catch (e: Exception) {
@@ -51,11 +53,28 @@ class ReminderActionReceiver : BroadcastReceiver() {
     private fun db(context: Context): SQLiteDatabase? {
         val file = context.getDatabasePath("smsgrid.db")
         if (!file.exists()) return null
-        return SQLiteDatabase.openDatabase(
+        val db = SQLiteDatabase.openDatabase(
             file.path,
             null,
             SQLiteDatabase.OPEN_READWRITE,
         )
+        // Another engine (foreground or background Flutter) may be writing at
+        // this instant; wait for the lock instead of failing the action.
+        try {
+            db.execSQL("PRAGMA busy_timeout = 3000")
+        } catch (_: Exception) {
+        }
+        return db
+    }
+
+    /// Tell the running app the rows changed, so kept-alive tabs reload at once.
+    private fun notifyDataChanged(context: Context) {
+        try {
+            context.sendBroadcast(
+                Intent(ACTION_DATA_CHANGED).setPackage(context.packageName)
+            )
+        } catch (_: Exception) {
+        }
     }
 
     private fun markDone(context: Context, id: Int) {

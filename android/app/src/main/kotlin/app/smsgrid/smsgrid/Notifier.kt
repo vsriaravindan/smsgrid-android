@@ -164,6 +164,7 @@ object Notifier {
         }
 
         actionCopyCode(context, builder, context, id, code, expiresAt)
+        addMessageActions(context, builder, sender, id)
         if (code.isNotBlank() && expiresAt > System.currentTimeMillis() &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
         ) {
@@ -180,6 +181,72 @@ object Notifier {
             // Permission revoked between the check and the post.
         }
     }
+
+    /**
+     * "Mark as read" (clears the sender's unread rows and the card, without
+     * opening the app) and a delete intent that forgets the conversation
+     * history when the card is swiped away. Both are the same things Fossify
+     * Messages offers; an alert you can only open or ignore makes the owner
+     * launch the app for a message they already read in the shade.
+     */
+    private fun addMessageActions(
+        context: Context,
+        builder: Notification.Builder,
+        sender: String,
+        notificationId: Int,
+    ) {
+        val markRead = Intent(context, MessageActionReceiver::class.java).apply {
+            action = MessageActionReceiver.ACTION_MARK_READ
+            putExtra(MessageActionReceiver.EXTRA_SENDER, sender)
+            putExtra(MessageActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+        }
+        builder.addAction(
+            0,
+            "Mark as read",
+            PendingIntent.getBroadcast(
+                context,
+                notificationId,
+                markRead,
+                PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag(),
+            ),
+        )
+        val dismissed = Intent(context, MessageActionReceiver::class.java).apply {
+            action = MessageActionReceiver.ACTION_DISMISSED
+            putExtra(MessageActionReceiver.EXTRA_SENDER, sender)
+        }
+        builder.setDeleteIntent(
+            PendingIntent.getBroadcast(
+                context,
+                notificationId,
+                dismissed,
+                PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag(),
+            ),
+        )
+    }
+
+    /** Drop a sender's conversation card and forget its message history. */
+    fun cancelConversation(context: Context, sender: String) {
+        val who = sender.ifBlank { "Unknown sender" }
+        try {
+            context.getSystemService(NotificationManager::class.java)?.cancel(conversationId(who))
+        } catch (_: Exception) {
+        }
+        clearThreadHistory(context, who)
+    }
+
+    /** The next message from [sender] starts a fresh conversation card. */
+    fun clearThreadHistory(context: Context, sender: String) {
+        val who = sender.ifBlank { "Unknown sender" }
+        try {
+            context.applicationContext
+                .getSharedPreferences(THREAD_PREFS, Context.MODE_PRIVATE)
+                .edit().remove("t_" + who.hashCode()).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun immutableFlag(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
 
     /**
      * Add a "Copy code" action that copies straight to the clipboard and closes
@@ -249,11 +316,18 @@ object Notifier {
         return items
     }
 
-    /** Positive, stable, distinct per sender conversation. */
-    private fun conversationId(sender: String): Int {
-        val raw = "conversation|$sender".hashCode()
-        return if (raw == Int.MIN_VALUE) 1 else kotlin.math.abs(raw)
+    /**
+     * Message conversation notification ids live in their own namespace
+     * (0x3…), separate from reminder cards (0x1…) and OTP alerts (0x2…), so a
+     * conversation hash can never replace a reminder or an OTP card.
+     * Positive, stable, distinct per sender conversation.
+     */
+    fun conversationId(sender: String): Int {
+        val who = sender.ifBlank { "Unknown sender" }
+        return MESSAGE_ID_BASE or ("conversation|$who".hashCode() and 0x0FFFFFFF)
     }
+
+    const val MESSAGE_ID_BASE = 0x30000000
 
     /** Positive, stable, and distinct per message. */
     private fun stableId(sender: String, date: Long): Int {

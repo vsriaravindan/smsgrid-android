@@ -165,6 +165,15 @@ rows the old parser dropped; rebuilds pending automatic reminders through the
 current extractor. Restores run the same repair through v13/v16. A rules
 revision in settings triggers a one-time `reclassifyAll()` on boot.
 
+### v17 (1.23.0)
+
+`idx_messages_live_order (deleted, blocked, received_at DESC, id DESC)` lets the
+inbox's first page stream from the index instead of sorting every live row in a
+temp B-tree. Every connection also sets `PRAGMA busy_timeout = 5000` (the
+foreground engine, the background-ingest engine and native receivers share the
+file), and notification ids are namespaced per kind so reminder, OTP and
+message cards cannot overwrite each other.
+
 ### v15 (1.12.0)
 
 Reminder travel detail columns: `ref_no`, `vehicle_no`, `travel_class`, `coach`, `seat`,
