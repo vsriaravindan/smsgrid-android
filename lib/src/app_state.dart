@@ -67,6 +67,15 @@ const Duration kFullSweepEvery = Duration(hours: 24);
 /// paging and completion rules with small inboxes.
 const int kSweepPage = 500;
 
+/// The newest inbox messages one full sweep reads.
+///
+/// The app imports the recent window, as it always has; walking the whole
+/// mailbox to pull in years of old SMS meant thousands of slow inserts against a
+/// live UI — Money, Tracker and opening a message all waited behind them on the
+/// owner's phone. A sweep that reads this window has done its job and starts the
+/// 24-hour throttle; only an inbox that fits inside the window is reconciled.
+const int kFullSweepMaxMessages = 3000;
+
 
 // ignore_for_file: prefer_initializing_formals
 class AppState extends ChangeNotifier {
@@ -851,7 +860,7 @@ class AppState extends ChangeNotifier {
   Future<void> syncInbox({
     bool full = false,
     bool allowFull = true,
-    int limit = 0,
+    int limit = kFullSweepMaxMessages,
     int pageSize = kSweepPage,
   }) async {
     if (!isReady) await boot();
@@ -982,12 +991,18 @@ class AppState extends ChangeNotifier {
       }
       lastRemoved = 0;
 
-      // Reconcile only when this read walked the whole inbox. Reconciling against
-      // a partial page would mark every message outside the page as deleted.
-      if (since == null && inboxRead.complete) {
-        lastRemoved = await store.reconcileDeviceMessages(
-          <String>{for (final DeviceSms sms in fromInbox) 'sms_${sms.id}'},
-        );
+      // A since-null sweep has done its job once it has read its window, even
+      // when the phone holds older messages beyond that window: stamp the sweep
+      // so the 24-hour throttle starts. Leaving it unstamped was what made every
+      // launch re-run the full sweep. Reconcile only when the read walked the
+      // ENTIRE inbox — reconciling against a window would retire everything
+      // older than the window as if it had been deleted.
+      if (since == null) {
+        if (inboxRead.complete) {
+          lastRemoved = await store.reconcileDeviceMessages(
+            <String>{for (final DeviceSms sms in fromInbox) 'sms_${sms.id}'},
+          );
+        }
         await store.setSetting(_kFullSweepKey, '${DateTime.now().millisecondsSinceEpoch}');
       }
 

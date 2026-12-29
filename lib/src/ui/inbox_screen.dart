@@ -382,7 +382,18 @@ class _InboxScreenState extends State<InboxScreen> {
   }
 
   Future<void> _open(Map<String, Object?> row) async {
-    await widget.state.store.markRead((row['id']! as num).toInt());
+    // Open at once. Marking the row read is bookkeeping, not a precondition for
+    // the message screen; awaiting it put the whole database queue in front of
+    // the tap, so opening an SMS waited behind whatever write was running.
+    final int id = (row['id']! as num).toInt();
+    unawaited(() async {
+      try {
+        await widget.state.store.markRead(id);
+        await widget.state.refreshCounts();
+      } catch (_) {
+        // Bookkeeping only: the message screen is already opening.
+      }
+    }());
     if (!mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(

@@ -14,6 +14,7 @@ import 'package:smsgrid/src/core/rules.dart';
 import 'package:smsgrid/src/core/tracker.dart';
 import 'package:smsgrid/src/data/store.dart';
 import 'package:smsgrid/src/ui/design.dart';
+import 'package:smsgrid/src/ui/format.dart';
 import 'package:smsgrid/src/ui/reminders_screen.dart';
 
 import 'render_screens.dart' show loadFonts;
@@ -27,6 +28,15 @@ Future<void> _settle(WidgetTester tester, {int frames = 8}) async {
     await tester.pump(const Duration(milliseconds: 80));
   }
 }
+
+/// Safe-to-spend the screen should show for the seed, computed from the same
+/// data with the same core functions instead of a hard-coded sum. The seeded
+/// Netflix charge lands on the 15th-relative date; on the 27th–29th of a month
+/// it shares a day with the salary credit, so which balance is latest (80,000
+/// or 78,702) flips with the calendar. A hard-coded expectation failed on such
+/// days with no app defect at all.
+String _expectedAmount = '';
+String _expectedLeft = '';
 
 Future<AppState> _seedTracker(WidgetTester tester) async {
   tester.view.physicalSize = _kPhone;
@@ -91,6 +101,26 @@ Future<AppState> _seedTracker(WidgetTester tester) async {
         '${on(1)} 19:20, Coach S4 Seat 32 (Confirmed). Happy journey!',
         now - 7200000);
 
+    final int nowMs = DateTime.now().millisecondsSinceEpoch;
+    final List<Map<String, Object?>> accounts = await store.latestBalances();
+    final double balance = accounts.fold<double>(
+      0,
+      (double sum, Map<String, Object?> r) =>
+          sum + (((r['balance'] as num?) ?? 0).toDouble()),
+    );
+    final SafeToSpend safe = safeToSpend(
+      balance: balance,
+      reminders: await store.reminders(pendingOnly: true),
+      subscriptions: detectSubscriptions(
+        await store.subscriptionCandidates(),
+        nowMs: nowMs,
+      ),
+      payday: detectPayday(await store.incomeCandidates(), nowMs: nowMs),
+      nowMs: nowMs,
+    );
+    _expectedAmount = money(safe.spendable);
+    _expectedLeft = '$_expectedAmount left after bills & subs';
+
     final AppState s = AppState(store: store, engine: engine);
     s.phase = AppPhase.ready;
     s.localCount = await store.messageCount();
@@ -131,8 +161,8 @@ void main() {
     expect(find.text('Trips'), findsOneWidget);
     expect(find.text('Parcels'), findsOneWidget);
 
-    // Numbers behind the per-day figure: 80000 balance, 30900 bills, 649 subs.
-    expect(find.textContaining('₹48,451 left after bills & subs'), findsOneWidget);
+    // The figure behind the per-day number, computed from the seeded data.
+    expect(find.textContaining(_expectedLeft), findsOneWidget);
     expect(find.textContaining('2 items'), findsOneWidget);
     expect(find.text('1 overdue'), findsOneWidget);
 
@@ -276,13 +306,13 @@ void main() {
     await tester.runAsync(() => state.setHideNumbers(true));
     await _settle(tester, frames: 3);
 
-    expect(find.textContaining('₹48,451'), findsNothing);
+    expect(find.textContaining(_expectedAmount), findsNothing);
     expect(find.textContaining('•••• left after bills & subs'), findsOneWidget);
 
     // One tap on the eye brings every figure back, and persists the choice.
     await tester.tap(find.byTooltip('Show figures'));
     await _settle(tester, frames: 6);
-    expect(find.textContaining('₹48,451 left after bills & subs'), findsOneWidget);
+    expect(find.textContaining(_expectedLeft), findsOneWidget);
     expect(state.numbersHidden, isFalse);
     final String? saved = await tester.runAsync<String?>(
         () => state.store.getSetting('hide_numbers'));
@@ -303,7 +333,7 @@ void main() {
     expect(state.numbersHidden, isFalse,
         reason: 'the fingerprint switch promises amounts and totals still show');
     expect(state.balancesHidden, isTrue);
-    expect(find.textContaining('₹48,451 left after bills'), findsNothing,
+    expect(find.textContaining('$_expectedAmount left after bills'), findsNothing,
         reason: 'balance-derived safe-to-spend must hide while locked');
     expect(find.textContaining('•••• left after bills & subs'), findsOneWidget);
     expect(find.text('Reveal balances'), findsOneWidget);

@@ -342,6 +342,31 @@ void main() {
       state.dispose();
     });
 
+    test('a full sweep is capped to the newest window and still starts its throttle', () async {
+      final List<DeviceSms> inbox = <DeviceSms>[
+        for (int i = 0; i < 9; i++) sms('${i + 1}', 'Message ${i + 1}', now - i * kDay - kHour),
+      ];
+      final (AppState state, Store store, FakeSmsBridge bridge) = await boot(inbox);
+
+      await state.syncInbox(full: true, limit: 5, pageSize: 2);
+
+      final List<Map<String, Object?>> rows = await store.messages(limit: 20);
+      expect(rows, hasLength(5), reason: 'only the newest window is imported');
+      expect(rows.map((Map<String, Object?> r) => r['external_id']).toSet(),
+          <String>{'sms_1', 'sms_2', 'sms_3', 'sms_4', 'sms_5'});
+      expect(state.lastRemoved, 0,
+          reason: 'a windowed read must never reconcile messages older than the window');
+      expect(await store.getSetting('last_full_sweep'), isNotNull,
+          reason: 'a sweep that read its window has done its job and starts the 24h throttle');
+
+      // The next sweep is incremental, not another full read of the inbox.
+      bridge.reads = 0;
+      bridge.lastSince = null;
+      await state.syncInbox();
+      expect(bridge.reads, 1);
+      expect(bridge.lastSince, isNotNull);
+    });
+
     test('deleted messages are still reconciled after a paged sweep', () async {
       final List<DeviceSms> inbox = <DeviceSms>[
         for (int i = 1; i <= 5; i++) sms('$i', 'Message $i', now - i * kDay),

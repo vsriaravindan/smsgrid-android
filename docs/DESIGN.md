@@ -52,10 +52,12 @@ then stamped as swept — the old single capped read never finished on a 3,000+ 
 and re-ran the full sweep on every launch instead. `ingestMany` preloads known `external_id`s
 in batches, so a sweep of thousands of already-stored rows costs a handful of queries.
 `ingest` is keyed on `external_id` (`sms_<platformId>`), so overlapping sources never duplicate
-a message. Launch and resume run only the incremental sweep; a due full sweep is deferred by
-AppState for eight seconds, and `syncInbox` feeds `ingestMany` in batches of 100 records so each
-transaction commits quickly and queued UI reads run between batches. The shell keeps visited tabs
-mounted (`IndexedStack`); screens reload silently when `dataVersion` changes.
+a message. A full sweep reads the newest `kFullSweepMaxMessages` (3,000) rows only and stamps
+itself once that window is read; it reconciles only when the whole inbox fits in the window.
+Launch and resume run only the incremental sweep; a due full sweep is deferred by AppState for
+eight seconds, and `syncInbox` feeds `ingestMany` in batches of 100 records so each transaction
+commits quickly and queued UI reads run between batches. The shell keeps visited tabs mounted
+(`IndexedStack`); screens reload silently when `dataVersion` changes.
 
 ## 3. Schema (version 16)
 

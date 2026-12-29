@@ -33,6 +33,22 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.22.2
+
+- **A full sweep imports the newest 3,000 messages only — never the deep
+  history.** Paging made the sweep walk the entire mailbox, which on a phone
+  that has texted for years meant thousands of slow inserts of old SMS against
+  the live UI: Money and Tracker sat on their spinners and opening an SMS
+  waited seconds. `kFullSweepMaxMessages` caps the sweep window; a sweep that
+  reads its window stamps itself (the 24-hour throttle finally holds), and only
+  an inbox that fits inside the window is reconciled.
+- **Opening a message is immediate.** The tap no longer awaits the `markRead`
+  database write before navigating; read-marking and the count refresh run in
+  the background.
+- The 1.22.1 fixes remain: launch/resume run only the incremental sweep, a due
+  full sweep is deferred and batched, and visited tabs stay alive with silent
+  in-place refresh.
+
 ## What changed in 1.22.1
 
 - **Tabs no longer sit on a spinner — launch and tab switching are instant.**
