@@ -6,6 +6,8 @@ library;
 
 import 'package:intl/intl.dart';
 
+import '../core/rail_stations.dart' show railStationName;
+
 final NumberFormat _inr = NumberFormat.currency(
   locale: 'en_IN',
   symbol: '₹',
@@ -206,7 +208,7 @@ List<String> travelDetailBits(Map<String, Object?> row) {
   ];
   if (placeBits.isNotEmpty) bits.add(placeBits.join(' · '));
   final String boarding = '${row['boarding_point'] ?? ''}'.trim();
-  if (boarding.isNotEmpty) bits.add('Board $boarding');
+  if (boarding.isNotEmpty) bits.add('Board ${railStationName(boarding)}');
   final String trainNo = '${row['vehicle_no'] ?? ''}'.trim();
   final String trainName = '${row['train_name'] ?? ''}'.trim();
   if (trainNo.isNotEmpty || trainName.isNotEmpty) {
@@ -216,7 +218,9 @@ List<String> travelDetailBits(Map<String, Object?> row) {
   }
   final String from = '${row['from_code'] ?? ''}'.trim();
   final String to = '${row['to_code'] ?? ''}'.trim();
-  if (from.isNotEmpty && to.isNotEmpty) bits.add('$from → $to');
+  if (from.isNotEmpty && to.isNotEmpty) {
+    bits.add('${railStationName(from)} → ${railStationName(to)}');
+  }
   final String chart = '${row['chart_status'] ?? ''}'.trim();
   if (chart.isNotEmpty) bits.add(chart);
   return bits;

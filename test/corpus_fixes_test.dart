@@ -12,6 +12,8 @@ import 'package:smsgrid/src/core/bank_names.dart';
 import 'package:smsgrid/src/core/extract.dart';
 import 'package:smsgrid/src/core/rules.dart';
 import 'package:smsgrid/src/data/store.dart';
+import 'package:smsgrid/src/core/rail_stations.dart';
+import 'package:smsgrid/src/ui/format.dart';
 import 'package:smsgrid/src/ui/reminders_screen.dart';
 
 late RulesEngine engine;
@@ -69,6 +71,30 @@ void main() {
       // 04 Dec 2026 13:00 IST == 07:30 UTC.
       expect(r.dueAt, DateTime.utc(2026, 12, 4, 7, 30).millisecondsSinceEpoch);
       expect(r.issuer, 'pnr:7006199038');
+    });
+
+    test('compact IRCTC booking SMS yields class, coach, seat, route and boarding', () {
+      const String body =
+          'PNR:5013063932,TRN:16866,DOJ:29-12-26,SL,TJ-MS,DP:21:50,'
+          'Boarding at TJ only,\n'
+          'SRI ARAVINDAN V,S4 1,\n'
+          'Fare:345,C Fee:11.8+PG.This rail travel is insured.\n'
+          '-IRCTC';
+      final int now = DateTime.utc(2026, 12, 28, 10).millisecondsSinceEpoch;
+      final Reminder? r = extractReminder(body, nowMs: now);
+      expect(r, isNotNull);
+      expect(r!.kind, 'travel');
+      expect(r.title, 'IRCTC · PNR 5013063932');
+      expect(r.pnr, '5013063932');
+      expect(r.trainNo, '16866');
+      expect(r.travelClass, 'SL');
+      expect(r.coach, 'S4');
+      expect(r.seat, '1');
+      expect(r.fromStation, 'TJ');
+      expect(r.toStation, 'MS');
+      expect(r.boardingPoint, 'TJ');
+      // 29 Dec 2026 21:50 IST == 16:20 UTC.
+      expect(r.dueAt, DateTime.utc(2026, 12, 29, 16, 20).millisecondsSinceEpoch);
     });
 
     test('read every ticket detail: berth, train name, status, boarding, chart', () {
@@ -142,8 +168,8 @@ void main() {
       expect(line, contains('Coach B5 · Seat 11'));
       expect(line, contains('Train 22676'));
       expect(line, contains('Class 3A'));
-      expect(line, contains('Board TJ'));
-      expect(line, contains('TJ → TBM'));
+      expect(line, contains('Board Thanjavur'));
+      expect(line, contains('Thanjavur → Tambaram'));
       expect(line, contains('Chart Prepared'));
       expect(reminderReference(row), isNull,
           reason: 'PNR is already in the title, not repeated on the fact line');
@@ -617,6 +643,40 @@ void main() {
     });
   });
 
+  group('railway station names', () {
+    test('common Indian station codes resolve to readable city/station names', () {
+      expect(railStationName('TJ'), 'Thanjavur');
+      expect(railStationName('MS'), 'Chennai Egmore');
+      expect(railStationName('TBM'), 'Tambaram');
+      expect(railStationName('SBC'), 'Bangalore City Jn');
+      expect(railStationName('NDLS'), 'New Delhi');
+      expect(railStationName('MAS'), 'Chennai Central');
+      expect(railStationName(' tj '), 'Thanjavur',
+          reason: 'lookup trims and uppercases codes');
+      expect(railStationName('QZXQ'), 'QZXQ',
+          reason: 'unknown codes stay visible rather than becoming blank');
+      expect(railStationName(null), '');
+      expect(kRailStations.length, greaterThan(10000));
+    });
+
+    test('ticket facts use station names instead of bare codes', () {
+      final List<String> bits = travelDetailBits(<String, Object?>{
+        'travel_class': 'SL',
+        'coach': 'S4',
+        'seat': '1',
+        'boarding_point': 'TJ',
+        'vehicle_no': '16866',
+        'from_code': 'TJ',
+        'to_code': 'MS',
+      });
+      expect(bits, contains('Class SL'));
+      expect(bits, contains('Coach S4 · Seat 1'));
+      expect(bits, contains('Board Thanjavur'));
+      expect(bits, contains('Train 16866'));
+      expect(bits, contains('Thanjavur → Chennai Egmore'));
+    });
+  });
+
   group('schema 16 upgrade', () {
     test('rewrites old slice amounts and refills a BSNL reminder amount on reopen', () async {
       final Directory dir = await Directory.systemTemp.createTemp('cf_v16');
@@ -715,6 +775,57 @@ void main() {
       expect(rem['travel_class'], '3A');
       expect(rem['coach'], 'B5');
       expect(rem['seat'], '11');
+    });
+  });
+
+  group('schema 19 upgrade', () {
+    test('reparses compact IRCTC reminder so class, seat and route fill in', () async {
+      final Directory dir = await Directory.systemTemp.createTemp('cf_v19');
+      addTearDown(() => dir.delete(recursive: true));
+      final String path = '${dir.path}/t.db';
+      final Store s = await Store.open(path: path);
+      final int now = DateTime.utc(2026, 12, 28, 10).millisecondsSinceEpoch;
+      await add(
+        s,
+        'PNR:5013063932,TRN:16866,DOJ:29-12-26,SL,TJ-MS,DP:21:50,'
+        'Boarding at TJ only,\n'
+        'SRI ARAVINDAN V,S4 1,\n'
+        'Fare:345,C Fee:11.8+PG.This rail travel is insured.\n'
+        '-IRCTC',
+        sender: 'VM-IRSMSa-G',
+        id: 'compact_v20',
+        at: now,
+      );
+      // Simulate the row written by the 1.26.0 parser, which stored the PNR,
+      // train, date and boarding point but missed the compact class/seat/route.
+      await s.db.update(
+        'reminders',
+        <String, Object?>{
+          'travel_class': null,
+          'coach': null,
+          'seat': null,
+          'from_code': null,
+          'to_code': null,
+        },
+        where: 'message_id = (SELECT id FROM messages WHERE external_id = ?)',
+        whereArgs: <Object?>['compact_v20'],
+      );
+      await s.db.execute('PRAGMA user_version = 19');
+      await s.close();
+
+      final Store upgraded = await Store.open(path: path);
+      addTearDown(upgraded.close);
+      expect(await upgraded.db.getVersion(), kSchemaVersion);
+      final Map<String, Object?> rem = (await upgraded.db.rawQuery('''
+        SELECT r.* FROM reminders r JOIN messages m ON m.id = r.message_id
+         WHERE m.external_id = 'compact_v20'
+      ''')).single;
+      expect(rem['travel_class'], 'SL');
+      expect(rem['coach'], 'S4');
+      expect(rem['seat'], '1');
+      expect(rem['from_code'], 'TJ');
+      expect(rem['to_code'], 'MS');
+      expect(rem['boarding_point'], 'TJ');
     });
   });
 }

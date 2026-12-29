@@ -33,6 +33,32 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.26.1
+
+- **Compact IRCTC booking SMS now yields class, coach, seat, route and
+  boarding point.** IRCTC's short format
+  `PNR:5013063932,TRN:16866,DOJ:29-12-26,SL,TJ-MS,DP:21:50,Boarding at TJ only,`
+  `SRI ARAVINDAN V,S4 1,Fare:345,...` has no `Cls:`/`Coach:`/`Seat:` labels, so
+  the previous parser read only the PNR, train, date and boarding point. It now
+  reads the bare class token (`Class SL`), route token (`TJ-MS`), coach/seat
+  pair (`Coach S4`, `Seat 1`) and boarding station from that line.
+- **RAILWAY STATION CODES SHOW AS REAL PLACE NAMES.** Every station code is
+  bundled offline (10,384 Indian Railways codes — DataMeet Railways CC0 +
+  IamYVJ MIT via the India Railway Station Directory, fetched 2026-12-06).
+  `TJ` now reads **Thanjavur**, `MS` **Chennai Egmore**, `TBM` **Tambaram**,
+  `SBC` **Bangalore City Jn**, `NDLS` **New Delhi** — on the inbox banner,
+  board row, Tracker chips and Ticket details card, for both station codes and
+  boarding point. Unknown codes fall back to the code instead of going blank.
+- **Existing stored tickets are re-read once.** Schema v20 triggers the travel
+  backfill again so the PNR already on the phone gains its class, coach/seat
+  and station names on upgrade without re-importing.
+- **Copy any message from a sender's full conversation.** Opening a sender's
+  profile/all-messages screen now puts a copy icon on every bubble, and a
+  long-press on a bubble copies its text too, with a "Message copied"
+  confirmation. Before this the bubbles on that screen were plain text, so the
+  only copy route was opening each message's detail; both the copy button and
+  long-press make copying direct without leaving the conversation.
+
 ## What changed in 1.26.0
 
 - **IRCTC ticket details are read and shown explicitly — class, coach, seat and

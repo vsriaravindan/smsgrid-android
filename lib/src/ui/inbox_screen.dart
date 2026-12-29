@@ -20,6 +20,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../app_state.dart';
 import '../core/extract.dart' show Reminder, extractReminder;
 import '../core/jio_data.dart';
+import '../core/rail_stations.dart' show railStationName;
 import '../core/links.dart';
 import '../core/rules.dart';
 import '../core/sort.dart' as sort;
@@ -3606,14 +3607,20 @@ class _TravelTicketCard extends StatelessWidget {
     add('Coach', ticket.coach);
     add('Seat', ticket.seat);
     add('Berth', ticket.berth);
-    add('Boarding point', ticket.boardingPoint);
-    if ((ticket.fromStation ?? '').trim().isNotEmpty &&
-        (ticket.toStation ?? '').trim().isNotEmpty) {
-      add('Route', '${ticket.fromStation} → ${ticket.toStation}');
-    } else if ((ticket.fromStation ?? '').trim().isNotEmpty) {
-      add('From', ticket.fromStation);
-    } else if ((ticket.toStation ?? '').trim().isNotEmpty) {
-      add('To', ticket.toStation);
+    add(
+      'Boarding point',
+      (ticket.boardingPoint ?? '').trim().isEmpty
+          ? null
+          : railStationName(ticket.boardingPoint),
+    );
+    final String fromName = railStationName(ticket.fromStation);
+    final String toName = railStationName(ticket.toStation);
+    if (fromName.isNotEmpty && toName.isNotEmpty) {
+      add('Route', '$fromName → $toName');
+    } else if (fromName.isNotEmpty) {
+      add('From', fromName);
+    } else if (toName.isNotEmpty) {
+      add('To', toName);
     }
     final int? due = ticket.dueAt;
     if (due != null) add('Departs', istDateTimeLabel(due));

@@ -37,7 +37,7 @@ import 'sms_export.dart';
 /// v14: manual money corrections (`transactions.manual`, `excluded`), explicit
 /// payment movement ids, card-payment attribution/manual-settle flags, reminder
 /// lead times and recurrence, and learned merchant categories.
-const int kSchemaVersion = 19;
+const int kSchemaVersion = 20;
 
 /// The lookback the account-movement replay reads.
 ///
@@ -317,6 +317,7 @@ class Store {
     await _applyV17(db);
     await _applyV18(db);
     await _applyV19(db);
+    await _applyV20(db);
   }
 
   /// The version 1 shape, byte for byte.
@@ -2260,6 +2261,16 @@ class Store {
     if (from < 19) {
       await _applyV19(db);
     }
+    if (from < 20) {
+      await _applyV20(db);
+    }
+  }
+
+  /// Version 20: re-derive every stored travel reminder once more from its
+  /// source SMS, now that the compact IRCTC format parses class/route/coach/seat.
+  /// Schema shape is unchanged from v19; the bump is the one-time trigger.
+  static Future<void> _applyV20(sql.Database db) async {
+    await _backfillTravelDetails(db);
   }
 
   /// Version 19: the rest of what an IRCTC ticket SMS carries — boarding point,

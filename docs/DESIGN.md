@@ -170,6 +170,22 @@ rows the old parser dropped; rebuilds pending automatic reminders through the
 current extractor. Restores run the same repair through v13/v16. A rules
 revision in settings triggers a one-time `reclassifyAll()` on boot.
 
+### v20 (1.26.1)
+
+No schema shape change: the bump re-runs `_backfillTravelDetails` once so
+travel reminders stored before the compact IRCTC booking parser gain their
+class, coach/seat, route and boarding point. The compact format
+(`PNR:…,TRN:…,DOJ:dd-mm-yy,CLS,FROM-TO,DP:hh:mm,Boarding at X only,` then
+`PASSENGER,COACH SEAT`) has unlabelled comma/newline tokens, parsed by
+`_compactClassRe`, `_compactRouteRe` and `_compactSeatRe` in `extract.dart`.
+
+Station codes are rendered through `lib/src/core/rail_stations.dart`, a bundled
+`kRailStations` map of 10,384 codes to readable station/city names generated
+from the combined DataMeet Railways (CC0) and IamYVJ (MIT) dataset via
+`shrinivas-sn/india-railway-stations-api` (fetched 2026-12-06). `travelDetailBits`
+and the message-detail Ticket details card use `railStationName()` for route
+and boarding point; unknown codes stay as the raw code.
+
 ### v19 (1.26.0)
 
 Adds the remaining IRCTC ticket details to `reminders`: `boarding_point`,

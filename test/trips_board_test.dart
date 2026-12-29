@@ -189,9 +189,9 @@ void main() {
     // boarding point, train, route and chart status.
     expect(find.textContaining('Class 3A'), findsWidgets);
     expect(find.textContaining('Coach B5 · Seat 11'), findsWidgets);
-    expect(find.textContaining('Board TJ'), findsWidgets);
+    expect(find.textContaining('Board Thanjavur'), findsWidgets);
     expect(find.textContaining('Train 22676'), findsWidgets);
-    expect(find.textContaining('TJ → TBM'), findsWidgets);
+    expect(find.textContaining('Thanjavur → Tambaram'), findsWidgets);
     expect(find.textContaining('Chart Prepared'), findsWidgets);
 
     // The board row repeats them with View SMS.
@@ -199,7 +199,7 @@ void main() {
     await tester.pumpAndSettle();
     final Finder sheet = find.byType(BottomSheet);
     expect(find.descendant(of: sheet, matching: find.textContaining('Coach B5')), findsOneWidget);
-    expect(find.descendant(of: sheet, matching: find.textContaining('Board TJ')), findsOneWidget);
+    expect(find.descendant(of: sheet, matching: find.textContaining('Board Thanjavur')), findsOneWidget);
     expect(find.descendant(of: sheet, matching: find.textContaining('Chart Prepared')), findsOneWidget);
 
     // Opening that message shows a structured Ticket details card.
@@ -215,13 +215,54 @@ void main() {
     expect(find.text('Seat'), findsOneWidget);
     expect(find.text('11'), findsOneWidget);
     expect(find.text('Boarding point'), findsOneWidget);
-    expect(find.text('TJ'), findsOneWidget);
+    expect(find.text('Thanjavur'), findsOneWidget);
     expect(find.text('Train'), findsOneWidget);
     expect(find.text('22676'), findsOneWidget);
     expect(find.text('Route'), findsOneWidget);
-    expect(find.text('TJ → TBM'), findsOneWidget);
+    expect(find.text('Thanjavur → Tambaram'), findsOneWidget);
     expect(find.text('Chart'), findsOneWidget);
     expect(find.text('Chart Prepared'), findsOneWidget);
+  });
+
+  testWidgets('compact IRCTC SMS shows class, coach, seat and city names',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final String compact = 'PNR:5013063932,TRN:16866,DOJ:${_chartDateIn(1)},SL,'
+        'TJ-MS,DP:21:50,Boarding at TJ only,\n'
+        'SRI ARAVINDAN V,S4 1,\n'
+        'Fare:345,C Fee:11.8+PG.This rail travel is insured.\n'
+        '-IRCTC';
+    final AppState state = await _seed(tester, withTrips: false, irctcChart: compact);
+
+    await tester.pumpWidget(MaterialApp(
+      theme: themeFor(Skin.darkSkin),
+      home: SkinScope(skin: Skin.darkSkin, child: InboxScreen(state: state)),
+    ));
+    await _settle(tester);
+
+    // The banner carries the compact ticket's class, coach/seat and city
+    // names rather than the bare TJ/MS codes.
+    expect(find.textContaining('Class SL'), findsWidgets);
+    expect(find.textContaining('Coach S4 · Seat 1'), findsWidgets);
+    expect(find.textContaining('Board Thanjavur'), findsWidgets);
+    expect(find.textContaining('Train 16866'), findsWidgets);
+    expect(find.textContaining('Thanjavur → Chennai Egmore'), findsWidgets);
+
+    await tester.tap(find.textContaining('PNR 5013063932').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Ticket details'), findsOneWidget);
+    expect(find.text('Class'), findsOneWidget);
+    expect(find.text('SL'), findsOneWidget);
+    expect(find.text('Coach'), findsOneWidget);
+    expect(find.text('S4'), findsOneWidget);
+    expect(find.text('Seat'), findsOneWidget);
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('Boarding point'), findsOneWidget);
+    expect(find.text('Thanjavur'), findsOneWidget);
+    expect(find.text('Route'), findsOneWidget);
+    expect(find.text('Thanjavur → Chennai Egmore'), findsOneWidget);
   });
 
   testWidgets('inbox banner with only bookings offers View all into the board',

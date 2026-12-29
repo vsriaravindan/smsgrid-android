@@ -732,6 +732,24 @@ final RegExp _plainRouteRe = RegExp(
   r'\b([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)?)\s+to\s+([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)?)\b',
 );
 
+// Compact IRCTC booking SMS:
+//   PNR:5013063932,TRN:16866,DOJ:29-12-26,SL,TJ-MS,DP:21:50,Boarding at TJ only,
+//   SRI ARAVINDAN V,S4 1,
+//   Fare:345,C Fee:11.8+PG.This rail travel is insured.
+//   -IRCTC
+// Unlike the chart SMS (`Cls:3A`, `P1-B5,11`), this format has no field labels
+// for the class, route or coach/seat: they are bare comma/newline tokens.
+final RegExp _compactClassRe = RegExp(
+  r'\bDOJ\s*:\s*\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\s*,\s*([A-Z0-9]{1,4})\b',
+  caseSensitive: false,
+);
+final RegExp _compactRouteRe = RegExp(
+  r'(?:^|[,\n])\s*([A-Z]{2,5})-([A-Z]{2,5})\s*(?=[,\n]|$)',
+);
+final RegExp _compactSeatRe = RegExp(
+  r'(?:^|[,\n])\s*([A-Z]{1,2}\d{1,3})\s+(\d{1,3})\s*(?=[,\n]|$)',
+);
+
 String? _firstGroup(RegExp re, String body) {
   final RegExpMatch? m = re.firstMatch(body);
   return m?.group(1);
@@ -919,17 +937,25 @@ Reminder? extractReminder(String body, {required int nowMs, String category = 'p
       final String title = bits.join(' · ');
       String? trainNo = _firstGroup(_trnRe, body);
       if (trainNo != null && trainNo.length == 1) trainNo = null;
-      final String? travelClass = _firstGroup(_classRe, body);
+      String? travelClass = _firstGroup(_classRe, body);
       final RegExpMatch? route = _frmToRe.firstMatch(body);
       String? from = route?.group(1);
       String? to = route?.group(2);
       if (route == null) {
-        final RegExpMatch? plain = _plainRouteRe.firstMatch(body);
-        if (plain != null) {
-          from = plain.group(1);
-          to = plain.group(2);
+        final RegExpMatch? compact = _compactRouteRe.firstMatch(body);
+        if (compact != null) {
+          from = compact.group(1);
+          to = compact.group(2);
+        } else {
+          final RegExpMatch? plain = _plainRouteRe.firstMatch(body);
+          if (plain != null) {
+            from = plain.group(1);
+            to = plain.group(2);
+          }
         }
       }
+      // `DOJ:29-12-26,SL,` carries the class as a bare token.
+      travelClass ??= _compactClassRe.firstMatch(body)?.group(1);
       String? coach = _firstGroup(_coachRe, body);
       String? seat = _firstGroup(_seatRe, body);
       bool rac = false;
@@ -945,6 +971,20 @@ Reminder? extractReminder(String body, {required int nowMs, String category = 'p
         }
         coach ??= coaches.join(', ');
         seat ??= seats.join(', ');
+      } else if (coach == null && seat == null) {
+        // Compact format: passenger name followed by `S4 1` (coach, seat).
+        final List<RegExpMatch> compactSeats =
+            _compactSeatRe.allMatches(body).toList();
+        if (compactSeats.isNotEmpty) {
+          final Set<String> coaches = <String>{};
+          final List<String> seats = <String>[];
+          for (final RegExpMatch sm in compactSeats) {
+            coaches.add(sm.group(1)!.toUpperCase());
+            seats.add(sm.group(2)!);
+          }
+          coach = coaches.join(', ');
+          seat = seats.join(', ');
+        }
       }
       final String? waitlistNo = RegExp(
         r'\bP\d+\s*[-:]\s*(?:W/?L|WL)\s*[,\s]\s*(\d{1,3})\b',

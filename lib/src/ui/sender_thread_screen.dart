@@ -17,6 +17,7 @@ library;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../app_state.dart';
 import '../core/money.dart' show firstRupeeAmount;
@@ -462,6 +463,24 @@ class SenderBubble extends StatelessWidget {
     // not turn one SMS into a 1,000-character line.
     final double maxWidth = (MediaQuery.sizeOf(context).width * 0.84).clamp(220.0, 620.0);
 
+    // Long-press or the copy icon copies the whole SMS. Opening the message
+    // detail had copy, but this screen is where the owner reads a whole
+    // conversation, and plain Text bubbles gave no way to copy one there.
+    Future<void> copyMessage() async {
+      final String text = body.trim();
+      if (text.isEmpty) return;
+      await Clipboard.setData(ClipboardData(text: text));
+      if (!context.mounted) return;
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Message copied'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+    }
+
     // The owner's own bubble takes the palette's accent, incoming keeps the
     // neutral hairline (or its category colour when unread). Different hue, not
     // just different strength: the first version tinted this so quietly that the
@@ -487,6 +506,7 @@ class SenderBubble extends StatelessWidget {
             borderColor: border,
             glow: outbound ? Neon.cyan : null,
             onTap: onTap,
+            onLongPress: copyMessage,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
@@ -531,6 +551,22 @@ class SenderBubble extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.right,
                         style: Typo.body(skin.textFaint, size: 10.5),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      tooltip: 'Copy message',
+                      onPressed: copyMessage,
+                      icon: const Icon(Icons.copy_rounded, size: 14),
+                      color: skin.textFaint,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 26,
+                        minHeight: 26,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                      style: IconButton.styleFrom(
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
                     ),
                   ],
