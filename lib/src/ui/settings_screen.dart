@@ -509,6 +509,67 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                   ),
                 ),
+                if (state.isDefaultSmsApp && state.otherSmsApps.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 10),
+                  Glass(
+                    padding: const EdgeInsets.all(14),
+                    borderColor: skin.warning.withValues(alpha: 0.35),
+                    glow: skin.warning,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Row(
+                          children: <Widget>[
+                            Icon(Icons.notifications_active_outlined,
+                                size: 18, color: skin.warning),
+                            const SizedBox(width: 9),
+                            Expanded(
+                              child: Text(
+                                'Another SMS app can still alert',
+                                style: Typo.body(skin.text, size: 13.5,
+                                    weight: FontWeight.w500),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Android sends every new-message broadcast to all apps with '
+                          'SMS permission, even when SMSGrid is the default. '
+                          '${state.otherSmsApps.map((Map<String, String> a) => a['label'] ?? '').where((String l) => l.isNotEmpty).join(', ')} '
+                          'can still post a duplicate notification — turn its alerts off '
+                          'to keep SMSGrid as the only one.',
+                          style: Typo.body(skin.textFaint, size: 11.5, height: 1.45),
+                        ),
+                        for (final Map<String, String> app in state.otherSmsApps) ...<Widget>[
+                          const SizedBox(height: 8),
+                          OutlinedButton.icon(
+                            onPressed: () async {
+                              final bool ok = await state.openAppNotificationSettings(
+                                app['package'] ?? '',
+                              );
+                              if (!context.mounted || ok) return;
+                              final String label = app['label'] ?? 'that app';
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Could not open settings for $label. Open Android '
+                                    'Settings → Apps → $label → Notifications by hand.',
+                                  ),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.notifications_off_outlined, size: 15),
+                            label: Text('Turn off ${app['label'] ?? 'other app'} alerts'),
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(double.infinity, 40),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 18),
                 const SectionHeader(
                   title: 'Privacy',

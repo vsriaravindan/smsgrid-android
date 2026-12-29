@@ -47,6 +47,9 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                 body = body,
                 date = timestamp,
             )
+            // Alert now, in the receiver itself: waiting for the headless Dart
+            // engine took tens of seconds and let other SMS apps notify first.
+            Notifier.notifyArrival(context, sender, body, timestamp)
         }
         // As the default SMS app the system's own notifier no longer exists;
         // Dart posts the alert after parsing the queued SMS (in a headless engine

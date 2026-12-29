@@ -415,6 +415,21 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                     }
 
+                    // Other SMS-capable apps that still hold the SMS permission.
+                    // Android delivers SMS_RECEIVED to every such app even when
+                    // SMSGrid is the default, so one of them can still pop its own
+                    // notification; Settings names them and offers the fix.
+                    "otherSmsApps" -> {
+                        result.success(otherSmsApps())
+                    }
+
+                    // Jump straight to another app's notification settings so the
+                    // owner can silence a duplicate alerter in one tap.
+                    "openAppNotificationSettings" -> {
+                        val pkg = call.argument<String>("package") ?: ""
+                        result.success(openAppNotificationSettings(pkg))
+                    }
+
                     // A direct trip to Android's own Default apps screen. Some
                     // OEM skins swallow the role prompt entirely, and this is the
                     // one route they cannot intercept.
@@ -682,6 +697,63 @@ class MainActivity : FlutterFragmentActivity() {
         ReminderScheduler.ensureChannel(this)
         ReminderScheduler.ensureOtpChannel(this)
         Notifier.ensureChannels(this)
+    }
+
+    /// Apps other than SMSGrid that claim to handle sms: links and still hold
+    /// RECEIVE_SMS. Those keep receiving SMS_RECEIVED after SMSGrid becomes the
+    /// default SMS app, so one of them (SMS Organizer, say) can still notify.
+    private fun otherSmsApps(): List<Map<String, String>> {
+        val out = ArrayList<Map<String, String>>()
+        try {
+            val pm = packageManager
+            val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:12345"))
+            val seen = HashSet<String>()
+            for (ri in pm.queryIntentActivities(intent, 0)) {
+                val pkg = ri.activityInfo?.packageName ?: continue
+                if (pkg == packageName || !seen.add(pkg)) continue
+                val granted = try {
+                    pm.checkPermission(android.Manifest.permission.RECEIVE_SMS, pkg) ==
+                        PackageManager.PERMISSION_GRANTED
+                } catch (_: Exception) {
+                    false
+                }
+                if (!granted) continue
+                val label = try {
+                    pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+                } catch (_: Exception) {
+                    pkg
+                }
+                out.add(mapOf("package" to pkg, "label" to label))
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
+    /// Open Android's notification settings for [pkg]; false when it has none.
+    private fun openAppNotificationSettings(pkg: String): Boolean {
+        if (pkg.isBlank() || pkg == packageName) return false
+        return try {
+            startActivity(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+            true
+        } catch (_: Exception) {
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$pkg"),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
     }
 
     /**

@@ -90,4 +90,36 @@ void main() {
     await state.dismissConversationNotification('VM-HDFCBK');
     expect(calls, <String>['VM-HDFCBK']);
   });
+
+  test('otherSmsApps maps the native list and openAppNotificationSettings reports success',
+      () async {
+    const MethodChannel channel = MethodChannel('test.smsgrid/other_apps');
+    final List<String> opened = <String>[];
+    final TestDefaultBinaryMessenger messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+      if (call.method == 'otherSmsApps') {
+        return <Map<String, Object?>>[
+          <String, Object?>{
+            'package': 'com.microsoft.android.smsorganizer',
+            'label': 'SMS Organizer',
+          },
+        ];
+      }
+      if (call.method == 'openAppNotificationSettings') {
+        opened.add('${(call.arguments as Map<Object?, Object?>)['package']}');
+        return true;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final SmsBridge bridge = SmsBridge(channel: channel);
+    final List<Map<String, String>> apps = await bridge.otherSmsApps();
+    expect(apps, hasLength(1));
+    expect(apps.single['package'], 'com.microsoft.android.smsorganizer');
+    expect(apps.single['label'], 'SMS Organizer');
+    expect(await bridge.openAppNotificationSettings('com.microsoft.android.smsorganizer'), isTrue);
+    expect(opened, <String>['com.microsoft.android.smsorganizer']);
+  });
 }

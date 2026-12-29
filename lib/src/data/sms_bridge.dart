@@ -325,6 +325,45 @@ class SmsBridge {
     }
   }
 
+  /// Other SMS apps installed with the SMS permission. Android still delivers
+  /// SMS_RECEIVED to them when SMSGrid is the default app, so one of them can
+  /// keep posting its own notification alongside ours.
+  Future<List<Map<String, String>>> otherSmsApps() async {
+    try {
+      final List<dynamic>? raw =
+          await _channel.invokeMethod<List<dynamic>>('otherSmsApps');
+      if (raw == null) return const <Map<String, String>>[];
+      return <Map<String, String>>[
+        for (final dynamic row in raw)
+          if (row is Map)
+            <String, String>{
+              'package': '${row['package'] ?? ''}',
+              'label': '${row['label'] ?? row['package'] ?? ''}',
+            },
+      ];
+    } on MissingPluginException {
+      return const <Map<String, String>>[];
+    } on PlatformException {
+      return const <Map<String, String>>[];
+    }
+  }
+
+  /// Open Android's notification settings for another app (usually an SMS app
+  /// that is still allowed to alert).
+  Future<bool> openAppNotificationSettings(String package) async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'openAppNotificationSettings',
+            <String, dynamic>{'package': package},
+          ) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   /// Ask the OS for the SMS role. Returns what the platform did, so the UI can say
   /// "the prompt is open" rather than nothing at all.
   Future<String> requestDefaultSmsApp() async {

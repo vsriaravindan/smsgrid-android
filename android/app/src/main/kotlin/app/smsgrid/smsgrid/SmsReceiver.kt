@@ -44,6 +44,9 @@ class SmsReceiver : BroadcastReceiver() {
                 body = body,
                 date = timestamp
             )
+            // Immediate alert from the receiver; the background engine only
+            // parses and stores from here on.
+            Notifier.notifyArrival(context, sender, body, timestamp)
         }
         // Parse in a headless engine when the UI is not on screen; the Dart side
         // posts the OTP or message notification after it has read the SMS.

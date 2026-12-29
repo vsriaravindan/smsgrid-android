@@ -25,6 +25,15 @@
             <action android:name="android.intent.action.VIEW"/>
             <data android:scheme="https"/>
         </intent>
+        <!-- Other SMS apps (to list who can still send the duplicate alert). -->
+        <intent>
+            <action android:name="android.intent.action.SENDTO"/>
+            <data android:scheme="smsto"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SENDTO"/>
+            <data android:scheme="sms"/>
+        </intent>
     </queries>
     <uses-permission android:name="android.permission.SEND_SMS"/>
     <uses-permission android:name="android.permission.WRITE_SMS"/>
@@ -33,6 +42,9 @@
          Android 12+; ReminderScheduler falls back to an inexact alarm rather
          than losing the reminder. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+    <!-- Held briefly while the headless ingest engine parses a new SMS, so a
+         sleeping CPU cannot delay the background parse into a timeout. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <!-- Re-arms alarms after a reboot, which AlarmManager otherwise drops. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
 

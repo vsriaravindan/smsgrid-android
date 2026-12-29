@@ -33,6 +33,27 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.25.0
+
+- **Alerts are now posted the instant the SMS lands — in Kotlin, from the
+  receiver itself.** The notification used to wait for a headless Flutter
+  engine to parse the message; when Android froze that background work the
+  fallback fired only after the 15–20 s timeout, so SMSGrid sat 30–40 s behind
+  other apps. `SmsReceiver`/`SmsDeliverReceiver` now call
+  `Notifier.notifyArrival()` in `onReceive`: conversation card, "Mark as read",
+  and — when the text carries a one-time code — "Copy code" with an expiry,
+  detected by a conservative native `OtpQuick` regex.
+- **No duplicate alerts from Dart:** the background engine now only parses,
+  stores, updates the OTP widget and re-arms reminder alarms; `_notifyArrivals`
+  and the 20-second raw fallback were removed, and the engine holds a short
+  partial wake lock so the background parse finishes instead of being frozen.
+- **Silencing the old SMS app is one tap away.** Android delivers
+  `SMS_RECEIVED` to every app with SMS permission even when SMSGrid is the
+  default, so Microsoft SMS Organizer can still post its own alert. When
+  SMSGrid is the default, **Settings → Messages** now lists the other
+  SMS-capable apps that still hold that permission and offers **"Turn off alerts"**, which opens that app's system notification settings
+  directly. (An app cannot switch off another app's notifications itself.)
+
 ## What changed in 1.24.1
 
 - **Message detail → all messages from that sender.** The full-message view now

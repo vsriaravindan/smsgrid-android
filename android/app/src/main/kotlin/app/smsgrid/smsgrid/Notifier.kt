@@ -86,6 +86,26 @@ object Notifier {
     }
 
     /**
+     * The instant alert for an arriving SMS, posted straight from the receiver
+     * the moment Android hands it over — before any Flutter engine starts.
+     *
+     * The headless Dart engine still parses and stores the message, but it must
+     * not alert again: waiting for that engine made SMSGrid lag 20-40 s behind
+     * other apps (and look slower than the app it replaced). A quick native code
+     * check adds the Copy code action right away.
+     */
+    fun notifyArrival(context: Context, sender: String, body: String, dateMs: Long) {
+        if (!enabled(context)) return
+        val code = OtpQuick.extract(body)
+        val expiresAt = if (code.isNotEmpty()) {
+            System.currentTimeMillis() + 10 * 60 * 1000L
+        } else {
+            0L
+        }
+        message(context, sender, body, dateMs, code, expiresAt)
+    }
+
+    /**
      * One conversation notification per sender, keyed by the sender so a second
      * text updates the same card instead of stacking another one. [code] is the
      * one-time code found in the message, when there is one: it adds a Copy code

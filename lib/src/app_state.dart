@@ -302,14 +302,6 @@ class AppState extends ChangeNotifier {
   /// value answers "what did we last tell them about?" in a debugger or a log.
   int? lastNotifiedCodeId;
 
-  /// False until the first sweep of this process has run.
-  ///
-  /// The install-time sweep reads the whole inbox at once, so it would ring for
-  /// every unexpired code already on the phone — codes that arrived while the
-  /// app was not watching and that the native receiver has already announced.
-  /// The first sweep therefore only *records* what is live.
-  bool _codeNotifyArmed = false;
-
   /// Post one notification for the code that matters most right now.
   ///
   /// `recentlyLiveCodes` returns codes expiring inside the next ten minutes,
@@ -592,11 +584,25 @@ class AppState extends ChangeNotifier {
   bool canRequestDefaultSmsRole = true;
 
   /// Re-read the OS role. Cheap, so it is safe on every resume.
+  /// Other SMS apps installed with RECEIVE_SMS permission. Android still sends
+  /// them SMS_RECEIVED when SMSGrid is default, so Settings names them and offers
+  /// a one-tap jump to their notification settings.
+  List<Map<String, String>> otherSmsApps = <Map<String, String>>[];
+
+  /// Open the OS notification settings for [package] (another SMS app).
+  Future<bool> openAppNotificationSettings(String package) =>
+      _bridge.openAppNotificationSettings(package);
+
   Future<void> refreshDefaultSmsApp() async {
     final bool value = await _bridge.isDefaultSmsApp();
     canRequestDefaultSmsRole = await _bridge.canRequestDefaultSmsApp();
     final bool changed = value != isDefaultSmsApp;
     isDefaultSmsApp = value;
+    try {
+      otherSmsApps = await _bridge.otherSmsApps();
+    } catch (_) {
+      otherSmsApps = <Map<String, String>>[];
+    }
     // Also refresh the diagnostic, so the settings card can show the device's
     // verdict without the user having to tap the button first.
     await refreshRoleReport();
@@ -1160,18 +1166,9 @@ class AppState extends ChangeNotifier {
       error = null;
       lastError = null;
       await scheduleReminders();
-      // One-time codes get the shade too, so the owner does not have to open the
-      // app to read one. Guarded three ways, because a notification that repeats
-      // on every resume is worse than none: nothing is posted when alerts are off,
-      // the first sweep of a process only records what is already live (on a fresh
-      // install that would otherwise ring for every unexpired code on the phone),
-      // and `notifyLiveCodes` skips any code it has already rung.
       await updateOtpWidget();
-      if (notificationsEnabled) {
-        final bool firstSweep = !_codeNotifyArmed;
-        _codeNotifyArmed = true;
-        await notifyLiveCodes(silent: firstSweep);
-      }
+      // Arrival alerts are posted by the native receiver (Notifier.notifyArrival)
+      // the moment the SMS lands; this sweep only parses and stores.
     } on SmsPermissionException catch (e) {
       phase = AppPhase.needsPermission;
       error = e.message;
@@ -1387,40 +1384,6 @@ class AppState extends ChangeNotifier {
     _watchTimer = null;
   }
 
-  /// Post the alert for each arrival the foreground drain just ingested.
-  ///
-  /// OTPs are left to [notifyLiveCodes] (one high-priority code notification);
-  /// everything else gets the ordinary message notification the native receiver
-  /// used to post before parsing moved to Dart.
-  Future<void> _notifyArrivals(List<DeviceSms> arrivals) async {
-    if (!notificationsEnabled) return;
-    final int now = DateTime.now().millisecondsSinceEpoch;
-    for (final DeviceSms sms in arrivals) {
-      final List<Map<String, Object?>> codes = await store.db.rawQuery('''
-        SELECT c.id, c.code, c.expires_at FROM codes c
-          JOIN messages m ON m.id = c.message_id
-         WHERE m.external_id = ? AND c.used = 0
-           AND c.expires_at IS NOT NULL AND c.expires_at > ?
-      ''', <Object?>['sms_${sms.id}', now]);
-      final bool hasUrgentOtp = codes.any((Map<String, Object?> c) =>
-          (((c['expires_at'] as num?) ?? now).toInt() - now) <=
-          kOtpNotifyWindowMs);
-      if (!hasUrgentOtp) {
-        // A live but longer-lived code still gets the notification's Copy code
-        // action; an ordinary message passes no code and stays a plain alert.
-        final Map<String, Object?>? codeRow =
-            codes.isEmpty ? null : codes.first;
-        await _notifications.notifyMessage(
-          sender: sms.address,
-          body: sms.body,
-          date: sms.date,
-          code: '${codeRow?['code'] ?? ''}',
-          expiresAt: (codeRow?['expires_at'] as num?)?.toInt() ?? 0,
-        );
-      }
-    }
-  }
-
   /// Ingest messages the native receiver buffered.
   ///
   /// The arrivals are written directly rather than used as a hint to run a sweep.
@@ -1453,18 +1416,13 @@ class AppState extends ChangeNotifier {
       // Tell the inbox to refresh; without this the list sat stale until the user
       // pulled it by hand, which is the complaint this whole timer exists for.
       dataVersion++;
-      await _notifyArrivals(arrivals);
     }
     await refreshCounts();
     await scheduleReminders();
     await updateOtpWidget();
-    // A code that arrived while the app was open is the case a notification
-    // helps most. Only once the process has had a real sweep (`_codeNotifyArmed`),
-    // so a watcher running before the first sync cannot ring for codes that were
-    // already on the phone. `notifyLiveCodes` skips anything already rung.
-    if (notificationsEnabled && _codeNotifyArmed) {
-      await notifyLiveCodes();
-    }
+    // No notification here: the native receiver already posted the alert the
+    // instant the SMS arrived (Notifier.notifyArrival). Posting again from the
+    // drain doubled every card or arrived too late to matter.
     notifyListeners();
   }
 

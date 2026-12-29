@@ -99,11 +99,12 @@ object BackgroundIngest {
     @Volatile
     var isForeground: Boolean = false
 
-    private const val TIMEOUT_MS = 20_000L
+    private const val TIMEOUT_MS = 15_000L
     private val handler = Handler(Looper.getMainLooper())
     private var engine: FlutterEngine? = null
     private var appContext: Context? = null
     private var generation = 0
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
 
     fun schedule(context: Context) {
         val app = context.applicationContext
@@ -112,6 +113,18 @@ object BackgroundIngest {
         if (engine != null) return
         val mine = ++generation
         try {
+            // The broadcast receiver returns within milliseconds; without a wake
+            // lock Android may freeze this process before the headless isolate
+            // finishes, which is what made the background parse wait for the
+            // timeout. Hold the CPU for as long as the engine is allowed to run.
+            try {
+                val pm = app.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                wakeLock = pm?.newWakeLock(
+                    android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                    "smsgrid:ingest",
+                )?.apply { acquire(TIMEOUT_MS) }
+            } catch (_: Exception) {
+            }
             val flutterEngine = FlutterEngine(app)
             engine = flutterEngine
             GeneratedPluginRegistrant.registerWith(flutterEngine)
@@ -188,21 +201,10 @@ object BackgroundIngest {
                         result.success(null)
                     }
                     "done" -> {
-                        val failed = call.argument<Boolean>("failed") == true
-                        if (failed) {
-                            PendingSmsStore.drain(app).forEach { m ->
-                                try {
-                                    Notifier.message(
-                                        app,
-                                        m["address"] as? String ?: "",
-                                        m["body"] as? String ?: "",
-                                        (m["date"] as? Number)?.toLong()
-                                            ?: System.currentTimeMillis(),
-                                    )
-                                } catch (_: Exception) {
-                                }
-                            }
-                        }
+                        // The receiver already posted the alert when the SMS
+                        // arrived (Notifier.notifyArrival). A failed parse must
+                        // not post a second one; the raw message simply stays in
+                        // the SQLite inbox for the next app open's sweep.
                         result.success(null)
                         finish(app)
                     }
@@ -221,48 +223,35 @@ object BackgroundIngest {
             )
             handler.postDelayed({
                 // The engine never called back within the window (hung or
-                // crashed before done). A message waiting in the queue must
-                // still reach the shade, so alert on the raw text and let the
-                // next app open sync the parsed copy from the system inbox.
+                // crashed before done). The owner was already alerted by the
+                // receiver; leave the raw message queued for the next arrival or
+                // app open to parse — retrying in a tight loop would only burn
+                // battery, and alerting again would duplicate the card.
                 if (mine != generation || engine == null) return@postDelayed
-                notifyRawQueue(app)
-                finish(app)
+                finish(app, retryQueued = false)
             }, TIMEOUT_MS)
         } catch (_: Exception) {
             engine = null
-            // If the engine cannot start, at least alert on the raw SMS; parsing
-            // will happen on the next app open from the system inbox.
-            notifyRawQueue(app)
+            // Engine could not start: the receiver already alerted; the message
+            // stays queued and is parsed on the next arrival or app open.
+            finish(app, retryQueued = false)
         }
     }
 
-    /** Alert on every still-queued raw SMS, then empty the queue. */
-    private fun notifyRawQueue(app: Context) {
-        try {
-            PendingSmsStore.drain(app).forEach { m ->
-                try {
-                    Notifier.message(
-                        app,
-                        m["address"] as? String ?: "",
-                        m["body"] as? String ?: "",
-                        (m["date"] as? Number)?.toLong() ?: System.currentTimeMillis(),
-                    )
-                } catch (_: Exception) {
-                }
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun finish(app: Context) {
+    private fun finish(app: Context, retryQueued: Boolean = true) {
         val e = engine
         engine = null
         try {
             e?.destroy()
         } catch (_: Exception) {
         }
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) {
+        }
+        wakeLock = null
         handler.removeCallbacksAndMessages(null)
-        if (!isForeground && PendingSmsStore.hasItems(app)) {
+        if (retryQueued && !isForeground && PendingSmsStore.hasItems(app)) {
             handler.postDelayed({ schedule(app) }, 500)
         }
     }

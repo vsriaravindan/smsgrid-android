@@ -42,7 +42,12 @@ Two ingestion entry points matter:
 - **Not the default SMS app**: `SMS_RECEIVED` → `SmsReceiver` buffers in-process → Dart drains it
   via `drainPending`. The system's own SMS app stores the message.
 - **Default SMS app**: `SMS_DELIVER` → `SmsDeliverReceiver` writes to `content://sms/inbox`
-  itself (nobody else will), buffers for Dart, and posts the notification.
+  itself (nobody else will), buffers for Dart, and **posts the notification immediately in
+  Kotlin** (`Notifier.notifyArrival`, with a conservative `OtpQuick` Copy-code action). The
+  headless Flutter engine then parses/stores/widget/reminders only — it never notifies, so an
+  arrival cannot alert twice or wait on engine startup. Android also sends `SMS_RECEIVED` to
+  other apps holding RECEIVE_SMS even when SMSGrid is default; Settings → Messages lists them
+  and links to their notification settings.
 
 `AppState.syncInbox` always does an incremental ContentResolver sweep from the newest local
 timestamp minus a minute of overlap (ids make re-reading harmless), with a full sweep every

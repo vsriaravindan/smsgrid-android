@@ -1,6 +1,9 @@
-/// Delivery of notification details that live outside the plain message text:
-/// the code's expiry and copy metadata, and the fallback alert when background
-/// parsing fails after the SMS queue was already drained.
+/// Background ingest's job after the native-first change.
+///
+/// The receiver now posts the alert the instant an SMS lands
+/// (Notifier.notifyArrival); the headless Dart engine must parse and store the
+/// message, refresh the home-screen widget and re-arm reminder alarms — and
+/// post **no** notification of its own, or every message would alert twice.
 library;
 
 import 'dart:io';
@@ -22,19 +25,20 @@ void main() {
   });
 
   Future<Store> tempStore() async {
-    final Directory dir = await Directory.systemTemp.createTemp('sgrid_notif');
+    final Directory dir = await Directory.systemTemp.createTemp('sgrid_bg');
     addTearDown(() => dir.delete(recursive: true));
     final Store s = await Store.open(path: '${dir.path}/t.db');
     addTearDown(s.close);
     return s;
   }
 
-  test('a non-urgent code is still passed to the message alert for Copy code',
+  test('background ingest stores the parsed message and updates the widget without posting alerts',
       () async {
     final Store s = await tempStore();
     final int now = DateTime.now().millisecondsSinceEpoch;
-    final List<Map<String, Object?>> codeCalls = <Map<String, Object?>>[];
-    final List<Map<String, Object?>> msgCalls = <Map<String, Object?>>[];
+    final List<Map<String, Object?>> widgetCalls = <Map<String, Object?>>[];
+    final List<List<Map<String, Object?>>> syncCalls = <List<Map<String, Object?>>>[];
+    int done = 0;
 
     await runBackgroundIngestForTest(
       store: s,
@@ -46,26 +50,35 @@ void main() {
           'body': '482913 is your OTP for login. Valid for 30 minutes.',
           'date': now,
         },
+        <String, Object?>{
+          'id': 'plain_1',
+          'address': '+919840000000',
+          'body': 'Dinner at 8?',
+          'date': now,
+        },
       ],
-      notifyCode: (Map<String, Object?> c) async => codeCalls.add(c),
-      notifyMessage: (Map<String, Object?> c) async => msgCalls.add(c),
-      sync: (List<Map<String, Object?>> _) async {},
-      updateWidget: (Map<String, Object?> _) async {},
+      sync: (List<Map<String, Object?>> alarms) async => syncCalls.add(alarms),
+      updateWidget: (Map<String, Object?> w) async => widgetCalls.add(w),
+      onDone: () => done++,
     );
 
-    expect(codeCalls, isEmpty,
-        reason: 'a 30-minute code does not belong in the urgent OTP channel');
-    expect(msgCalls, hasLength(1));
-    expect(msgCalls.single['code'], '482913');
-    expect((msgCalls.single['expiresAt'] as int) > now, isTrue);
+    expect(done, 1);
+    expect(await s.messageCount(), 2, reason: 'both arrivals are stored for the app');
+    final List<Map<String, Object?>> codes = await s.db.query('codes');
+    expect(codes, hasLength(1));
+    expect(codes.single['code'], '482913',
+        reason: 'the parser still extracts codes for the in-app OTP banner and widget');
+    expect(widgetCalls, hasLength(1));
+    expect(widgetCalls.single['code'], '482913',
+        reason: 'home-screen widget update still runs in the background');
+    expect(syncCalls, hasLength(1), reason: 'reminder alarms are re-armed');
   });
 
-  test('a failed first notification still alerts on fallback after drain',
+  test('a failure after parse still lets the caller settle, with the message already stored',
       () async {
     final Store s = await tempStore();
     final int now = DateTime.now().millisecondsSinceEpoch;
-    int attempts = 0;
-    final List<Map<String, Object?>> calls = <Map<String, Object?>>[];
+    int done = 0;
 
     await expectLater(
       runBackgroundIngestForTest(
@@ -79,20 +92,15 @@ void main() {
             'date': now,
           },
         ],
-        notifyCode: (Map<String, Object?> _) async {},
-        notifyMessage: (Map<String, Object?> c) async {
-          attempts++;
-          calls.add(c);
-          if (attempts == 1) throw Exception('engine dropped');
-        },
         sync: (List<Map<String, Object?>> _) async {},
-        updateWidget: (Map<String, Object?> _) async {},
+        updateWidget: (Map<String, Object?> _) async => throw Exception('engine dropped'),
+        onDone: () => done++,
       ),
       throwsException,
     );
 
-    expect(attempts, 2,
-        reason: 'the drained SMS must be alerted even when the first post fails');
-    expect(calls.last['body'], 'Dinner at 8?');
+    expect(await s.messageCount(), 1,
+        reason: 'the SMS is stored before the widget update that failed');
+    expect(done, 1, reason: 'onDone runs in finally so the engine is always released');
   });
 }

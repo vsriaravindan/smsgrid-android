@@ -329,11 +329,9 @@ void main() {
   });
 
   group('background ingest', () {
-    test('parses queued SMS, posts one OTP and one message, syncs widget', () async {
+    test('parses queued SMS, updates the OTP widget and syncs alarms without alerting', () async {
       final Store s = await tempStore('bg');
       final int now = DateTime.now().millisecondsSinceEpoch;
-      final List<Map<String, Object?>> codeCalls = <Map<String, Object?>>[];
-      final List<Map<String, Object?>> msgCalls = <Map<String, Object?>>[];
       final List<List<Map<String, Object?>>> syncCalls = <List<Map<String, Object?>>>[];
       final List<Map<String, Object?>> widgetCalls = <Map<String, Object?>>[];
       int done = 0;
@@ -355,32 +353,29 @@ void main() {
         store: s,
         loadRules: () async => rulesJson,
         drain: () async => queue,
-        notifyCode: (Map<String, Object?> c) async => codeCalls.add(c),
-        notifyMessage: (Map<String, Object?> c) async => msgCalls.add(c),
         sync: (List<Map<String, Object?>> a) async => syncCalls.add(a),
         updateWidget: (Map<String, Object?> w) async => widgetCalls.add(w),
         onDone: () => done++,
       );
       expect(done, 1);
       expect(await s.messageCount(), 2);
-      expect(codeCalls, hasLength(1));
-      expect(codeCalls.single['body'], contains('482913'));
-      expect(msgCalls, hasLength(1));
-      expect(msgCalls.single['body'], 'Dinner at 8?');
+      final List<Map<String, Object?>> codes = await s.db.query('codes');
+      expect(codes.single['code'], '482913');
       expect(widgetCalls, hasLength(1));
       expect(widgetCalls.single['code'], '482913');
       expect(syncCalls, hasLength(1));
-      // A second process queuing the same OTP does not ring it again.
+      // The native receiver alerts; the background engine must never post its own.
+      // (There is no notify callback in its API at all — this test pins the parse,
+      // widget and alarm work that remains.)
       await runBackgroundIngestForTest(
         store: s,
         loadRules: () async => rulesJson,
         drain: () async => <Map<String, Object?>>[queue.first],
-        notifyCode: (Map<String, Object?> c) async => codeCalls.add(c),
-        notifyMessage: (Map<String, Object?> c) async => msgCalls.add(c),
         sync: (List<Map<String, Object?>> a) async {},
         updateWidget: (Map<String, Object?> w) async {},
       );
-      expect(codeCalls, hasLength(1));
+      expect(await s.messageCount(), 2,
+          reason: 'a duplicate delivery of the same OTP does not create a second row');
     });
   });
 
