@@ -33,6 +33,14 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.24.1
+
+- **Message detail → all messages from that sender.** The full-message view now
+  has a **"View all from <sender>"** row directly under the message (with the
+  conversation's message count) and the same entry in the ••• menu. Either opens
+  that sender's complete conversation — reachable from the inbox, search, a
+  Tracker/booking card, or anywhere a message is opened.
+
 ## What changed in 1.24.0
 
 - **Every trip and booking is reachable.** The inbox banner shows the nearest

@@ -4269,6 +4269,17 @@ class Store {
     );
   }
 
+  /// How many live messages this conversation holds, for the "view all" row
+  /// in the message detail header.
+  Future<int> senderMessageCount(String address) async {
+    final List<Map<String, Object?>> rows = await _db.rawQuery(
+      'SELECT COUNT(*) AS n FROM messages m '
+      'WHERE (m.thread_key = ? OR m.sender = ?) AND ${_Live.whereOn('m')}',
+      <Object?>[senderKey(address), address],
+    );
+    return ((rows.first['n'] as num?) ?? 0).toInt();
+  }
+
   /// Fill `thread_key` on every message and thread that lacks one.
   ///
   /// Run after a restore, because a backup written by schema 11 has no such

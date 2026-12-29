@@ -2833,6 +2833,9 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
   Classification? _verdict;
   Map<String, Object?>? _txn;
 
+  /// How many live messages this sender has, shown on the "view all" row.
+  int _senderCount = 0;
+
   @override
   void initState() {
     super.initState();
@@ -2842,18 +2845,37 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
 
   Future<void> _load() async {
     final int id = (_message['id']! as num).toInt();
+    final String sender = (_message['sender'] as String?) ?? '';
     final List<UserRule> rules = await widget.state.store.userRules();
     final Map<String, Object?>? txn = await widget.state.store.transactionFor(id);
+    final int senderCount = sender.trim().isEmpty
+        ? 0
+        : await widget.state.store.senderMessageCount(sender);
     if (!mounted) return;
     setState(() {
       _rules = rules;
       _txn = txn;
+      _senderCount = senderCount;
       _verdict = widget.state.engine.classify(
-        (_message['sender'] as String?) ?? '',
+        sender,
         (_message['body'] as String?) ?? '',
         userRules: rules,
       );
     });
+  }
+
+  /// Open the whole conversation with this message's sender. The detail screen
+  /// shows one SMS; the owner needs a way from it to every other SMS the same
+  /// sender wrote.
+  Future<void> _openSenderThread() async {
+    final String sender = '${_message['sender'] ?? ''}'.trim();
+    if (sender.isEmpty) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) =>
+            SenderThreadScreen(state: widget.state, address: sender),
+      ),
+    );
   }
 
   Future<void> _correct(String category) async {
@@ -3025,6 +3047,8 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
                       icon: Icon(Icons.more_horiz_rounded, color: skin.textDim),
                       onSelected: (String value) {
                         switch (value) {
+                          case 'thread':
+                            _openSenderThread();
                           case 'copy':
                             Clipboard.setData(ClipboardData(text: body));
                           case 'block':
@@ -3034,6 +3058,14 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
                         }
                       },
                       itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+                        PopupMenuItem<String>(
+                          value: 'thread',
+                          child: Text(
+                            sender.trim().isEmpty
+                                ? 'View all from sender'
+                                : 'All messages from ${senderLabel(sender)}',
+                          ),
+                        ),
                         const PopupMenuItem<String>(value: 'copy', child: Text('Copy text')),
                         const PopupMenuItem<String>(value: 'block', child: Text('Block sender')),
                         const PopupMenuItem<String>(value: 'delete', child: Text('Hide message')),
@@ -3088,6 +3120,52 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
                               ),
                             ],
                           ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Glass(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      onTap: sender.trim().isEmpty ? null : _openSenderThread,
+                      child: Row(
+                        children: <Widget>[
+                          Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(10),
+                              color: skin.accent.withValues(alpha: 0.12),
+                              border: Border.all(
+                                color: skin.accent.withValues(alpha: 0.25),
+                              ),
+                            ),
+                            child: Icon(Icons.forum_outlined, size: 17, color: skin.accent),
+                          ),
+                          const SizedBox(width: 11),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  sender.trim().isEmpty
+                                      ? 'View all messages from sender'
+                                      : 'View all from ${senderLabel(sender)}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Typo.body(skin.text, size: 12.5,
+                                      weight: FontWeight.w600),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  _senderCount > 1
+                                      ? '$_senderCount messages in this conversation'
+                                      : 'Open this sender\'s conversation',
+                                  style: Typo.body(skin.textFaint, size: 11),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Icon(Icons.chevron_right_rounded, size: 18, color: skin.accent),
                         ],
                       ),
                     ),
