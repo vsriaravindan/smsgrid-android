@@ -79,6 +79,11 @@ Future<void> runBackgroundIngestForTest({
     );
     await s.resolveDeliveredParcels();
     await s.advanceRecurringReminders();
+    // Snapshots persisted before this SMS arrived stay in place: they are the
+    // cold start's instant paint, and the Money/Tracker tabs always verify
+    // against the database silently right after showing them (stale-while-
+    // revalidate). Clearing here would bring the spinner back on every morning
+    // after the overnight SMS.
 
     final bool enabled = (await s.getSetting('notify_enabled')) != 'false';
     final int now = DateTime.now().millisecondsSinceEpoch;

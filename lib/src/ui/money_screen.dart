@@ -276,12 +276,18 @@ class _MoneyScreenState extends State<MoneyScreen> {
   /// new import must refresh it in place instead of remounting the screen.
   int _seenVersion = -1;
 
+  static const String _cacheKey = 'money';
+
   @override
   void initState() {
     super.initState();
     _seenVersion = widget.state.dataVersion;
     widget.state.addListener(_onStateChanged);
-    _load();
+    // Paint the last session's snapshot immediately (no spinner on a cold
+    // start), then verify against the database silently.
+    final bool seeded = _seedFromCache(_days);
+    _loading = !seeded;
+    _load(silent: seeded);
   }
 
   @override
@@ -302,16 +308,52 @@ class _MoneyScreenState extends State<MoneyScreen> {
     setState(() {});
   }
 
+  static List<Map<String, Object?>> _cachedRows(Object? raw) {
+    if (raw is! List) return <Map<String, Object?>>[];
+    return <Map<String, Object?>>[
+      for (final Object? item in raw)
+        if (item is Map)
+          <String, Object?>{
+            for (final MapEntry<Object?, Object?> e in item.entries) '${e.key}': e.value,
+          },
+    ];
+  }
+
+  /// Load the persisted snapshot for [days] into the fields. False when there
+  /// is none or it is damaged — the caller then shows the normal loading state.
+  bool _seedFromCache(int days) {
+    final Map<String, Object?>? snap = widget.state.cachedUi('$_cacheKey:$days');
+    if (snap == null) return false;
+    final Object? summary = snap['summary'];
+    if (summary is! Map) return false;
+    _summary = <String, Object?>{
+      for (final MapEntry<Object?, Object?> e in summary.entries) '${e.key}': e.value,
+    };
+    _byCategory = _cachedRows(snap['byCategory']);
+    _byDay = _cachedRows(snap['byDay']);
+    _merchants = _cachedRows(snap['merchants']);
+    _transactions = _cachedRows(snap['transactions']);
+    _accounts = _cachedRows(snap['accounts']);
+    _cardCycles = _cachedRows(snap['cardCycles']);
+    return true;
+  }
+
   Future<void> _load({bool silent = false}) async {
+    // Capture the range this load is for: a quick pill tap can change `_days`
+    // while these queries are in flight, and the older answer must not overwrite
+    // the newer one or be cached under the wrong key.
+    final int days = _days;
+    final int version = widget.state.dataVersion;
     if (!silent) setState(() => _loading = true);
     try {
-      final int? since =
-          _days == 0 ? null : DateTime.now().subtract(Duration(days: _days)).millisecondsSinceEpoch;
+      final int? since = days == 0
+          ? null
+          : DateTime.now().subtract(Duration(days: days)).millisecondsSinceEpoch;
       final Map<String, Object?> summary = await widget.state.store.ledgerSummary(sinceMs: since);
       final List<Map<String, Object?>> byCategory =
           await widget.state.store.spendByCategory(sinceMs: since);
       final List<Map<String, Object?>> byDay = await widget.state.store.spendByDay(
-        sinceMs: DateTime.now().subtract(Duration(days: _days == 0 ? 90 : _days)).millisecondsSinceEpoch,
+        sinceMs: DateTime.now().subtract(Duration(days: days == 0 ? 90 : days)).millisecondsSinceEpoch,
       );
       final List<Map<String, Object?>> merchants =
           await widget.state.store.merchantSpend(sinceMs: since);
@@ -326,7 +368,9 @@ class _MoneyScreenState extends State<MoneyScreen> {
       // is credit and a statement is a debt, and neither belongs in "accounts".
       final List<Map<String, Object?>> cardCycles =
           await widget.state.store.cardCycles();
-      if (!mounted) return;
+      // A newer dataVersion means a newer refresh is already on its way: drop
+      // this answer rather than overwrite (or cache) data that is now stale.
+      if (!mounted || days != _days || version != widget.state.dataVersion) return;
       setState(() {
         _summary = summary;
         _byCategory = byCategory;
@@ -336,6 +380,15 @@ class _MoneyScreenState extends State<MoneyScreen> {
         _accounts = accounts;
         _cardCycles = cardCycles;
         _loading = false;
+      });
+      widget.state.putUiCache('$_cacheKey:$days', <String, Object?>{
+        'summary': summary,
+        'byCategory': byCategory,
+        'byDay': byDay,
+        'merchants': merchants,
+        'transactions': transactions,
+        'accounts': accounts,
+        'cardCycles': cardCycles,
       });
     } catch (error) {
       // A failed read must never leave the spinner turning forever: stop
@@ -555,8 +608,15 @@ class _MoneyScreenState extends State<MoneyScreen> {
                 label: entry.key,
                 selected: _days == entry.value,
                 onTap: () {
-                  setState(() => _days = entry.value);
-                  _load();
+                  final int next = entry.value;
+                  if (next == _days) return;
+                  setState(() {
+                    _days = next;
+                    // A range already visited has its snapshot: switch to it with
+                    // no spinner and refresh silently.
+                    _loading = !_seedFromCache(next);
+                  });
+                  _load(silent: !_loading);
                 },
               ),
             ),

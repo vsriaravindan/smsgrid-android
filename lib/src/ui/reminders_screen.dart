@@ -171,12 +171,76 @@ class _RemindersScreenState extends State<RemindersScreen> {
   /// Last dataVersion this screen loaded, for in-place refresh of a kept-alive tab.
   int _seenVersion = -1;
 
+  static const String _cacheKey = 'tracker';
+
   @override
   void initState() {
     super.initState();
     _seenVersion = widget.state.dataVersion;
     widget.state.addListener(_onStateChanged);
+    // Paint the last session's Tracker immediately (no spinner on a cold start),
+    // then verify against the database silently.
+    final bool seeded = _seedFromCache();
+    _loading = !seeded;
     _load();
+  }
+
+  static List<Map<String, Object?>> _cachedRows(Object? raw) {
+    if (raw is! List) return <Map<String, Object?>>[];
+    return <Map<String, Object?>>[
+      for (final Object? item in raw)
+        if (item is Map)
+          <String, Object?>{
+            for (final MapEntry<Object?, Object?> e in item.entries) '${e.key}': e.value,
+          },
+    ];
+  }
+
+  /// Seed the pending view from the persisted snapshot. Safe to spend's clock
+  /// fields are recomputed for the current time so "days till payday" and the
+  /// per-day figure are never shown stale; a snapshot whose payday has already
+  /// passed is ignored and the screen loads normally.
+  bool _seedFromCache() {
+    final Map<String, Object?>? snap = widget.state.cachedUi(_cacheKey);
+    if (snap == null) return false;
+    try {
+      final List<Map<String, Object?>> items = _cachedRows(snap['items']);
+      final List<Map<String, Object?>> parcels = _cachedRows(snap['parcels']);
+      final List<Subscription> subs = <Subscription>[
+        for (final Object? raw in (snap['subs'] as List<Object?>? ?? const <Object?>[]))
+          if (Subscription.fromJson(raw) case final Subscription sub) sub,
+      ];
+      final Set<String> ignored = <String>{
+        for (final Object? k in (snap['ignored'] as List<Object?>? ?? const <Object?>[])) '$k',
+      };
+      final Object? rawPayday = snap['payday'];
+      final Object? rawBalance = snap['balance'];
+      if (rawPayday is! Map || rawBalance is! num) return false;
+      final int nextAt = (rawPayday['nextAt'] as num?)?.toInt() ?? 0;
+      final int nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (nextAt <= nowMs) return false;
+      final Payday payday = Payday(
+        nextAt: nextAt,
+        dayOfMonth: (rawPayday['dayOfMonth'] as num?)?.toInt() ?? 1,
+        expectedAmount: (rawPayday['expectedAmount'] as num?)?.toDouble() ?? 0,
+        detected: rawPayday['detected'] == true,
+      );
+      final SafeToSpend safe = safeToSpend(
+        balance: rawBalance.toDouble(),
+        reminders: items,
+        subscriptions: subs,
+        payday: payday,
+        nowMs: nowMs,
+      );
+      _items = items;
+      _parcels = parcels;
+      _subs = subs;
+      _ignoredSubs = ignored;
+      _safe = safe;
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   @override
@@ -213,8 +277,12 @@ class _RemindersScreenState extends State<RemindersScreen> {
   }
 
   Future<void> _loadUnsafe() async {
+    // Capture the view this load is for: toggling history mid-query must not
+    // let the older answer overwrite the newer one or enter the pending cache.
+    final bool showDone = _showDone;
+    final int version = widget.state.dataVersion;
     final List<Map<String, Object?>> rows =
-        await widget.state.store.reminders(pendingOnly: !_showDone);
+        await widget.state.store.reminders(pendingOnly: !showDone);
     final List<Map<String, Object?>> parcels = await widget.state.store.deliveries();
     final List<Map<String, Object?>> subRows =
         await widget.state.store.subscriptionCandidates();
@@ -245,7 +313,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
       payday: payday,
       nowMs: nowMs,
     );
-    if (!mounted) return;
+    if (!mounted || showDone != _showDone || version != widget.state.dataVersion) return;
     setState(() {
       _items = rows;
       _parcels = parcels;
@@ -254,6 +322,28 @@ class _RemindersScreenState extends State<RemindersScreen> {
       _safe = safe;
       _loading = false;
     });
+    // Only the default pending view is cached: the history view shares the
+    // screen but not the snapshot, and Safe to Spend only speaks for pending.
+    if (!showDone) {
+      widget.state.putUiCache(_cacheKey, <String, Object?>{
+        'items': rows,
+        'parcels': parcels,
+        'subs': <Map<String, Object?>>[for (final Subscription sub in subs) sub.toJson()],
+        'ignored': ignored.toList(),
+        'balance': balance,
+        'payday': <String, Object?>{
+          'nextAt': payday.nextAt,
+          'dayOfMonth': payday.dayOfMonth,
+          'expectedAmount': payday.expectedAmount,
+          'detected': payday.detected,
+        },
+      });
+    } else {
+      // History is not what the cached pending view describes, and changes made
+      // while it is open (e.g. restoring a settled bill) must not leave the
+      // pending snapshot pretending nothing happened.
+      widget.state.dropUiCache(_cacheKey);
+    }
   }
 
   Future<void> _afterChange() async {

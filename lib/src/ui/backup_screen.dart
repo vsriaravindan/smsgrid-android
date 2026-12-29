@@ -273,14 +273,11 @@ class _BackupScreenState extends State<BackupScreen> {
             '${(added['reminders'] ?? 0) == 1 ? 'reminder' : 'reminders'} from this '
             'file.';
       });
-      // The shell's counters (Inbox badge, Money hero) still describe the data
-      // that was just replaced; a stale count here reads as a failed restore.
-      try {
-        await widget.state.refreshCounts();
-      } catch (_) {
-        // A counter refresh is cosmetic. The data is already restored, and a
-        // failure here must not be reported as one.
-      }
+      // The shell's counters and the last-view snapshots still describe the
+      // data that was just replaced: drop the snapshots, bump the version so
+      // kept-alive tabs reload, and refresh the counts (best-effort — the data
+      // is already restored, so a refresh failure must not be reported as one).
+      await widget.state.onDataReplaced();
     } catch (_) {
       if (!mounted) return;
       setState(() => _error = 'Could not restore this file. Nothing here was changed.');

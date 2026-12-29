@@ -219,6 +219,15 @@ const String kRuleSourceBlock = 'block';
 /// enough that the first frame is not blocked behind a ten-thousand-row query.
 const int kDefaultPageSize = 60;
 
+/// Prefix of the settings rows that hold last-rendered Money/Tracker snapshots.
+///
+/// They live in the existing settings table (no migration, and backups only
+/// carry [Store.kBackupSettingKeys], so snapshots never travel in a backup).
+/// A snapshot is only a paint shortcut for the next cold start — the screens
+/// always re-query right after and replace it, and every wholesale data change
+/// clears it.
+const String kUiCachePrefix = 'ui_cache_v1:';
+
 /// What a card row's message links say the card is, collected for the v7 fold.
 ///
 /// `keys` is distinct [CardId.key]s, `tails` the non-empty tails among them, and
@@ -2448,6 +2457,23 @@ class Store {
     }, conflictAlgorithm: sql.ConflictAlgorithm.replace);
   }
 
+  Future<void> deleteSetting(String key) async {
+    await _db.delete('settings', where: 'key = ?', whereArgs: <Object?>[key]);
+  }
+
+  /// Drop every persisted UI snapshot (settings keys under [kUiCachePrefix]).
+  ///
+  /// Called after a backup restore, an erase, demo changes, and by background
+  /// ingest — a snapshot must never outlive the data it described. `substr`
+  /// rather than LIKE because `_` is a LIKE wildcard and the prefix has two.
+  Future<void> clearUiCache() async {
+    await _db.delete(
+      'settings',
+      where: 'substr(key, 1, ?) = ?',
+      whereArgs: <Object?>[kUiCachePrefix.length, kUiCachePrefix],
+    );
+  }
+
   // -------------------------------------------------------------------------
   // ingest
   // -------------------------------------------------------------------------
@@ -3148,8 +3174,10 @@ class Store {
   }
 
   /// A parcel that says "delivered" retires its own delivery reminder.
-  Future<void> resolveDeliveredParcels() async {
-    await _db.rawUpdate(
+  /// Mark delivery reminders done once the parcel is delivered; returns how
+  /// many rows changed so callers can refresh screens only when data moved.
+  Future<int> resolveDeliveredParcels() async {
+    return _db.rawUpdate(
       '''
       UPDATE reminders
          SET status = 'done', paid_at = ?

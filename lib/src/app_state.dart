@@ -122,6 +122,92 @@ class AppState extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  /// Last-rendered Money and Tracker snapshots, keyed `money:<days>` / `tracker`.
+  ///
+  /// Loaded from the settings table in [_loadPrefs] so a cold start has them
+  /// before any screen queries the database: the tab paints what it showed last
+  /// time, then refreshes silently and overwrites the snapshot. A snapshot is
+  /// only ever a paint shortcut — the database remains the truth.
+  final Map<String, Map<String, Object?>> uiCache = <String, Map<String, Object?>>{};
+
+  /// Bumped whenever snapshots are wiped wholesale. A write queued before the
+  /// wipe must not land after it and resurrect data that was just replaced.
+  int _uiCacheEpoch = 0;
+
+  /// Per-key write chains, so two quick refreshes cannot persist out of order
+  /// and leave the older snapshot on disk.
+  final Map<String, Future<void>> _uiCacheWrites = <String, Future<void>>{};
+
+  Map<String, Object?>? cachedUi(String key) => uiCache[key];
+
+  /// Remember the view just rendered for [key] and persist it for the next cold
+  /// start. A failed write is harmless and swallowed: the snapshot can be lost,
+  /// never the data behind it.
+  void putUiCache(String key, Map<String, Object?> snapshot) {
+    if (_disposed) return;
+    uiCache[key] = snapshot;
+    final Store? s = _store;
+    if (s == null) return;
+    final int epoch = _uiCacheEpoch;
+    final String encoded;
+    try {
+      encoded = jsonEncode(snapshot);
+    } catch (_) {
+      // A value JSON cannot carry (e.g. a non-finite number) costs only the
+      // snapshot, never the screen that just rendered fine.
+      return;
+    }
+    final Future<void> prev = _uiCacheWrites[key] ?? Future<void>.value();
+    _uiCacheWrites[key] = prev.then((_) async {
+      if (_disposed || epoch != _uiCacheEpoch) return;
+      try {
+        await s.setSetting('$kUiCachePrefix$key', encoded);
+      } catch (_) {}
+    });
+  }
+
+  /// Forget one snapshot (memory and disk) without touching the rest — used when
+  /// a tab is showing a view the cache does not describe (Tracker history).
+  void dropUiCache(String key) {
+    uiCache.remove(key);
+    final Store? s = _store;
+    if (s == null) return;
+    final int epoch = _uiCacheEpoch;
+    final Future<void> prev = _uiCacheWrites[key] ?? Future<void>.value();
+    _uiCacheWrites[key] = prev.then((_) async {
+      if (_disposed || epoch != _uiCacheEpoch) return;
+      try {
+        await s.deleteSetting('$kUiCachePrefix$key');
+      } catch (_) {}
+    });
+  }
+
+  /// Wipe every snapshot — memory first, then drain queued writes (they no-op
+  /// by epoch) and delete the persisted rows.
+  Future<void> _wipeUiCache() async {
+    uiCache.clear();
+    _uiCacheEpoch++;
+    await Future.wait(_uiCacheWrites.values.toList());
+    try {
+      await store.clearUiCache();
+    } catch (_) {}
+  }
+
+  /// Data changed wholesale (restore, erase, demo add/remove): drop every
+  /// snapshot — memory and disk — bump the version so kept-alive tabs reload,
+  /// and refresh what the shell shows.
+  Future<void> onDataReplaced() async {
+    await _wipeUiCache();
+    dataVersion++;
+    try {
+      await refreshCounts();
+    } catch (_) {}
+    try {
+      await scheduleReminders();
+    } catch (_) {}
+    _safeNotify();
+  }
+
   /// Messages ingested in the last sweep, for the "Imported N" hint.
   int lastImported = 0;
 
@@ -337,12 +423,8 @@ class AppState extends ChangeNotifier {
         // here so a corpus-audit fix (Indian Bank's header, -P promotions, Jio
         // data alerts, courier OTPs) reaches the imported history too. Rows the
         // owner corrected carry confidence 1.0 and are left alone.
-        final int changed = await reclassifyAll();
+        await reclassifyAll();
         await store.setSetting(_kRulesRevisionKey, kRulesRevision);
-        if (changed > 0) {
-          dataVersion++;
-          _safeNotify();
-        }
       }
     } catch (_) {
       // The revision is stamped only after a successful pass, so a failed
@@ -373,6 +455,25 @@ class AppState extends ChangeNotifier {
         for (final String part in (prefs['notified_codes'] ?? '').split(','))
           if (int.tryParse(part) case final int id) id,
       ]);
+    // The same SELECT carries the persisted Money/Tracker snapshots: parsing
+    // them is a few milliseconds and saves every cold start from re-querying
+    // (and re-showing a spinner on) the two tabs before they can paint.
+    uiCache.clear();
+    for (final MapEntry<String, String> entry in prefs.entries) {
+      if (!entry.key.startsWith(kUiCachePrefix)) continue;
+      try {
+        final Object? decoded = jsonDecode(entry.value);
+        if (decoded is Map) {
+          uiCache[entry.key.substring(kUiCachePrefix.length)] =
+              <String, Object?>{
+                for (final MapEntry<Object?, Object?> e in decoded.entries)
+                  '${e.key}': e.value,
+              };
+        }
+      } catch (_) {
+        // A damaged snapshot is skipped; the screen simply loads from the store.
+      }
+    }
   }
 
   Future<void> setThemeMode(AppThemeMode mode) async {
@@ -1009,8 +1110,10 @@ class AppState extends ChangeNotifier {
       synced = true;
       // Notifications are posted by the native receiver, which runs with the app
       // closed. Notifying here as well would double every alert.
-      if (lastImported > 0) dataVersion++;
-      await store.resolveDeliveredParcels();
+      final int resolvedParcels = await store.resolveDeliveredParcels();
+      // Any movement of the data — new rows, retired rows, a delivery reminder
+      // settled — must refresh kept-alive tabs and rewrite their snapshots.
+      if (lastImported > 0 || lastRemoved > 0 || resolvedParcels > 0) dataVersion++;
       await refreshCounts();
       try {
         deviceCount = await _bridge.countInbox();
@@ -1129,8 +1232,12 @@ class AppState extends ChangeNotifier {
   /// Delete just the seeded demo rows.
   Future<int> removeDemoData() async {
     final int removed = await store.removeDemoData();
-    await refreshCounts();
-    notifyListeners();
+    if (removed > 0) {
+      await onDataReplaced();
+    } else {
+      await refreshCounts();
+      _safeNotify();
+    }
     return removed;
   }
 
@@ -1165,6 +1272,9 @@ class AppState extends ChangeNotifier {
       }
     });
     if (changed > 0) {
+      // Categories feed Money's breakdowns and the inbox chips alike: bump the
+      // version so kept-alive tabs reload and their snapshots are rewritten.
+      dataVersion++;
       await refreshCounts();
       _safeNotify();
     }
@@ -1208,6 +1318,8 @@ class AppState extends ChangeNotifier {
       phase = AppPhase.ready;
       error = null;
       lastError = null;
+      await _wipeUiCache();
+      dataVersion++;
       await scheduleReminders();
     } catch (e) {
       error = e.toString();
@@ -1342,7 +1454,11 @@ class AppState extends ChangeNotifier {
     if (!notificationsEnabled) return;
     // A monthly reminder completed since the last pass spawns its next
     // occurrence here, so the new date is armed with the rest.
-    await store.advanceRecurringReminders();
+    final int spawned = await store.advanceRecurringReminders();
+    if (spawned > 0) {
+      dataVersion++;
+      _safeNotify();
+    }
     // Android 13+ needs an explicit grant before a notification can be posted.
     // Asked for at the moment it becomes meaningful, not on first launch.
     await _ensureNotificationPermission();

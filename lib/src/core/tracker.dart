@@ -71,6 +71,50 @@ class Subscription {
 
   /// True when the expected next charge date has already gone by.
   bool isLateAt(int nowMs) => nextAt < nowMs;
+
+  /// JSON-safe map for the Tracker's last-view snapshot.
+  Map<String, Object?> toJson() => <String, Object?>{
+        'key': key,
+        'merchant': merchant,
+        'amount': amount,
+        'cycle': cycle.name,
+        'count': count,
+        'lastAt': lastAt,
+        'nextAt': nextAt,
+        'category': category,
+        'messageId': messageId,
+      };
+
+  /// Rebuild a cached subscription; null when the map is damaged or names a
+  /// cycle this build does not know.
+  static Subscription? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final Object? cycleName = raw['cycle'];
+    BillingCycle? cycle;
+    for (final BillingCycle c in BillingCycle.values) {
+      if (c.name == cycleName) {
+        cycle = c;
+        break;
+      }
+    }
+    final Object? amount = raw['amount'];
+    final Object? lastAt = raw['lastAt'];
+    final Object? nextAt = raw['nextAt'];
+    if (cycle == null || amount is! num || lastAt is! num || nextAt is! num) {
+      return null;
+    }
+    return Subscription(
+      key: '${raw['key'] ?? ''}',
+      merchant: '${raw['merchant'] ?? ''}',
+      amount: amount.toDouble(),
+      cycle: cycle,
+      count: (raw['count'] as num?)?.toInt() ?? 0,
+      lastAt: lastAt.toInt(),
+      nextAt: nextAt.toInt(),
+      category: '${raw['category'] ?? 'other'}',
+      messageId: (raw['messageId'] as num?)?.toInt(),
+    );
+  }
 }
 
 class _Charge {

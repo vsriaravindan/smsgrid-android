@@ -33,6 +33,25 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.22.3
+
+- **Money and Tracker open instantly after a full app close.** The last-rendered
+  views are persisted as JSON snapshots in the settings table (`ui_cache_v1:`),
+  parsed at boot, and used to paint the tab on its first frame — then the screen
+  verifies against the database silently and rewrites the snapshot. No spinner
+  on a cold start when the app has been opened before. Money keeps one snapshot
+  per range (7/30/90/all), so switching back to a visited range is instant too;
+  Tracker's cached Safe-to-Spend recomputes today's "days till payday" from the
+  cached payday and balance, and a snapshot whose payday has passed is ignored.
+  A corrupt snapshot is skipped (the tab loads normally).
+- **The cache can't go stale or survive a wipe:** restore, erase, demo
+  add/remove, and re-sort clear snapshots and bump `dataVersion`; every sync
+  bump (new rows, retired rows, settled delivery reminders, spawned recurring
+  reminders) makes kept-alive tabs reload and rewrite their snapshots. Saves are
+  serialized per key, stale in-flight loads are discarded by version, and a
+  wipe bumps an epoch so a queued write can't resurrect old data. Snapshots are
+  never exported in backups (`kBackupSettingKeys` only).
+
 ## What changed in 1.22.2
 
 - **A full sweep imports the newest 3,000 messages only — never the deep

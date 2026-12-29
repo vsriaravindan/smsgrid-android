@@ -1063,7 +1063,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           if (ok != true) return;
                           await widget.state.store.clearAll(includeRules: true);
                           await _loadRules();
-                          await widget.state.refreshCounts();
+                          // Snapshots and kept-alive tabs still describe the data
+                          // that was just erased; drop and refresh them together.
+                          await widget.state.onDataReplaced();
                         },
                         child: const Text('Erase'),
                       ),
