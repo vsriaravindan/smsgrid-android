@@ -22,6 +22,7 @@ import 'package:sqflite/sqflite.dart' as sql;
 
 import 'backup_codec.dart';
 import '../core/bank_names.dart';
+import '../core/bookings.dart';
 import '../core/cards.dart';
 import '../core/day_bucket.dart';
 import '../core/extract.dart';
@@ -36,7 +37,7 @@ import 'sms_export.dart';
 /// v14: manual money corrections (`transactions.manual`, `excluded`), explicit
 /// payment movement ids, card-payment attribution/manual-settle flags, reminder
 /// lead times and recurrence, and learned merchant categories.
-const int kSchemaVersion = 17;
+const int kSchemaVersion = 18;
 
 /// The lookback the account-movement replay reads.
 ///
@@ -314,6 +315,7 @@ class Store {
     await _applyV15(db);
     await _applyV16(db);
     await _applyV17(db);
+    await _applyV18(db);
   }
 
   /// The version 1 shape, byte for byte.
@@ -2251,6 +2253,110 @@ class Store {
     if (from < 17) {
       await _applyV17(db);
     }
+    if (from < 18) {
+      await _applyV18(db);
+    }
+  }
+
+  /// Version 18: bookings/outings found in SMS (BookMyShow, RedBus, District,
+  /// TicketNew, IRCTC UTS, other travel apps) that are not dated journeys.
+  ///
+  /// The table is *derived* from messages, like reminders: the backfill parses
+  /// messages already stored so an upgrade surfaces the owner's old booking SMS
+  /// without a re-import. A message that already produced a dated travel
+  /// reminder (train/flight with a departure) stays in the timeline only.
+  static Future<void> _applyV18(sql.Database db) async {
+    await db.execute("""
+      CREATE TABLE IF NOT EXISTS bookings (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        fingerprint TEXT NOT NULL UNIQUE,
+        message_id  INTEGER NOT NULL,
+        brand       TEXT NOT NULL,
+        category    TEXT NOT NULL,
+        ref         TEXT,
+        detail      TEXT,
+        from_place  TEXT,
+        to_place    TEXT,
+        url         TEXT,
+        event_at    INTEGER,
+        created_at  INTEGER
+      )
+    """);
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_bookings_message ON bookings(message_id)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_bookings_event ON bookings(event_at)',
+    );
+    await _backfillBookings(db);
+  }
+
+  /// Parse booking SMS already in the database into the bookings table. Safe to
+  /// run repeatedly: the fingerprint is unique and new rows ignore conflicts, so
+  /// the same booking texted by two senders folds into one card.
+  static Future<void> _backfillBookings(sql.DatabaseExecutor db) async {
+    final List<Map<String, Object?>> rows = await db.rawQuery("""
+      SELECT id, sender, body, received_at FROM messages
+       WHERE deleted = 0 AND direction != 'out'
+         AND (
+           UPPER(sender) LIKE '%BMSHOW%' OR UPPER(sender) LIKE '%DSTRKT%'
+           OR UPPER(sender) LIKE '%REDBUS%' OR UPPER(sender) LIKE '%TKTNEW%'
+           OR UPPER(sender) LIKE '%IRSMS%' OR UPPER(sender) LIKE '%IRCTCi%'
+           OR UPPER(sender) LIKE '%MAKEMYTRIP%' OR UPPER(sender) LIKE '%GOIBIBO%'
+           OR UPPER(sender) LIKE '%IXIGO%' OR UPPER(sender) LIKE '%CLEARTRIP%'
+           OR UPPER(sender) LIKE '%EASEMYTRIP%' OR UPPER(sender) LIKE '%ABHIBUS%'
+           OR UPPER(sender) LIKE '%YATRA%' OR UPPER(sender) LIKE '%CONFIRMTKT%'
+           OR LOWER(body) LIKE '%bookmyshow%' OR LOWER(body) LIKE '%redbus%'
+           OR LOWER(body) LIKE '%ticketnew%' OR LOWER(body) LIKE '%unreserved ticket%'
+           OR LOWER(body) LIKE '%-district%'
+         )
+       ORDER BY received_at DESC
+       LIMIT 3000
+    """);
+    for (final Map<String, Object?> row in rows) {
+      final int messageId = ((row['id'] as num?) ?? 0).toInt();
+      final int received = ((row['received_at'] as num?) ?? 0).toInt();
+      final Booking? booking = extractBooking(
+        sender: '${row['sender'] ?? ''}',
+        body: '${row['body'] ?? ''}',
+        nowMs: received,
+      );
+      if (booking == null) continue;
+      final List<Map<String, Object?>> trip = await db.query(
+        'reminders',
+        columns: <String>['id'],
+        where: "message_id = ? AND kind = 'travel'",
+        whereArgs: <Object?>[messageId],
+        limit: 1,
+      );
+      if (trip.isNotEmpty) continue;
+      await _upsertBooking(db, messageId: messageId, booking: booking, now: received);
+    }
+  }
+
+  static Future<void> _upsertBooking(
+    sql.DatabaseExecutor db, {
+    required int messageId,
+    required Booking booking,
+    required int now,
+  }) async {
+    await db.insert(
+      'bookings',
+      <String, Object?>{
+        'fingerprint': booking.fingerprint,
+        'message_id': messageId,
+        'brand': booking.brand,
+        'category': booking.category,
+        'ref': booking.ref,
+        'detail': booking.detail,
+        'from_place': booking.from,
+        'to_place': booking.to,
+        'url': booking.url,
+        'event_at': booking.eventAt,
+        'created_at': now,
+      },
+      conflictAlgorithm: sql.ConflictAlgorithm.ignore,
+    );
   }
 
   /// Version 17: an index that serves the inbox list in stored order.
@@ -2838,6 +2944,46 @@ class Store {
         now: now,
         receivedAt: record.receivedAt,
       );
+    }
+
+    // Bookings that are not a dated journey (BookMyShow, RedBus invoice,
+    // District/TicketNew orders, IRCTC UTS …) become booking cards. A dated one
+    // becomes a travel reminder instead, so it gets the departure alarm the
+    // IRCTC tickets get and does not appear twice in Trips.
+    if (received && r?.kind != 'travel') {
+      final Booking? booking = extractBooking(
+        sender: record.sender,
+        body: record.body,
+        nowMs: record.receivedAt,
+      );
+      if (booking != null) {
+        final int? eventAt = booking.eventAt;
+        if (eventAt != null && eventAt > now) {
+          final String title = booking.title.length > 120
+              ? booking.title.substring(0, 120)
+              : booking.title;
+          await _upsertReminder(
+            txn,
+            messageId: messageId,
+            reminder: Reminder(
+              kind: 'travel',
+              title: title,
+              dueAt: eventAt,
+              amount: null,
+              notes: record.body.length > 200
+                  ? record.body.substring(0, 200)
+                  : record.body,
+              issuer: 'booking:${booking.fingerprint}',
+              fromStation: booking.from?.toUpperCase(),
+              toStation: booking.to?.toUpperCase(),
+            ),
+            now: now,
+            receivedAt: record.receivedAt,
+          );
+        } else {
+          await _upsertBooking(txn, messageId: messageId, booking: booking, now: now);
+        }
+      }
     }
 
     // Card cycles. A repayment is checked before a bill: "payment received, total
@@ -3747,6 +3893,20 @@ class Store {
   /// [reminders]: the banner is a card pointing at that message, and the owner hid
   /// it. This was the one read the hide cascade missed — a flight the user had
   /// hidden kept a boarding banner at the top of the inbox.
+  /// Bookings/outings joined to their source SMS: soonest stated event first,
+  /// then newest confirmation. Live messages only — hiding a message hides the
+  /// booking it produced, like every other derived row.
+  Future<List<Map<String, Object?>>> bookingsWithSource({int limit = 80}) async {
+    return _db.rawQuery("""
+      SELECT b.*, m.id AS message_id_ref, m.sender AS sender, m.body AS body,
+             m.received_at AS received_at
+        FROM bookings b JOIN messages m ON m.id = b.message_id
+       WHERE ${_Live.whereOn('m')}
+       ORDER BY (b.event_at IS NULL) ASC, b.event_at ASC, m.received_at DESC
+       LIMIT ?
+    """, <Object?>[limit]);
+  }
+
   Future<List<Map<String, Object?>>> upcomingTravel({
     required int nowMs,
   }) async {
@@ -3762,7 +3922,7 @@ class Store {
          AND r.due_at > ?
          AND ${_Live.whereOn('m')}
        ORDER BY r.due_at ASC
-       LIMIT 2
+       LIMIT 30
     ''',
       <Object?>[nowMs - 6 * 3600000],
     );
@@ -6738,6 +6898,8 @@ class Store {
         for (final String table in kBackupTables.reversed) {
           await txn.delete(table);
         }
+        // Derived from messages (not carried in the file): re-parsed below.
+        await txn.delete('bookings');
       }
 
       final Map<int, int> threadIdMap = <int, int>{};
@@ -6952,6 +7114,7 @@ class Store {
     // next app upgrade — so the same repair the version bump runs is run here,
     // against the rows that just arrived.
     await repairNumberlessCards();
+    await _backfillBookings(_db);
     return inserted;
   }
 
@@ -7096,6 +7259,7 @@ class Store {
   Future<void> clearAll({bool includeRules = false}) async {
     await _db.transaction((sql.Transaction txn) async {
       final List<String> tables = <String>[
+        'bookings',
         'codes',
         'deliveries',
         'reminders',

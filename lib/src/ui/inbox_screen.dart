@@ -23,6 +23,7 @@ import '../core/links.dart';
 import '../core/rules.dart';
 import '../core/sort.dart' as sort;
 import '../data/store.dart';
+import 'booking_widgets.dart';
 import 'compose_screen.dart';
 import 'design.dart';
 import 'format.dart';
@@ -60,6 +61,7 @@ class _InboxScreenState extends State<InboxScreen> {
   /// of living behind a tab of its own.
   List<Map<String, Object?>> _codes = <Map<String, Object?>>[];
   List<Map<String, Object?>> _travel = <Map<String, Object?>>[];
+  List<Map<String, Object?>> _bookings = <Map<String, Object?>>[];
   JioDataSummary _jio = const JioDataSummary.empty();
   bool _loadingMore = false;
   String? _error;
@@ -167,6 +169,8 @@ class _InboxScreenState extends State<InboxScreen> {
           await widget.state.store.activeCodes(nowMs: nowMs);
       final List<Map<String, Object?>> travel =
           await widget.state.store.upcomingTravel(nowMs: nowMs);
+      final List<Map<String, Object?>> bookings =
+          await widget.state.store.bookingsWithSource();
       final List<Map<String, Object?>> jioRows =
           await widget.state.store.jioDataMessages();
       final JioDataSummary jio = jioSummaryFromRows(jioRows, nowMs: nowMs);
@@ -174,6 +178,7 @@ class _InboxScreenState extends State<InboxScreen> {
       setState(() {
         _codes = codes;
         _travel = travel;
+        _bookings = bookings;
         _jio = jio;
         _rows = rows;
         _total = total;
@@ -745,8 +750,13 @@ class _InboxScreenState extends State<InboxScreen> {
                 ],
               ),
             ),
-          if (_travel.isNotEmpty && !_selecting)
-            _TravelBanner(travel: _travel, state: state, skin: skin),
+          if ((_travel.isNotEmpty || _bookings.isNotEmpty) && !_selecting)
+            _TravelBanner(
+              travel: _travel,
+              bookings: _bookings,
+              state: state,
+              skin: skin,
+            ),
           if (_codes.isNotEmpty && !_selecting)
             _CodesBanner(
               codes: _codes,
@@ -1465,56 +1475,350 @@ class _JioHistorySheet extends StatelessWidget {
   }
 }
 
+/// Upcoming journeys and app bookings (BookMyShow, RedBus, District, TicketNew,
+/// IRCTC UTS) at the top of the inbox.
+///
+/// The old banner showed only the nearest journey and put "+N more" in its
+/// subtitle with no way to reach those N. Now the nearest journey keeps its
+/// one-tap View SMS, and whenever there is anything beyond it — a second trip, or
+/// any booking card — an explicit "View all N trips & bookings" row opens a
+/// board listing every one of them with its own View SMS / Open link.
 class _TravelBanner extends StatelessWidget {
   const _TravelBanner({
     required this.travel,
+    required this.bookings,
     required this.state,
     required this.skin,
   });
 
   final List<Map<String, Object?>> travel;
+  final List<Map<String, Object?>> bookings;
   final AppState state;
   final Skin skin;
+
+  List<Map<String, Object?>> _futureTrips(int nowMs) {
+    final List<Map<String, Object?>> future = <Map<String, Object?>>[
+      for (final Map<String, Object?> t in travel)
+        if (((t['due_at'] as num?)?.toInt() ?? 0) > nowMs) t,
+    ];
+    future.sort(
+      (Map<String, Object?> a, Map<String, Object?> b) =>
+          (((a['due_at'] as num?)?.toInt() ?? 0))
+              .compareTo(((b['due_at'] as num?)?.toInt() ?? 0)),
+    );
+    return future;
+  }
+
+  Future<void> _openMessage(BuildContext context, Map<String, Object?> fields) async {
+    final int? id = ((fields['id'] ?? fields['message_id_ref']) as num?)?.toInt();
+    if (id == null || !context.mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => MessageDetailScreen(
+          state: state,
+          message: <String, Object?>{
+            'id': id,
+            'sender': fields['sender'] ?? '',
+            'body': fields['body'] ?? '',
+            'received_at': fields['received_at'] ?? 0,
+            'category': 'order',
+            'starred': 0,
+            'read': 1,
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openLink(BuildContext context, String url) async {
+    try {
+      final Uri uri = Uri.parse(url);
+      if (await canLaunchUrl(uri)) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+        return;
+      }
+    } catch (_) {}
+    if (context.mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text('Could not open $url')),
+      );
+    }
+  }
+
+  Future<void> _openBoard(BuildContext context, List<Map<String, Object?>> trips) async {
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetCtx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 10, 10, 12),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(sheetCtx).size.height * 0.82,
+              ),
+              child: Glass(
+                radius: 24,
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Icon(Icons.confirmation_number_outlined, size: 18, color: skin.warning),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Trips & bookings',
+                            style: Typo.body(skin.text, size: 15, weight: FontWeight.w600),
+                          ),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Close',
+                          onPressed: () => Navigator.of(sheetCtx).pop(),
+                          icon: Icon(Icons.close_rounded, size: 20, color: skin.textDim),
+                        ),
+                      ],
+                    ),
+                    Flexible(
+                      child: ListView(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.only(top: 4, bottom: 6),
+                        children: <Widget>[
+                          if (trips.isNotEmpty) ...<Widget>[
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6, top: 2),
+                              child: Text('UPCOMING TRIPS',
+                                  style: Typo.label(skin.textFaint, size: 10.5)),
+                            ),
+                            for (final Map<String, Object?> t in trips)
+                              _boardTripRow(context, sheetCtx, t, now),
+                          ],
+                          if (bookings.isNotEmpty) ...<Widget>[
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6, top: 10),
+                              child: Text('BOOKINGS',
+                                  style: Typo.label(skin.textFaint, size: 10.5)),
+                            ),
+                            for (final Map<String, Object?> row in bookings)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: BookingCard(
+                                  row: row,
+                                  skin: skin,
+                                  onViewSms: () {
+                                    Navigator.of(sheetCtx).pop();
+                                    _openMessage(context, row);
+                                  },
+                                  onOpen: () => _openLink(sheetCtx, '${row['url'] ?? ''}'),
+                                ),
+                              ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _boardTripRow(
+    BuildContext context,
+    BuildContext sheetCtx,
+    Map<String, Object?> t,
+    int now,
+  ) {
+    final int dueAt = ((t['due_at'] as num?) ?? 0).toInt();
+    final String title = '${t['title'] ?? 'Upcoming journey'}';
+    final String seats = travelSeatLabel(t);
+    final Color color = bookingColor(skin, title, 'train');
+    final String when = '${travelCountdown(dueAt, nowMs: now)} · ${istTimeLabel(dueAt)}'
+        '${seats.isEmpty ? '' : ' · $seats'}';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Glass(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: <Widget>[
+            Icon(Icons.train_rounded, size: 18, color: color),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Typo.body(skin.text, size: 12.5, weight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    when,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Typo.body(color, size: 10.5),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: () {
+                Navigator.of(sheetCtx).pop();
+                _openMessage(context, t);
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: color.withValues(alpha: 0.32)),
+                ),
+                child: Text(
+                  'View SMS',
+                  style: Typo.body(color, size: 10, weight: FontWeight.w600, height: 1.2),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _viewSmsPill(Color color, {String label = 'View SMS'}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.32)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(
+            label,
+            style: Typo.body(color, size: 10, weight: FontWeight.w600, height: 1.2),
+          ),
+          const SizedBox(width: 2),
+          Icon(Icons.chevron_right_rounded, size: 13, color: color),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final int now = DateTime.now().millisecondsSinceEpoch;
-    final TravelBannerSummary? summary = travelBannerSummary(travel, now);
-    // Every journey in the grace window has already left: no banner rather than
-    // a stale one.
-    if (summary == null) return const SizedBox.shrink();
-    final Map<String, Object?> t = summary.journey;
-    final int dueAt = ((t['due_at'] as num?) ?? 0).toInt();
-    final String title = '${t['title'] ?? 'Upcoming journey'}';
-    final String seats = travelSeatLabel(t);
-    final String when = '${summary.countdown} · ${istTimeLabel(dueAt)}'
-        '${seats.isEmpty ? '' : ' · $seats'}'
-        '${summary.moreCount > 0 ? ' · +${summary.moreCount} more' : ''}';
+    final List<Map<String, Object?>> trips = _futureTrips(now);
+    if (trips.isEmpty && bookings.isEmpty) return const SizedBox.shrink();
+    final int total = trips.length + bookings.length;
+    final bool hasTrip = trips.isNotEmpty;
+    final bool showAllRow = total > 1;
+    final Color accent = hasTrip ? skin.warning : const Color(0xFFF472B6);
 
-    // The banner opens the booking SMS, not an external site. Tapping a banner
-    // used to jump straight to the IRCTC enquiry page, which hid the message
-    // the reminder came from and gave no chance to copy the PNR first. The
-    // message screen lists the links found in the text, and opening one copies
-    // the PNR before the browser takes over.
-    //
-    // One handler shared by the ink and the semantics node: a Semantics marked
-    // `button` with no `onTap` is announced as a button TalkBack cannot press.
-    Future<void> openJourney() async {
-      final int? id = (t['message_id_ref'] as num?)?.toInt();
-      if (id == null || !context.mounted) return;
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (BuildContext _) => MessageDetailScreen(
-            state: state,
-            message: <String, Object?>{
-              'id': id,
-              'sender': t['sender'] ?? '',
-              'body': t['body'] ?? '',
-              'received_at': t['received_at'] ?? 0,
-              'category': 'order',
-              'starred': 0,
-              'read': 1,
-            },
+    final Widget? mainRow;
+    if (hasTrip) {
+      final Map<String, Object?> t = trips.first;
+      final int dueAt = ((t['due_at'] as num?) ?? 0).toInt();
+      final String title = '${t['title'] ?? 'Upcoming journey'}';
+      final String seats = travelSeatLabel(t);
+      final String when = '${travelCountdown(dueAt, nowMs: now)} · ${istTimeLabel(dueAt)}'
+          '${seats.isEmpty ? '' : ' · $seats'}';
+      // The banner opens the booking SMS, not an external site. Tapping a
+      // banner used to jump straight to the IRCTC enquiry page, which hid the
+      // message the reminder came from and gave no chance to copy the PNR first.
+      mainRow = Semantics(
+        button: true,
+        label: 'Upcoming journey: $title, ${travelCountdown(dueAt, nowMs: now)}. View message.',
+        onTap: () => _openMessage(context, t),
+        child: ExcludeSemantics(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: () => _openMessage(context, t),
+            child: Row(
+              children: <Widget>[
+                Icon(Icons.train_rounded, size: 18, color: skin.warning),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Typo.body(skin.text, size: 12.5, weight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        when,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Typo.body(skin.warning, size: 10.5),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _viewSmsPill(skin.warning),
+              ],
+            ),
+          ),
+        ),
+      );
+    } else {
+      final Map<String, Object?> latest = bookings.first;
+      final String brand = '${latest['brand'] ?? 'Booking'}';
+      final String category = '${latest['category'] ?? 'other'}';
+      mainRow = Semantics(
+        button: true,
+        label: 'Bookings: $total saved. View all.',
+        onTap: () => _openBoard(context, trips),
+        child: ExcludeSemantics(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: () => _openBoard(context, trips),
+            child: Row(
+              children: <Widget>[
+                Icon(bookingIcon(brand, category), size: 18, color: accent),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        total == 1 ? bookingTitle(latest) : 'Bookings',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Typo.body(skin.text, size: 12.5, weight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        total == 1 ? _bookingLine(latest) : '$total saved · BookMyShow, RedBus, District and more',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Typo.body(accent, size: 10.5),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _viewSmsPill(accent, label: 'View all'),
+              ],
+            ),
           ),
         ),
       );
@@ -1524,75 +1828,54 @@ class _TravelBanner extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
       child: Glass(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        glow: skin.warning,
-        child: Semantics(
-          button: true,
-          label: 'Upcoming journey: $title, ${summary.countdown}. '
-              'View message.',
-          onTap: openJourney,
-          child: ExcludeSemantics(
-            child: InkWell(
-              borderRadius: BorderRadius.circular(20),
-              onTap: openJourney,
-              child: Row(
-                children: <Widget>[
-                  Icon(Icons.train_rounded, size: 18, color: skin.warning),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Typo.body(skin.text, size: 12.5,
-                              weight: FontWeight.w600),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          when,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Typo.body(skin.warning, size: 10.5),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  // A named button, not a bare icon: "this opens the message,
-                  // where its links live" has to be readable without tapping
-                  // it first.
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: skin.warning.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                        color: skin.warning.withValues(alpha: 0.32),
+        glow: accent,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            mainRow,
+            if (showAllRow) ...<Widget>[
+              const SizedBox(height: 8),
+              Divider(height: 1, color: skin.lineSoft),
+              const SizedBox(height: 8),
+              Semantics(
+                button: true,
+                label: 'View all $total trips and bookings',
+                onTap: () => _openBoard(context, trips),
+                child: ExcludeSemantics(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => _openBoard(context, trips),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              'View all $total trips & bookings',
+                              style: Typo.body(accent, size: 11.5, weight: FontWeight.w600),
+                            ),
+                          ),
+                          Icon(Icons.chevron_right_rounded, size: 16, color: accent),
+                        ],
                       ),
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Text(
-                          'View SMS',
-                          style: Typo.body(skin.warning, size: 10,
-                              weight: FontWeight.w600, height: 1.2),
-                        ),
-                        const SizedBox(width: 2),
-                        Icon(Icons.chevron_right_rounded,
-                            size: 13, color: skin.warning),
-                      ],
-                    ),
                   ),
-                ],
+                ),
               ),
-            ),
-          ),
+            ],
+          ],
         ),
       ),
     );
+  }
+
+  String _bookingLine(Map<String, Object?> row) {
+    final String detail = '${row['detail'] ?? ''}'.trim();
+    if (detail.isNotEmpty) return detail;
+    final String ref = '${row['ref'] ?? ''}'.trim();
+    if (ref.isNotEmpty) return 'Ref $ref';
+    final int received = ((row['received_at'] as num?) ?? 0).toInt();
+    return received > 0 ? 'Confirmed ${istDateLabel(received)}' : 'Saved from SMS';
   }
 }
 

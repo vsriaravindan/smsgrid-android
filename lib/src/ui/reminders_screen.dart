@@ -14,12 +14,14 @@ library;
 // honest about everything else.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
 import '../core/links.dart' show extractPnr;
 import '../core/snooze.dart';
 import '../core/sort.dart' show kOverdueGraceMs;
 import '../core/tracker.dart';
+import 'booking_widgets.dart';
 import 'design.dart';
 import 'format.dart';
 import 'inbox_screen.dart' show MessageDetailScreen, travelCountdown;
@@ -132,6 +134,7 @@ class RemindersScreen extends StatefulWidget {
 class _RemindersScreenState extends State<RemindersScreen> {
   List<Map<String, Object?>> _items = <Map<String, Object?>>[];
   List<Map<String, Object?>> _parcels = <Map<String, Object?>>[];
+  List<Map<String, Object?>> _bookings = <Map<String, Object?>>[];
   List<Subscription> _subs = <Subscription>[];
   Set<String> _ignoredSubs = <String>{};
   SafeToSpend? _safe;
@@ -234,6 +237,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
       );
       _items = items;
       _parcels = parcels;
+      _bookings = _cachedRows(snap['bookings']);
       _subs = subs;
       _ignoredSubs = ignored;
       _safe = safe;
@@ -284,6 +288,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
     final List<Map<String, Object?>> rows =
         await widget.state.store.reminders(pendingOnly: !showDone);
     final List<Map<String, Object?>> parcels = await widget.state.store.deliveries();
+    final List<Map<String, Object?>> bookings =
+        await widget.state.store.bookingsWithSource();
     final List<Map<String, Object?>> subRows =
         await widget.state.store.subscriptionCandidates();
     final List<Map<String, Object?>> incomeRows =
@@ -317,6 +323,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
     setState(() {
       _items = rows;
       _parcels = parcels;
+      _bookings = bookings;
       _subs = subs;
       _ignoredSubs = ignored;
       _safe = safe;
@@ -328,6 +335,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
       widget.state.putUiCache(_cacheKey, <String, Object?>{
         'items': rows,
         'parcels': parcels,
+        'bookings': bookings,
         'subs': <Map<String, Object?>>[for (final Subscription sub in subs) sub.toJson()],
         'ignored': ignored.toList(),
         'balance': balance,
@@ -490,11 +498,16 @@ class _RemindersScreenState extends State<RemindersScreen> {
     final String caption = switch (_tab) {
       0 => 'Bills, subscriptions, trips — one place',
       1 => '${_subs.length} detected from your spends',
-      2 => activeTrips.isEmpty
+      2 => activeTrips.isEmpty && _bookings.isEmpty
           ? (historyTrips.isEmpty
               ? 'Journeys and departure alarms'
               : '${historyTrips.length} completed in History')
-          : '${activeTrips.length} upcoming ${activeTrips.length == 1 ? 'journey' : 'journeys'}',
+          : <String>[
+              if (activeTrips.isNotEmpty)
+                '${activeTrips.length} upcoming ${activeTrips.length == 1 ? 'journey' : 'journeys'}',
+              if (_bookings.isNotEmpty)
+                '${_bookings.length} ${_bookings.length == 1 ? 'booking' : 'bookings'}',
+            ].join(' · '),
       _ => activeParcels.isEmpty
           ? (historyParcels.isEmpty
               ? 'Parcels on the way'
@@ -589,7 +602,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
                       label: 'Trips',
                       selected: _tab == 2,
                       color: skin.warning,
-                      count: activeTrips.length,
+                      count: activeTrips.length + _bookings.length,
                       onTap: () => setState(() => _tab = 2),
                     ),
                     const SizedBox(width: 7),
@@ -648,6 +661,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
                     2 => _TripsTab(
                         trips: activeTrips,
                         history: historyTrips,
+                        bookings: _bookings,
                         showHistory: _showDone,
                         skin: skin,
                         state: widget.state,
@@ -1142,6 +1156,7 @@ class _TripsTab extends StatelessWidget {
   const _TripsTab({
     required this.trips,
     required this.history,
+    required this.bookings,
     required this.showHistory,
     required this.skin,
     required this.state,
@@ -1150,27 +1165,139 @@ class _TripsTab extends StatelessWidget {
 
   final List<Map<String, Object?>> trips;
   final List<Map<String, Object?>> history;
+  final List<Map<String, Object?>> bookings;
   final bool showHistory;
   final Skin skin;
   final AppState state;
   final Future<void> Function() onChanged;
 
+  Future<void> _openBookingMessage(BuildContext context, Map<String, Object?> row) async {
+    final int? id = ((row['message_id'] ?? row['message_id_ref']) as num?)?.toInt();
+    if (id == null) return;
+    final Map<String, Object?>? message = await state.store.liveMessage(id);
+    if (!context.mounted || message == null) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) =>
+            MessageDetailScreen(state: state, message: message),
+      ),
+    );
+  }
+
+  Future<void> _openBookingLink(BuildContext context, String url) async {
+    if (url.trim().isEmpty) return;
+    try {
+      final Uri uri = Uri.parse(url);
+      if (await canLaunchUrl(uri)) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+        return;
+      }
+    } catch (_) {}
+    if (context.mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text('Could not open $url')),
+      );
+    }
+  }
+
+  /// One-off reminder for an undated booking (movie ticket, food order, trip
+  /// invoice): quick presets, then a real alarm through the normal reminder
+  /// store so it also shows under Bills and survives a reboot.
+  Future<void> _remindBooking(BuildContext context, Map<String, Object?> row) async {
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    final DateTime today = DateTime.fromMillisecondsSinceEpoch(now);
+    final Map<String, int> options = <String, int>{
+      'In 1 hour': now + 3600000,
+      'In 3 hours': now + 3 * 3600000,
+      'Tomorrow, 9:00 AM':
+          DateTime(today.year, today.month, today.day + 1, 9).millisecondsSinceEpoch,
+      'In 3 days, 9:00 AM':
+          DateTime(today.year, today.month, today.day + 3, 9).millisecondsSinceEpoch,
+    };
+    final Color accent = bookingColor(skin, '${row['brand'] ?? ''}', '${row['category'] ?? ''}');
+    final String? picked = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Glass(
+            radius: 22,
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 6, 6, 2),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          'Remind me · ${bookingTitle(row)}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Typo.body(skin.text, size: 13.5, weight: FontWeight.w600),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Close',
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        icon: Icon(Icons.close_rounded, size: 20, color: skin.textDim),
+                      ),
+                    ],
+                  ),
+                ),
+                for (final MapEntry<String, int> e in options.entries)
+                  ListTile(
+                    dense: true,
+                    leading: Icon(Icons.alarm_rounded, size: 18, color: accent),
+                    title: Text(e.key, style: Typo.body(skin.text, size: 13)),
+                    onTap: () => Navigator.of(ctx).pop(e.key),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (picked == null || !context.mounted) return;
+    final int at = options[picked]!;
+    final int? messageId = ((row['message_id'] ?? row['message_id_ref']) as num?)?.toInt();
+    final String title = bookingTitle(row);
+    await state.store.addManualReminder(
+      title: title.length > 120 ? title.substring(0, 120) : title,
+      dueAt: at,
+      kind: 'custom',
+      notes: 'From SMS · ${row['sender'] ?? ''}',
+      messageId: messageId,
+      // Ring at the chosen time itself, not a day before it.
+      leadMinutes: 0,
+    );
+    await state.scheduleReminders();
+    await onChanged();
+    if (context.mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text('Reminder set for ${istDateTimeLabel(at)}')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final List<Map<String, Object?>> past = showHistory ? history : const <Map<String, Object?>>[];
-    if (trips.isEmpty && past.isEmpty) {
+    if (trips.isEmpty && bookings.isEmpty && past.isEmpty) {
       return EmptyState(
         icon: Icons.route_rounded,
         title: 'No trips tracked',
         message: history.isEmpty
-            ? 'Train, flight and bus booking messages appear here as a trip timeline with a departure alarm you can set.'
+            ? 'Train, flight, bus, movie and event booking messages appear here — journeys as a timeline with a departure alarm, and BookMyShow, RedBus, District and other bookings as booking cards.'
             : '${history.length} completed ${history.length == 1 ? 'journey is' : 'journeys are'} in History — tap the clock button above to view.',
       );
     }
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
       children: <Widget>[
-        if (trips.isEmpty)
+        if (trips.isEmpty && bookings.isEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(2, 2, 2, 10),
             child: Text(
@@ -1190,6 +1317,31 @@ class _TripsTab extends StatelessWidget {
               onChanged: onChanged,
             ),
           ),
+        if (bookings.isNotEmpty) ...<Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(2, 6, 2, 8),
+            child: Row(
+              children: <Widget>[
+                Text('BOOKINGS & OUTINGS', style: Typo.label(skin.textFaint, size: 10.5)),
+                const SizedBox(width: 8),
+                Text('${bookings.length}', style: Typo.num(skin.textFaint, size: 10.5)),
+              ],
+            ),
+          ),
+          for (final Map<String, Object?> row in bookings)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: BookingCard(
+                row: row,
+                skin: skin,
+                onViewSms: () => _openBookingMessage(context, row),
+                onOpen: '${row['url'] ?? ''}'.trim().isEmpty
+                    ? null
+                    : () => _openBookingLink(context, '${row['url']}'),
+                onRemind: () => _remindBooking(context, row),
+              ),
+            ),
+        ],
         if (past.isNotEmpty) ...<Widget>[
           Padding(
             padding: const EdgeInsets.fromLTRB(2, 6, 2, 8),

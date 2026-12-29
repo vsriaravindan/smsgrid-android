@@ -33,6 +33,32 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.24.0
+
+- **Every trip and booking is reachable.** The inbox banner shows the nearest
+  journey with its one-tap View SMS and, whenever anything else exists — a
+  second trip, or any booking — an explicit **"View all N trips & bookings"**
+  row. It opens a board listing every upcoming journey and every booking, each
+  with its own **View SMS** and **Open link**. The old "+N more" was a dead end;
+  with only bookings and no trip, the banner shows a Bookings card instead.
+- **BookMyShow, RedBus, District, TicketNew, IRCTC UTS and other travel apps**
+  are now parsed from SMS into booking cards (`lib/src/core/bookings.dart`,
+  verified against the owner's backup texts): brand, booking/order/reference id,
+  route or venue (RedBus "Chennai → Thanjavur", District/TicketNew food orders),
+  link, and an event date when the SMS states one. OTPs, wallet promos,
+  cancellations and balance alerts are ignored.
+- **Schema v18 — `bookings` table**, derived from messages like reminders:
+  duplicates fold by brand + reference (BookMyShow texts the same booking from
+  two short codes), hiding the source SMS hides the card, and the v17→v18
+  upgrade (and a backup restore) backfills bookings from messages already
+  stored — the owner's old booking SMS surface without re-importing.
+- **Dated bookings become travel reminders** with the same departure alarm as
+  an IRCTC ticket (title `BookMyShow · Booking ID …`); undated ones stay cards.
+- **Tracker → Trips** gains a **BOOKINGS & OUTINGS** section: every booking
+  card has View SMS, Open link and **Remind me** (In 1 hour / 3 hours / tomorrow
+  9 AM / in 3 days 9 AM), which creates a real alarm-backed reminder in the
+  normal reminder store. The Trips pill and caption count journeys + bookings.
+
 ## What changed in 1.23.0
 
 Audited against **Fossify Messages** (the maintained open-source SMS app);

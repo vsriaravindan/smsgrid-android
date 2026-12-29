@@ -165,6 +165,18 @@ rows the old parser dropped; rebuilds pending automatic reminders through the
 current extractor. Restores run the same repair through v13/v16. A rules
 revision in settings triggers a one-time `reclassifyAll()` on boot.
 
+### v18 (1.24.0)
+
+`bookings` (fingerprint UNIQUE, message_id, brand, category, ref, detail,
+from_place, to_place, url, event_at, created_at) holds booking/outing SMS that
+are not dated journeys — BookMyShow, RedBus, District, TicketNew, IRCTC UTS and
+other travel apps (`lib/src/core/bookings.dart`). Rows are derived from messages:
+the v18 migration backfills from stored SMS, restore re-parses, hiding the
+source message hides the card, and a booking restated by two senders folds by
+fingerprint. A booking with a future event date becomes a travel reminder
+instead (departure alarm included). Bookings are never exported in backups
+because they are re-derived.
+
 ### v17 (1.23.0)
 
 `idx_messages_live_order (deleted, blocked, received_at DESC, id DESC)` lets the
