@@ -185,3 +185,39 @@ String travelSeatLabel(Map<String, Object?> row) {
   if (coach.isEmpty) return 'Seat $seat';
   return 'Coach $coach · Seat $seat';
 }
+
+/// Every ticket detail parsed from a travel SMS, each explicitly labelled so a
+/// coach code (S1, A3, B2) can never be read as a seat number:
+/// Confirmed/RAC/WL · Class 3A · Coach B5 · Seat 11 · Lower · Board TJ ·
+/// Train 22676 KARNATAKA EXP · TJ → TBM · Chart Prepared.
+List<String> travelDetailBits(Map<String, Object?> row) {
+  final List<String> bits = <String>[];
+  final String status = '${row['ticket_status'] ?? ''}'.trim();
+  if (status.isNotEmpty) bits.add(status);
+  final String cls = '${row['travel_class'] ?? ''}'.trim();
+  if (cls.isNotEmpty) bits.add('Class $cls');
+  final String coach = '${row['coach'] ?? ''}'.trim();
+  final String seat = '${row['seat'] ?? ''}'.trim();
+  final String berth = '${row['berth'] ?? ''}'.trim();
+  final List<String> placeBits = <String>[
+    if (coach.isNotEmpty) 'Coach $coach',
+    if (seat.isNotEmpty) 'Seat $seat',
+    if (berth.isNotEmpty) berth,
+  ];
+  if (placeBits.isNotEmpty) bits.add(placeBits.join(' · '));
+  final String boarding = '${row['boarding_point'] ?? ''}'.trim();
+  if (boarding.isNotEmpty) bits.add('Board $boarding');
+  final String trainNo = '${row['vehicle_no'] ?? ''}'.trim();
+  final String trainName = '${row['train_name'] ?? ''}'.trim();
+  if (trainNo.isNotEmpty || trainName.isNotEmpty) {
+    bits.add(
+      'Train ${<String>[trainNo, trainName].where((String s) => s.isNotEmpty).join(' ')}',
+    );
+  }
+  final String from = '${row['from_code'] ?? ''}'.trim();
+  final String to = '${row['to_code'] ?? ''}'.trim();
+  if (from.isNotEmpty && to.isNotEmpty) bits.add('$from → $to');
+  final String chart = '${row['chart_status'] ?? ''}'.trim();
+  if (chart.isNotEmpty) bits.add(chart);
+  return bits;
+}

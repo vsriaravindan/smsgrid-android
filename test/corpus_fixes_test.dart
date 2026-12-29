@@ -64,9 +64,61 @@ void main() {
       expect(r.travelClass, '3A');
       expect(r.fromStation, 'TJ');
       expect(r.toStation, 'TBM');
+      expect(r.boardingPoint, 'TJ');
+      expect(r.chartStatus, 'Chart Prepared');
       // 04 Dec 2026 13:00 IST == 07:30 UTC.
       expect(r.dueAt, DateTime.utc(2026, 12, 4, 7, 30).millisecondsSinceEpoch);
       expect(r.issuer, 'pnr:7006199038');
+    });
+
+    test('read every ticket detail: berth, train name, status, boarding, chart', () {
+      final int now = DateTime.utc(2026, 12, 20, 10).millisecondsSinceEpoch;
+      final Reminder? r = extractReminder(
+        'PNR 4512879032 Confirmed. Train 12627 KARNATAKA EXP, SBC to NDLS, '
+        '25-Dec-2026 19:20, Class 3A, Coach S3, Seat/Berth: 42 (Lower), '
+        'Boarding Point: SBC, Chart Not Prepared. Happy journey!',
+        nowMs: now,
+      );
+      expect(r, isNotNull);
+      expect(r!.kind, 'travel');
+      expect(r.trainNo, '12627');
+      expect(r.trainName, 'KARNATAKA EXP');
+      expect(r.travelClass, '3A');
+      expect(r.coach, 'S3');
+      expect(r.seat, '42');
+      expect(r.berth, 'Lower');
+      expect(r.boardingPoint, 'SBC');
+      expect(r.chartStatus, 'Chart Not Prepared');
+      expect(r.ticketStatus, 'Confirmed');
+      expect(r.fromStation, 'SBC');
+      expect(r.toStation, 'NDLS');
+      expect(r.dueAt, DateTime.utc(2026, 12, 25, 13, 50).millisecondsSinceEpoch);
+    });
+
+    test('RAC and waitlist rows keep their status without inventing a seat', () {
+      final int now = DateTime.utc(2026, 5, 1, 10).millisecondsSinceEpoch;
+      final Reminder? rac = extractReminder(
+        'PNR-4859358988\nTrn:22676\nDt:11-06-26 Dep.Time-13:00 Hrs.\n'
+        'Frm TJ to TBM\nCls:3A\nP1-RC,B5,47\n'
+        'Boarding allowed from TJ only\nChart Prepared',
+        nowMs: now,
+      );
+      expect(rac!.ticketStatus, 'RAC');
+      expect(rac.coach, 'B5');
+      expect(rac.seat, '47');
+      expect(rac.boardingPoint, 'TJ');
+      expect(rac.chartStatus, 'Chart Prepared');
+
+      final Reminder? wl = extractReminder(
+        'PNR-4337964380\nTrn:22676\nDt:16-05-26 Dep.Time-13:00 Hrs.\n'
+        'Frm TJ to TBM\nCls:SL\nP1-WL,8\nChart Prepared',
+        nowMs: now,
+      );
+      expect(wl!.ticketStatus, 'WL 8');
+      expect(wl.coach, isNull);
+      expect(wl.seat, isNull);
+      expect(wl.travelClass, 'SL');
+      expect(wl.chartStatus, 'Chart Prepared');
     });
 
     test('fact line shows seat and IST departure, not a 5:30-shifted time', () {
@@ -81,14 +133,18 @@ void main() {
         'travel_class': '3A',
         'from_code': 'TJ',
         'to_code': 'TBM',
+        'boarding_point': 'TJ',
+        'chart_status': 'Chart Prepared',
         'ref_no': '7006199038',
       };
       final String line = reminderFactLine(row);
       expect(line, contains('departs 4 Dec 2026, 1:00 PM'));
       expect(line, contains('Coach B5 · Seat 11'));
-      expect(line, contains('No. 22676'));
-      expect(line, contains('3A'));
+      expect(line, contains('Train 22676'));
+      expect(line, contains('Class 3A'));
+      expect(line, contains('Board TJ'));
       expect(line, contains('TJ → TBM'));
+      expect(line, contains('Chart Prepared'));
       expect(reminderReference(row), isNull,
           reason: 'PNR is already in the title, not repeated on the fact line');
     });
@@ -620,6 +676,45 @@ void main() {
       ''')).single;
       expect((rem['amount'] as num).toDouble(), 470.8);
       expect(rem['title'], 'BSNL payment — ₹471');
+    });
+  });
+
+  group('schema 18 upgrade', () {
+    test('adds ticket detail columns and backfills stored IRCTC reminders', () async {
+      final Directory dir = await Directory.systemTemp.createTemp('cf_v18');
+      addTearDown(() => dir.delete(recursive: true));
+      final String path = '${dir.path}/t.db';
+      final Store s = await Store.open(path: path);
+      final int now = DateTime.utc(2026, 12, 3, 10).millisecondsSinceEpoch;
+      await add(s, kIrctcChart, sender: 'VM-IRSMSa-G', id: 'irctc_v19', at: now);
+      // Put the reminder back into the v18 shape: no detail columns, and the
+      // old row had no boarding/chart/berth data.
+      for (final String col in <String>[
+        'boarding_point',
+        'chart_status',
+        'berth',
+        'train_name',
+        'ticket_status',
+      ]) {
+        await s.db.execute('ALTER TABLE reminders DROP COLUMN $col');
+      }
+      await s.db.execute('PRAGMA user_version = 18');
+      await s.close();
+
+      final Store upgraded = await Store.open(path: path);
+      addTearDown(upgraded.close);
+      expect(await upgraded.db.getVersion(), kSchemaVersion);
+      final Map<String, Object?> rem = (await upgraded.db.rawQuery('''
+        SELECT r.* FROM reminders r JOIN messages m ON m.id = r.message_id
+         WHERE m.external_id = 'irctc_v19'
+      ''')).single;
+      expect(rem['boarding_point'], 'TJ');
+      expect(rem['chart_status'], 'Chart Prepared');
+      expect(rem['ticket_status'], isNull);
+      expect(rem['berth'], isNull);
+      expect(rem['travel_class'], '3A');
+      expect(rem['coach'], 'B5');
+      expect(rem['seat'], '11');
     });
   });
 }

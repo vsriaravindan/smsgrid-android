@@ -708,23 +708,24 @@ final RegExp _trnRe = RegExp(
   caseSensitive: false,
 );
 final RegExp _classRe = RegExp(
-  r'\b(?:cls|class)\s*[:.]?\s*([A-Z0-9]{1,5})\b',
+  r'\b(?:cls|class)\s*(?:[:.]|\/)?\s*([A-Z0-9]{1,5})\b',
   caseSensitive: false,
 );
 final RegExp _irctcSeatRe = RegExp(
-  r'\bP\d+\s*[-:]\s*(?:(?:RAC|RC|W/?L|WL)\s*[,\s]\s*)?([A-Z]{1,3}\d{1,2})\s*,\s*(\d{1,3})\b',
+  r'\bP\d+\s*[-:]\s*(?:(RAC|RC|W/?L|WL)\s*[,\s]\s*)?([A-Z]{1,3}\d{1,2})\s*[,\s]\s*(\d{1,3})\b',
   caseSensitive: false,
 );
 final RegExp _coachRe = RegExp(
-  r'\bcoach\s*(?:no\.?)?\s*[:#]?\s*([A-Z0-9]{1,4})\b',
+  r'\b(?:coach|couch|coach\s*\/\s*sd)\s*(?:no\.?)?\s*[:#.-]?\s*([A-Z0-9]{1,4})\b',
   caseSensitive: false,
 );
 final RegExp _seatRe = RegExp(
-  r'\bseat\s*(?:no\.?|number)?\s*[:#]?\s*([A-Za-z0-9\-/]{1,8})\b',
+  r'\b(?:seat|berth)(?:\s*\/\s*berth)?\s*(?:no\.?|number)?\s*[:#.-]?\s*([A-Za-z0-9\-/]{1,8})\b',
   caseSensitive: false,
 );
 final RegExp _frmToRe = RegExp(
-  r'\b(?:frm|from)\s+([A-Za-z]{2,18})\s+to\s+([A-Za-z]{2,18})\b',
+  r'\b(?:frm|from)\s*[:.]?\s*([A-Za-z][A-Za-z0-9(). ]{0,24}?)\s+to\s*[:.]?\s*([A-Za-z][A-Za-z0-9(). ]{0,24}?)'
+  r'(?=[,.;|\n]|\s+(?:on|at|via|dep|dt|doj|class|cls|coach|seat)\b|$)',
   caseSensitive: false,
 );
 final RegExp _plainRouteRe = RegExp(
@@ -734,6 +735,93 @@ final RegExp _plainRouteRe = RegExp(
 String? _firstGroup(RegExp re, String body) {
   final RegExpMatch? m = re.firstMatch(body);
   return m?.group(1);
+}
+
+/// A station code: "NEW DELHI (NDLS)" → NDLS, "tj" → TJ.
+String? _stationCode(String raw) {
+  String v = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
+  if (v.isEmpty) return null;
+  final RegExpMatch? paren = RegExp(r'\(([A-Za-z]{2,6})\)').firstMatch(v);
+  if (paren != null) return paren.group(1)!.toUpperCase();
+  v = v.replaceAll(RegExp(r'[.,;:]+$'), '').trim();
+  if (v.isEmpty) return null;
+  return v.toUpperCase();
+}
+
+/// "Boarding allowed from TJ only", "Boarding Point: SBC", "Board at MAS" → TJ/SBC/MAS.
+String? _boardingPoint(String body) {
+  final RegExpMatch? m = RegExp(
+    r'boarding\s+(?:point\s*[:.-]?\s*|(?:is\s+)?allowed\s+(?:from|at)\s*[:.-]?\s*|(?:from|at)\s*[:.-]?\s*|'
+    r'board\s+(?:at|from)\s*[:.-]?\s*)'
+    r'([A-Za-z][A-Za-z0-9 .()/&-]{1,30}?)(?=\s+only\b|[.,;\n]|$)',
+    caseSensitive: false,
+  ).firstMatch(body);
+  if (m == null) return null;
+  return _stationCode(m.group(1)!);
+}
+
+/// "Chart Prepared" / "Chart Not Prepared", only when the SMS says either.
+String? _chartStatus(String body) {
+  final RegExpMatch? m = RegExp(r'\bchart\s+(not\s+)?prepared\b', caseSensitive: false)
+      .firstMatch(body);
+  if (m == null) return null;
+  return m.group(1) == null ? 'Chart Prepared' : 'Chart Not Prepared';
+}
+
+/// "Train: 12627 KARNATAKA EXP, Journey Date:…" → KARNATAKA EXP. A bare
+/// "Train 16866" names no train, so nothing is guessed.
+String? _trainName(String body) {
+  final List<RegExp> patterns = <RegExp>[
+    RegExp(
+      r'\btrain\s*[:#-]?\s*\d{2,6}\s+([A-Za-z][A-Za-z0-9 .&\x27-]{2,40}?)'
+      r'(?=\s*(?:,|\.|\n|\(|\bfrom\b|\bjourney\b|\bcoach\b|\bclass\b|\bdate\b|$))',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'\btrain\s+name\s*[:#-]?\s*([A-Za-z][A-Za-z0-9 .&\x27-]{2,40}?)'
+      r'(?=\s*(?:,|\.|\n|\(|\bfrom\b|\bjourney\b|\bcoach\b|\bclass\b|\bdate\b|$))',
+      caseSensitive: false,
+    ),
+  ];
+  for (final RegExp re in patterns) {
+    final RegExpMatch? m = re.firstMatch(body);
+    if (m != null) {
+      final String name = m.group(1)!.trim().replaceAll(RegExp(r'\s+'), ' ');
+      if (name.length >= 2) return name.toUpperCase();
+    }
+  }
+  return null;
+}
+
+/// A berth word printed beside the seat: "Seat 23 (Lower)" → Lower.
+String? _berthType(String body) {
+  final RegExpMatch? m = RegExp(
+    r'\b(?:seat|berth)[^.\n]{0,40}?[\(\-]\s*(side\s+lower|side\s+upper|lower|middle|upper|window|aisle)\b',
+    caseSensitive: false,
+  ).firstMatch(body);
+  if (m == null) return null;
+  return m
+      .group(1)!
+      .toLowerCase()
+      .split(RegExp(r'\s+'))
+      .map((String w) => w[0].toUpperCase() + w.substring(1))
+      .join(' ');
+}
+
+/// Confirmed / RAC / WL n / Waitlist n, only from what the SMS actually says.
+String? _ticketStatus(String body, {required bool rac, String? waitlistNo}) {
+  if (waitlistNo != null && waitlistNo.isNotEmpty) return 'WL $waitlistNo';
+  final RegExpMatch? wl = RegExp(
+    r'\b(?:waitlist(?:ed)?|waiting\s+list)\s*(?:no\.?)?\s*[:#-]?\s*(\d{1,3})\b',
+    caseSensitive: false,
+  ).firstMatch(body);
+  if (wl != null) return 'WL ${wl.group(1)}';
+  if (rac || RegExp(r'\bRAC\b').hasMatch(body)) return 'RAC';
+  if (RegExp(r'(?<!not\s)\bconfirmed\b', caseSensitive: false).hasMatch(body) ||
+      RegExp(r'\bCNF\b').hasMatch(body)) {
+    return 'Confirmed';
+  }
+  return null;
 }
 
 /// Departure instant for a travel message, in IST. The IRCTC chart SMS has its
@@ -844,17 +932,25 @@ Reminder? extractReminder(String body, {required int nowMs, String category = 'p
       }
       String? coach = _firstGroup(_coachRe, body);
       String? seat = _firstGroup(_seatRe, body);
+      bool rac = false;
       final List<RegExpMatch> irSeats = _irctcSeatRe.allMatches(body).toList();
       if (irSeats.isNotEmpty) {
         final Set<String> coaches = <String>{};
         final List<String> seats = <String>[];
         for (final RegExpMatch sm in irSeats) {
-          coaches.add(sm.group(1)!.toUpperCase());
-          seats.add(sm.group(2)!);
+          final String? status = sm.group(1)?.toUpperCase();
+          if (status != null && (status == 'RAC' || status == 'RC')) rac = true;
+          coaches.add(sm.group(2)!.toUpperCase());
+          seats.add(sm.group(3)!);
         }
         coach ??= coaches.join(', ');
         seat ??= seats.join(', ');
       }
+      final String? waitlistNo = RegExp(
+        r'\bP\d+\s*[-:]\s*(?:W/?L|WL)\s*[,\s]\s*(\d{1,3})\b',
+        caseSensitive: false,
+      ).firstMatch(body)?.group(1);
+      if (waitlistNo != null) rac = false;
       coach = coach?.toUpperCase();
       final String? ref = pnr?.group(1)?.toUpperCase();
       return Reminder(
@@ -871,8 +967,13 @@ Reminder? extractReminder(String body, {required int nowMs, String category = 'p
         seat: seat,
         trainNo: trainNo,
         travelClass: travelClass?.toUpperCase(),
-        fromStation: from?.toUpperCase(),
-        toStation: to?.toUpperCase(),
+        fromStation: _stationCode(from ?? ''),
+        toStation: _stationCode(to ?? ''),
+        boardingPoint: _boardingPoint(body),
+        chartStatus: _chartStatus(body),
+        berth: _berthType(body),
+        trainName: _trainName(body),
+        ticketStatus: _ticketStatus(body, rac: rac, waitlistNo: waitlistNo),
       );
     }
   }
@@ -1132,6 +1233,11 @@ class Reminder {
     this.travelClass,
     this.fromStation,
     this.toStation,
+    this.boardingPoint,
+    this.chartStatus,
+    this.berth,
+    this.trainName,
+    this.ticketStatus,
   });
 
   final String kind; // bill | travel | appointment | delivery | custom
@@ -1149,6 +1255,21 @@ class Reminder {
   final String? travelClass;
   final String? fromStation;
   final String? toStation;
+
+  /// Boarding station the ticket names ("Boarding allowed from TJ only").
+  final String? boardingPoint;
+
+  /// "Chart Prepared" / "Chart Not Prepared" when the SMS states it.
+  final String? chartStatus;
+
+  /// Berth type printed beside a seat: Lower, Middle, Upper, Side Lower…
+  final String? berth;
+
+  /// Train name as printed ("KARNATAKA EXP"); the number lives in [trainNo].
+  final String? trainName;
+
+  /// Confirmed / RAC / WL 8 / Waitlist 8 — whatever the SMS states.
+  final String? ticketStatus;
 }
 
 class Delivery {

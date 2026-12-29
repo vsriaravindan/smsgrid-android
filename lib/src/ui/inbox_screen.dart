@@ -18,6 +18,7 @@ import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
+import '../core/extract.dart' show Reminder, extractReminder;
 import '../core/jio_data.dart';
 import '../core/links.dart';
 import '../core/rules.dart';
@@ -1639,10 +1640,9 @@ class _TravelBanner extends StatelessWidget {
   ) {
     final int dueAt = ((t['due_at'] as num?) ?? 0).toInt();
     final String title = '${t['title'] ?? 'Upcoming journey'}';
-    final String seats = travelSeatLabel(t);
+    final List<String> details = travelDetailBits(t);
     final Color color = bookingColor(skin, title, 'train');
-    final String when = '${travelCountdown(dueAt, nowMs: now)} · ${istTimeLabel(dueAt)}'
-        '${seats.isEmpty ? '' : ' · $seats'}';
+    final String when = '${travelCountdown(dueAt, nowMs: now)} · ${istTimeLabel(dueAt)}';
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Glass(
@@ -1668,6 +1668,15 @@ class _TravelBanner extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: Typo.body(color, size: 10.5),
                   ),
+                  if (details.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 2),
+                    Text(
+                      details.join(' · '),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Typo.body(skin.textDim, size: 10, height: 1.3),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1734,9 +1743,8 @@ class _TravelBanner extends StatelessWidget {
       final Map<String, Object?> t = trips.first;
       final int dueAt = ((t['due_at'] as num?) ?? 0).toInt();
       final String title = '${t['title'] ?? 'Upcoming journey'}';
-      final String seats = travelSeatLabel(t);
-      final String when = '${travelCountdown(dueAt, nowMs: now)} · ${istTimeLabel(dueAt)}'
-          '${seats.isEmpty ? '' : ' · $seats'}';
+      final List<String> details = travelDetailBits(t);
+      final String when = '${travelCountdown(dueAt, nowMs: now)} · ${istTimeLabel(dueAt)}';
       // The banner opens the booking SMS, not an external site. Tapping a
       // banner used to jump straight to the IRCTC enquiry page, which hid the
       // message the reminder came from and gave no chance to copy the PNR first.
@@ -1769,6 +1777,15 @@ class _TravelBanner extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: Typo.body(skin.warning, size: 10.5),
                       ),
+                      if (details.isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 2),
+                        Text(
+                          details.join(' · '),
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: Typo.body(skin.textDim, size: 10, height: 1.3),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -2994,6 +3011,9 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
     final int? dueAt = (_message['next_due_at'] as num?)?.toInt();
     final int? codeExpiry = (_message['next_code_expiry'] as num?)?.toInt();
     final double? amount = (_message['txn_amount'] as num?)?.toDouble();
+    final Reminder? parsed = extractReminder(body, nowMs: receivedAt);
+    final Reminder? ticket =
+        parsed != null && parsed.kind == 'travel' ? parsed : null;
     final String? direction = _message['txn_direction'] as String?;
     final List<String> foundLinks = extractLinks(body);
     final String? pnr = extractPnr(body);
@@ -3314,9 +3334,13 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
                           ),
                         ),
                     ],
-                    if (codeExpiry != null || dueAt != null || amount != null) ...<Widget>[
+                    if (codeExpiry != null ||
+                        dueAt != null ||
+                        amount != null ||
+                        ticket != null) ...<Widget>[
                       const SizedBox(height: 18),
                       const SectionHeader(title: 'What it contains'),
+                      if (ticket != null) _TravelTicketCard(ticket: ticket, skin: skin),
                       if (codeExpiry != null)
                         _EntityCard(
                           icon: Icons.password_rounded,
@@ -3552,6 +3576,126 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
     }
     if (peak <= 0) return 0;
     return ((scores[category] ?? 0) / peak).clamp(0.0, 1.0);
+  }
+}
+
+/// Every ticket field the IRCTC (or other rail/bus) message carried, each
+/// with its own explicit label. A coach code such as S1/A3/B2 is shown as
+/// "Coach", never mixed into the seat number.
+class _TravelTicketCard extends StatelessWidget {
+  const _TravelTicketCard({required this.ticket, required this.skin});
+
+  final Reminder ticket;
+  final Skin skin;
+
+  @override
+  Widget build(BuildContext context) {
+    final List<(String, String)> rows = <(String, String)>[];
+    void add(String label, String? value) {
+      final String v = (value ?? '').trim();
+      if (v.isNotEmpty) rows.add((label, v));
+    }
+
+    add('PNR', ticket.pnr);
+    final String train = <String>[
+      if ((ticket.trainNo ?? '').trim().isNotEmpty) ticket.trainNo!.trim(),
+      if ((ticket.trainName ?? '').trim().isNotEmpty) ticket.trainName!.trim(),
+    ].join(' ');
+    add('Train', train);
+    add('Class', ticket.travelClass);
+    add('Coach', ticket.coach);
+    add('Seat', ticket.seat);
+    add('Berth', ticket.berth);
+    add('Boarding point', ticket.boardingPoint);
+    if ((ticket.fromStation ?? '').trim().isNotEmpty &&
+        (ticket.toStation ?? '').trim().isNotEmpty) {
+      add('Route', '${ticket.fromStation} → ${ticket.toStation}');
+    } else if ((ticket.fromStation ?? '').trim().isNotEmpty) {
+      add('From', ticket.fromStation);
+    } else if ((ticket.toStation ?? '').trim().isNotEmpty) {
+      add('To', ticket.toStation);
+    }
+    final int? due = ticket.dueAt;
+    if (due != null) add('Departs', istDateTimeLabel(due));
+    add('Ticket status', ticket.ticketStatus);
+    add('Chart', ticket.chartStatus);
+    if (rows.isEmpty) return const SizedBox.shrink();
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Glass(
+        radius: 16,
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    color: skin.warning.withValues(alpha: 0.12),
+                    border: Border.all(
+                      color: skin.warning.withValues(alpha: 0.25),
+                    ),
+                  ),
+                  child: Icon(
+                    Icons.confirmation_number_rounded,
+                    size: 16,
+                    color: skin.warning,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    'Ticket details',
+                    style: Typo.body(
+                      skin.text,
+                      size: 13.5,
+                      weight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            for (final (String label, String value) in rows)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    SizedBox(
+                      width: 104,
+                      child: Text(
+                        label,
+                        style: Typo.body(
+                          skin.textFaint,
+                          size: 11.5,
+                          weight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        value,
+                        style: Typo.body(
+                          skin.text,
+                          size: 12,
+                          weight: FontWeight.w600,
+                          height: 1.3,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

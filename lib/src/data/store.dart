@@ -37,7 +37,7 @@ import 'sms_export.dart';
 /// v14: manual money corrections (`transactions.manual`, `excluded`), explicit
 /// payment movement ids, card-payment attribution/manual-settle flags, reminder
 /// lead times and recurrence, and learned merchant categories.
-const int kSchemaVersion = 18;
+const int kSchemaVersion = 19;
 
 /// The lookback the account-movement replay reads.
 ///
@@ -316,6 +316,7 @@ class Store {
     await _applyV16(db);
     await _applyV17(db);
     await _applyV18(db);
+    await _applyV19(db);
   }
 
   /// The version 1 shape, byte for byte.
@@ -2256,6 +2257,61 @@ class Store {
     if (from < 18) {
       await _applyV18(db);
     }
+    if (from < 19) {
+      await _applyV19(db);
+    }
+  }
+
+  /// Version 19: the rest of what an IRCTC ticket SMS carries — boarding point,
+  /// chart status, berth type, train name and ticket status — stored beside
+  /// coach/seat so the trip card and banner can show them without re-reading
+  /// the message. Existing travel reminders are re-derived once from their
+  /// source SMS, so already-stored tickets gain the new details on upgrade.
+  static Future<void> _applyV19(sql.Database db) async {
+    final List<Map<String, Object?>> cols = await db.rawQuery('PRAGMA table_info(reminders)');
+    final Set<String> have = <String>{for (final Map<String, Object?> c in cols) '${c['name']}'};
+    Future<void> add(String name, String type) async {
+      if (!have.contains(name)) {
+        await db.execute('ALTER TABLE reminders ADD COLUMN $name $type');
+      }
+    }
+    await add('boarding_point', 'TEXT');
+    await add('chart_status', 'TEXT');
+    await add('berth', 'TEXT');
+    await add('train_name', 'TEXT');
+    await add('ticket_status', 'TEXT');
+    await _backfillTravelDetails(db);
+  }
+
+  /// Re-read the source SMS of every stored travel reminder and refresh the
+  /// ticket details (labels, coach/seat, class, boarding point, chart status,
+  /// berth, train name/number, ticket status). Idempotent.
+  static Future<void> _backfillTravelDetails(sql.DatabaseExecutor db) async {
+    final List<Map<String, Object?>> rows = await db.rawQuery('''
+      SELECT r.id AS id, m.body AS body, m.received_at AS received_at
+        FROM reminders r JOIN messages m ON m.id = r.message_id
+       WHERE r.kind = 'travel' AND r.message_id > 0
+    ''');
+    for (final Map<String, Object?> row in rows) {
+      final int id = ((row['id'] as num?) ?? 0).toInt();
+      final int received = ((row['received_at'] as num?) ?? 0).toInt();
+      final Reminder? r = extractReminder('${row['body'] ?? ''}', nowMs: received);
+      if (r == null || r.kind != 'travel') continue;
+      final Map<String, Object?> values = <String, Object?>{
+        'boarding_point': r.boardingPoint,
+        'chart_status': r.chartStatus,
+        'berth': r.berth,
+        'train_name': r.trainName,
+        'ticket_status': r.ticketStatus,
+        if (r.coach != null) 'coach': r.coach,
+        if (r.seat != null) 'seat': r.seat,
+        if (r.travelClass != null) 'travel_class': r.travelClass,
+        if (r.trainNo != null) 'vehicle_no': r.trainNo,
+        if (r.fromStation != null) 'from_code': r.fromStation,
+        if (r.toStation != null) 'to_code': r.toStation,
+      };
+      await db.update('reminders', values, where: 'id = ?', whereArgs: <Object?>[id]);
+    }
   }
 
   /// Version 18: bookings/outings found in SMS (BookMyShow, RedBus, District,
@@ -2496,6 +2552,14 @@ class Store {
       'seat',
       'from_code',
       'to_code',
+      // Added by v19; listed here too so the v15 re-parse below can write
+      // them when a pre-v15 database upgrades in one pass. v19 still checks
+      // for each column before adding it, so either path ends in the same shape.
+      'boarding_point',
+      'chart_status',
+      'berth',
+      'train_name',
+      'ticket_status',
     ]) {
       if (!await hasCol('reminders', col)) {
         await db.execute('ALTER TABLE reminders ADD COLUMN $col TEXT');
@@ -3199,6 +3263,11 @@ class Store {
       'seat': reminder.seat,
       'from_code': reminder.fromStation,
       'to_code': reminder.toStation,
+      'boarding_point': reminder.boardingPoint,
+      'chart_status': reminder.chartStatus,
+      'berth': reminder.berth,
+      'train_name': reminder.trainName,
+      'ticket_status': reminder.ticketStatus,
       'notify_at': _notifyAt(reminder.dueAt, now),
     };
 
@@ -7126,6 +7195,7 @@ class Store {
     // against the rows that just arrived.
     await repairNumberlessCards();
     await _backfillBookings(_db);
+    await _backfillTravelDetails(_db);
     return inserted;
   }
 

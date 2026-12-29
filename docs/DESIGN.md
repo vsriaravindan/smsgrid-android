@@ -170,6 +170,20 @@ rows the old parser dropped; rebuilds pending automatic reminders through the
 current extractor. Restores run the same repair through v13/v16. A rules
 revision in settings triggers a one-time `reclassifyAll()` on boot.
 
+### v19 (1.26.0)
+
+Adds the remaining IRCTC ticket details to `reminders`: `boarding_point`,
+`chart_status`, `berth`, `train_name`, `ticket_status` (alongside the v15
+`ref_no`, `vehicle_no`, `travel_class`, `coach`, `seat`, `from_code`,
+`to_code`). The v19 migration adds the columns and re-derives every stored
+travel reminder from its source message once, so an existing PNR gains its
+boarding point/chart status on upgrade; backup restore runs the same refresh.
+The v15 re-parse also checks for these columns so a pre-v15 database upgrading
+in one pass can write them. Display uses explicit labels (`Class 3A`,
+`Coach B5`, `Seat 11`, `Board TJ`, `Train 22676`, `Chart Prepared`) on the
+inbox banner, board row, Tracker trip-card chips and message-detail Ticket
+details card, so a coach code like S1/A3/B2 is never read as a seat number.
+
 ### v18 (1.24.0)
 
 `bookings` (fingerprint UNIQUE, message_id, brand, category, ref, detail,

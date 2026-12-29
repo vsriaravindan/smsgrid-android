@@ -30,6 +30,12 @@ const String _district =
     'Food Order: Your order ID 154 from Vetri E-Square - Thanjavur is confirmed. '
     'Note: . Thank you -DISTRICT';
 
+String _chartDateIn(int days) {
+  final DateTime d = DateTime.now().add(Duration(days: days));
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${two(d.day)}-${two(d.month)}-${two(d.year % 100)}';
+}
+
 String _dateIn(int days) {
   final DateTime d = DateTime.now().add(Duration(days: days));
   const List<String> m = <String>[
@@ -46,7 +52,8 @@ Future<void> _settle(WidgetTester tester, {int frames = 10}) async {
   }
 }
 
-Future<AppState> _seed(WidgetTester tester, {required bool withTrips}) async {
+Future<AppState> _seed(WidgetTester tester,
+    {required bool withTrips, String? irctcChart}) async {
   final AppState state = (await tester.runAsync(() async {
     final RulesEngine engine =
         RulesEngine.fromJsonString(File('assets/rules.json').readAsStringSync());
@@ -76,6 +83,9 @@ Future<AppState> _seed(WidgetTester tester, {required bool withTrips}) async {
             'PNR 4111188888 Confirmed. Train 12627, Coach B4, Seat 12. '
             'Check live status: https://www.irctc.co.in/nget/train-search.',
       );
+    }
+    if (irctcChart != null) {
+      await send('trip_chart', 'VM-IRSMSa-G', irctcChart);
     }
     await send('bms', 'AX-BMSHOW-S', _bms);
     await send('redbus', 'JX-REDBUS-P', _redbus);
@@ -115,6 +125,10 @@ void main() {
     // reachable through one explicit row (the old banner stopped at "+1 more").
     expect(find.text('View SMS'), findsOneWidget);
     expect(find.textContaining('PNR 5013063932'), findsWidgets);
+    // The banner itself states class, coach and seat with explicit labels.
+    expect(find.textContaining('Class SL'), findsWidgets);
+    expect(find.textContaining('Coach S11'), findsWidgets);
+    expect(find.textContaining('Seat 31'), findsWidgets);
     expect(find.text('View all 5 trips & bookings'), findsOneWidget);
 
     await tester.tap(find.text('View all 5 trips & bookings'));
@@ -141,6 +155,73 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(MessageDetailScreen), findsOneWidget);
     expect(find.textContaining('PNR 4111188888'), findsWidgets);
+    expect(find.text('Ticket details'), findsOneWidget);
+    expect(find.text('Coach'), findsOneWidget);
+    expect(find.text('B4'), findsOneWidget);
+    expect(find.text('Seat'), findsOneWidget);
+    expect(find.text('12'), findsOneWidget);
+    expect(find.text('Class'), findsOneWidget);
+    expect(find.text('3A'), findsOneWidget);
+  });
+
+  testWidgets('IRCTC chart SMS: banner, board, tracker and detail show every ticket field',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final String chart = 'PNR-7006199038\n'
+        'Trn:22676\n'
+        'Dt:${_chartDateIn(1)} Dep.Time-13:00 Hrs.\n'
+        'Frm TJ to TBM\n'
+        'Cls:3A\n'
+        'P1-B5,11\n'
+        'Boarding allowed from TJ only\n'
+        'Chart Prepared';
+    final AppState state = await _seed(tester, withTrips: false, irctcChart: chart);
+
+    await tester.pumpWidget(MaterialApp(
+      theme: themeFor(Skin.darkSkin),
+      home: SkinScope(skin: Skin.darkSkin, child: InboxScreen(state: state)),
+    ));
+    await _settle(tester);
+
+    // Inbox banner carries the details, each labelled: class, coach, seat,
+    // boarding point, train, route and chart status.
+    expect(find.textContaining('Class 3A'), findsWidgets);
+    expect(find.textContaining('Coach B5 · Seat 11'), findsWidgets);
+    expect(find.textContaining('Board TJ'), findsWidgets);
+    expect(find.textContaining('Train 22676'), findsWidgets);
+    expect(find.textContaining('TJ → TBM'), findsWidgets);
+    expect(find.textContaining('Chart Prepared'), findsWidgets);
+
+    // The board row repeats them with View SMS.
+    await tester.tap(find.text('View all 4 trips & bookings'));
+    await tester.pumpAndSettle();
+    final Finder sheet = find.byType(BottomSheet);
+    expect(find.descendant(of: sheet, matching: find.textContaining('Coach B5')), findsOneWidget);
+    expect(find.descendant(of: sheet, matching: find.textContaining('Board TJ')), findsOneWidget);
+    expect(find.descendant(of: sheet, matching: find.textContaining('Chart Prepared')), findsOneWidget);
+
+    // Opening that message shows a structured Ticket details card.
+    await tester.tap(find.descendant(of: sheet, matching: find.text('View SMS')).first);
+    await tester.pumpAndSettle();
+    expect(find.text('Ticket details'), findsOneWidget);
+    expect(find.text('PNR'), findsOneWidget);
+    expect(find.text('7006199038'), findsOneWidget);
+    expect(find.text('Class'), findsOneWidget);
+    expect(find.text('3A'), findsOneWidget);
+    expect(find.text('Coach'), findsOneWidget);
+    expect(find.text('B5'), findsOneWidget);
+    expect(find.text('Seat'), findsOneWidget);
+    expect(find.text('11'), findsOneWidget);
+    expect(find.text('Boarding point'), findsOneWidget);
+    expect(find.text('TJ'), findsOneWidget);
+    expect(find.text('Train'), findsOneWidget);
+    expect(find.text('22676'), findsOneWidget);
+    expect(find.text('Route'), findsOneWidget);
+    expect(find.text('TJ → TBM'), findsOneWidget);
+    expect(find.text('Chart'), findsOneWidget);
+    expect(find.text('Chart Prepared'), findsOneWidget);
   });
 
   testWidgets('inbox banner with only bookings offers View all into the board',
@@ -192,6 +273,9 @@ void main() {
     await _settle(tester, frames: 6);
 
     expect(find.textContaining('2 upcoming journeys'), findsOneWidget);
+    expect(find.textContaining('Coach S11'), findsWidgets);
+    expect(find.textContaining('Seat 31'), findsWidgets);
+    expect(find.textContaining('Class SL'), findsWidgets);
     expect(find.textContaining('3 bookings'), findsOneWidget);
     expect(find.text('BOOKINGS & OUTINGS'), findsOneWidget);
     expect(find.text('BookMyShow · Booking ID WPFJWG4'), findsOneWidget);

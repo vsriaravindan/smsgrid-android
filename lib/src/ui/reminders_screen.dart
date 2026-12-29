@@ -93,16 +93,15 @@ String reminderFactLine(Map<String, Object?> row, {bool includeSeat = true}) {
   final bool pending = ((row['status'] as String?) ?? 'pending') == 'pending';
   final String? reference = reminderReference(row);
   if ((row['kind'] as String?) == 'travel') {
+    final List<String> details = travelDetailBits(row);
+    if (!includeSeat) {
+      details.removeWhere(
+        (String d) => d.startsWith('Seat ') || d.startsWith('Coach '),
+      );
+    }
     final List<String> bits = <String>[
       if (due != null && pending) 'departs ${istDateTimeLabel(due)}',
-      if (includeSeat && travelSeatLabel(row).isNotEmpty) travelSeatLabel(row),
-      if ('${row['vehicle_no'] ?? ''}'.trim().isNotEmpty)
-        'No. ${row['vehicle_no']}',
-      if ('${row['travel_class'] ?? ''}'.trim().isNotEmpty)
-        '${row['travel_class']}',
-      if ('${row['from_code'] ?? ''}'.trim().isNotEmpty &&
-          '${row['to_code'] ?? ''}'.trim().isNotEmpty)
-        '${row['from_code']} → ${row['to_code']}',
+      ...details,
       ?reference,
     ];
     return bits.join('  ·  ');
@@ -1369,6 +1368,33 @@ class _TripsTab extends StatelessWidget {
   }
 }
 
+/// One labelled ticket fact on a trip card ("Class 3A", "Coach B5", "Seat 11").
+class _TripFactChip extends StatelessWidget {
+  const _TripFactChip({required this.text, required this.color, required this.skin});
+
+  final String text;
+  final Color color;
+  final Skin skin;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(7),
+        border: Border.all(color: color.withValues(alpha: 0.26)),
+      ),
+      child: Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: Typo.body(skin.text, size: 10.5, weight: FontWeight.w500, height: 1.2),
+      ),
+    );
+  }
+}
+
 class _TripCard extends StatelessWidget {
   const _TripCard({
     required this.row,
@@ -1445,20 +1471,10 @@ class _TripCard extends StatelessWidget {
     final bool upcoming = !past && due != null && due > nowMs;
     final Color accent =
         past ? skin.textFaint : (upcoming ? skin.warning : skin.textFaint);
-    final String seat = travelSeatLabel(row);
-    final String route =
-        '${row['from_code'] ?? ''}'.trim().isNotEmpty && '${row['to_code'] ?? ''}'.trim().isNotEmpty
-            ? '${row['from_code']} → ${row['to_code']}'
-            : '';
-    final String vehicle = '${row['vehicle_no'] ?? ''}'.trim().isNotEmpty
-        ? 'No. ${row['vehicle_no']}'
-        : '';
-    final List<String> facts = <String>[
-      if (vehicle.isNotEmpty) vehicle,
-      if ('${row['travel_class'] ?? ''}'.trim().isNotEmpty) '${row['travel_class']}',
-      if (seat.isNotEmpty) seat,
-      if (route.isNotEmpty) route,
-    ];
+    // Every ticket detail, explicitly labelled (Class · Coach · Seat · Board ·
+    // Train · route · Chart), so a coach code like S1/B5 is never mistaken for
+    // a seat number.
+    final List<String> facts = travelDetailBits(row);
     final int? alarmAt = due == null ? null : tripAlarmAt(due, lead);
     final String alarmText = alarmAt == null
         ? 'No departure time found in the message'
@@ -1532,11 +1548,19 @@ class _TripCard extends StatelessWidget {
                         style: Typo.body(past ? skin.textDim : skin.text, size: 14,
                             weight: FontWeight.w600, height: 1.25)),
                     if (facts.isNotEmpty) ...<Widget>[
-                      const SizedBox(height: 2),
-                      Text(facts.join(' · '),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: Typo.body(past ? skin.textFaint : skin.textDim, size: 11, height: 1.3)),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: <Widget>[
+                          for (final String fact in facts)
+                            _TripFactChip(
+                              text: fact,
+                              color: past ? skin.textFaint : accent,
+                              skin: skin,
+                            ),
+                        ],
+                      ),
                     ],
                   ],
                 ),
@@ -2451,14 +2475,15 @@ class _ReminderCard extends StatelessWidget {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      Text(
-                        'Seat ${row['seat'] ?? ''}',
-                        style: Typo.num(tint, size: 11.5, weight: FontWeight.w700),
-                      ),
                       if ('${row['coach'] ?? ''}'.trim().isNotEmpty)
                         Text(
-                          '${row['coach']}',
+                          'Coach ${row['coach']}',
                           style: Typo.body(tint, size: 10, weight: FontWeight.w600),
+                        ),
+                      if ('${row['seat'] ?? ''}'.trim().isNotEmpty)
+                        Text(
+                          'Seat ${row['seat']}',
+                          style: Typo.num(tint, size: 11.5, weight: FontWeight.w700),
                         ),
                     ],
                   ),

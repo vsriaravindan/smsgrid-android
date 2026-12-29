@@ -33,6 +33,28 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.26.0
+
+- **IRCTC ticket details are read and shown explicitly — class, coach, seat and
+  boarding point can no longer be mistaken for each other.** The IRCTC chart SMS
+  (`PNR-… / Trn / Dt / Dep.Time / Frm–To / Cls / P1-B5,11 / Boarding allowed
+  from … only / Chart Prepared`) and the booking-confirmation style SMS are now
+  parsed for every detail they carry: ticket status (Confirmed / RAC / WL n),
+  class (`Class 3A`), coach (`Coach B5`), seat (`Seat 11`), berth (`Lower`),
+  boarding point (`Board TJ`), train number and name (`Train 22676 KARNATAKA
+  EXP`), route (`TJ → TBM`), departure time and chart status (`Chart Prepared`).
+- **Every surface shows them.** The inbox journey banner and its "View all"
+  board row carry a labelled detail line; each Tracker trip card shows labelled
+  chips (so `S1`, `A3`, `B2` are always marked **Coach**); the reminder list
+  badge says `Coach B5` / `Seat 11` on separate lines; and opening the SMS shows
+  a structured **Ticket details** card with PNR, train, class, coach, seat,
+  berth, boarding point, route, departs, ticket status and chart status.
+- **Existing tickets are repaired on upgrade.** Schema v19 stores the new
+  fields (`boarding_point`, `chart_status`, `berth`, `train_name`,
+  `ticket_status`) and re-reads every stored travel reminder from its source SMS
+  once, so journeys already on the phone gain their boarding point and other
+  details without re-importing anything. Restores run the same refresh.
+
 ## What changed in 1.25.0
 
 - **Alerts are now posted the instant the SMS lands — in Kotlin, from the
