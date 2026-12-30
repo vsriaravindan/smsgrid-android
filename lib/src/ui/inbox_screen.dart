@@ -633,6 +633,18 @@ class _InboxScreenState extends State<InboxScreen> {
     return answer ?? false;
   }
 
+  /// Header caption: the grouped total with the unread figure beside it, in
+  /// short form ("12,576 messages · 4,682 unread"). Replaces the separate
+  /// two-tile counter strip; unread still stays visible without spending a
+  /// whole band above the list on it.
+  String _inboxCaption(AppState state) {
+    if (_selecting) return '${_selected.length} selected';
+    if (_total == 0) return 'Nothing sorted yet';
+    final String base = '${countLabel(_total)} messages';
+    if (state.unreadCount <= 0) return base;
+    return '$base · ${countLabel(state.unreadCount)} unread';
+  }
+
   @override
   Widget build(BuildContext context) {
     final Skin skin = SkinScope.of(context);
@@ -652,9 +664,7 @@ class _InboxScreenState extends State<InboxScreen> {
         children: <Widget>[
           ScreenHeader(
             title: 'Inbox',
-            caption: _selecting
-                ? '${_selected.length} selected'
-                : (_total == 0 ? 'Nothing sorted yet' : '$_total messages'),
+            caption: _inboxCaption(state),
             actions: _selecting
                 ? <Widget>[
                     RoundButton(
@@ -764,7 +774,6 @@ class _InboxScreenState extends State<InboxScreen> {
                 await _load(silent: true);
               },
             ),
-          _StatusStrip(state: state, skin: skin),
           if (_selecting)
             _SelectionBar(
               count: _selected.length,
@@ -955,125 +964,6 @@ class _SearchField extends StatelessWidget {
           borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: skin.accent.withValues(alpha: 0.6)),
         ),
-      ),
-    );
-  }
-}
-
-/// Two live counters in a pair of matched tiles: how much is waiting on the
-/// user and how much is stored on the device. A single wide slab read as an
-/// empty band; two compact cards with their own icon badges give each figure a
-/// clear home and take less height above the list.
-class _StatusStrip extends StatelessWidget {
-  const _StatusStrip({required this.state, required this.skin});
-
-  final AppState state;
-  final Skin skin;
-
-  @override
-  Widget build(BuildContext context) {
-    final Widget unread = _StatCard(
-      value: countLabel(state.unreadCount),
-      label: 'unread',
-      icon: Icons.mark_email_unread_rounded,
-      color: skin.accent2,
-      skin: skin,
-    );
-    final Widget device = _StatCard(
-      value: countLabel(state.localCount),
-      label: 'on device',
-      icon: Icons.sd_storage_rounded,
-      color: skin.accent,
-      skin: skin,
-    );
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-      child: LayoutBuilder(
-        builder: (BuildContext context, BoxConstraints c) {
-          // On the wide rail two half-width tiles read as empty slabs; cap
-          // them at a comfortable card width and let them sit on the left.
-          if (c.maxWidth >= 620) {
-            return Row(
-              children: <Widget>[
-                ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 250), child: unread),
-                const SizedBox(width: 10),
-                ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 250), child: device),
-              ],
-            );
-          }
-          return Row(
-            children: <Widget>[
-              Expanded(child: unread),
-              const SizedBox(width: 10),
-              Expanded(child: device),
-            ],
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _StatCard extends StatelessWidget {
-  const _StatCard({
-    required this.value,
-    required this.label,
-    required this.icon,
-    required this.color,
-    required this.skin,
-  });
-
-  final String value;
-  final String label;
-  final IconData icon;
-  final Color color;
-  final Skin skin;
-
-  @override
-  Widget build(BuildContext context) {
-    return Glass(
-      radius: 16,
-      padding: const EdgeInsets.fromLTRB(11, 10, 12, 10),
-      child: Row(
-        children: <Widget>[
-          Container(
-            width: 32,
-            height: 32,
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: skin.dark ? 0.14 : 0.11),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: color.withValues(alpha: 0.24)),
-            ),
-            child: Icon(icon, size: 15, color: color),
-          ),
-          const SizedBox(width: 9),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    value,
-                    maxLines: 1,
-                    style: Typo.num(skin.text, size: 17, weight: FontWeight.w700),
-                  ),
-                ),
-                const SizedBox(height: 1),
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Typo.body(skin.textFaint, size: 10.5, height: 1.15),
-                ),
-              ],
-            ),
-          ),
-        ],
       ),
     );
   }

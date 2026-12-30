@@ -177,10 +177,11 @@ The inbox journey banner is a structured ticket card: header (badge, title,
 display type, train name underneath) and a tinted facts grid (`_TicketFact`
 tiles for status, class, coach, seat, berth, boarding, train, chart) in
 `inbox_screen.dart`. The journey card and Jio strip are passed as the
-`_MessageList.leading` column so they scroll with the list; the header, two
-compact stat tiles (`_StatusStrip`) and filter row stay fixed. `countLabel()`
-in `format.dart` supplies Indian digit grouping for counters and filter pills.
-No schema or parser changes.
+`_MessageList.leading` column so they scroll with the list; the header and
+filter row stay fixed. `countLabel()` in `format.dart` supplies Indian digit
+grouping for counters and filter pills. 1.27.1 folds the unread figure into
+the header caption (`12,576 messages · 4,682 unread`) and removes the separate
+two-tile counter strip entirely. No schema or parser changes.
 
 ### v20 (1.26.1)
 

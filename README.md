@@ -33,6 +33,16 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.27.1
+
+- **Unread count moved up into the header caption; the counter banner is
+  gone.** The separate two-tile strip (`4,682 unread` / `12,576 on device`)
+  under the header is removed. The caption under `Inbox` now reads
+  **`12,576 messages · 4,682 unread`** (Indian digit grouping, unread shown
+  only when there is at least one unread message). That gives the journey
+  ticket and messages another ~70 px of height on a phone and keeps both
+  numbers in one quiet line instead of a whole band.
+
 ## What changed in 1.27.0
 
 - **Inbox redesign: the journey card is a structured itinerary instead of a

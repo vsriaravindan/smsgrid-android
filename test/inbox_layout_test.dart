@@ -165,7 +165,7 @@ void main() {
     expect(find.text('BOARDING').hitTestable(), findsNothing);
   });
 
-  testWidgets('status tiles show grouped unread and on-device counters',
+  testWidgets('header caption carries the grouped total and unread figure; no counter banner',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(390, 900);
     tester.view.devicePixelRatio = 1.0;
@@ -180,9 +180,30 @@ void main() {
     ));
     await _settle(tester);
 
-    expect(find.text('4,682'), findsOneWidget);
-    expect(find.text('unread'), findsOneWidget);
-    expect(find.text('12,574'), findsOneWidget);
-    expect(find.text('on device'), findsOneWidget);
+    // 21 rows are seeded (1 ticket + 20 bank alerts); the caption puts the
+    // grouped total with the unread count beside it.
+    expect(find.text('21 messages · 4,682 unread'), findsOneWidget);
+
+    // The old two-tile counter banner ("unread" / "on device" cards) is gone.
+    expect(find.text('on device'), findsNothing);
+    expect(find.text('unread'), findsNothing);
+  });
+
+  testWidgets('caption drops the unread suffix when nothing is unread',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final AppState state = await _seed(tester, withJio: false);
+    state.unreadCount = 0;
+
+    await tester.pumpWidget(MaterialApp(
+      theme: themeFor(Skin.darkSkin),
+      home: SkinScope(skin: Skin.darkSkin, child: InboxScreen(state: state)),
+    ));
+    await _settle(tester);
+
+    expect(find.text('21 messages'), findsOneWidget);
+    expect(find.textContaining('unread'), findsNothing);
   });
 }
