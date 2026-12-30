@@ -17,7 +17,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
-import '../core/links.dart' show extractPnr;
+import '../core/links.dart' show extractPnr, pnrEnquiryUrl;
 import '../core/snooze.dart';
 import '../core/sort.dart' show kOverdueGraceMs;
 import '../core/tracker.dart';
@@ -382,6 +382,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
 
   Future<void> _addReminder() async {
     final TextEditingController title = TextEditingController();
+    final TextEditingController notes = TextEditingController();
     DateTime when = DateTime.now().add(const Duration(days: 1));
     int leadMinutes = 1440;
     bool monthly = false;
@@ -399,6 +400,16 @@ class _RemindersScreenState extends State<RemindersScreen> {
                   controller: title,
                   autofocus: true,
                   decoration: const InputDecoration(labelText: 'What is it for?'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: notes,
+                  minLines: 2,
+                  maxLines: 4,
+                  decoration: const InputDecoration(
+                    labelText: 'Notes (optional)',
+                    hintText: 'Account number, amount, phone number…',
+                  ),
                 ),
                 const SizedBox(height: 12),
                 Row(
@@ -461,12 +472,14 @@ class _RemindersScreenState extends State<RemindersScreen> {
       await widget.state.store.addManualReminder(
         title: title.text.trim(),
         dueAt: due.millisecondsSinceEpoch,
+        notes: notes.text.trim().isEmpty ? null : notes.text.trim(),
         leadMinutes: leadMinutes,
         recurrence: monthly ? 'monthly' : null,
       );
       await _afterChange();
     }
     title.dispose();
+    notes.dispose();
   }
 
   @override
@@ -482,10 +495,13 @@ class _RemindersScreenState extends State<RemindersScreen> {
         trips.where((Map<String, Object?> r) => !tripIsHistory(r, nowMs: nowMs)).toList();
     final List<Map<String, Object?>> historyTrips =
         trips.where((Map<String, Object?> r) => tripIsHistory(r, nowMs: nowMs)).toList();
+    final List<Map<String, Object?>> visibleParcels = _parcels
+        .where((Map<String, Object?> r) => ((r['dismissed'] as num?) ?? 0) != 1)
+        .toList();
     final List<Map<String, Object?>> activeParcels =
-        _parcels.where((Map<String, Object?> r) => !parcelIsHistory(r, nowMs: nowMs)).toList();
+        visibleParcels.where((Map<String, Object?> r) => !parcelIsHistory(r, nowMs: nowMs)).toList();
     final List<Map<String, Object?>> historyParcels =
-        _parcels.where((Map<String, Object?> r) => parcelIsHistory(r, nowMs: nowMs)).toList();
+        visibleParcels.where((Map<String, Object?> r) => parcelIsHistory(r, nowMs: nowMs)).toList();
     final int activeBills = bills.where((Map<String, Object?> r) {
       final DueGroup g = dueGroupOf(
         status: (r['status'] as String?) ?? '',
@@ -1440,6 +1456,35 @@ class _TripCard extends StatelessWidget {
     );
   }
 
+  Future<void> _openPnr(BuildContext context) async {
+    final String? pnr = _pnr;
+    if (pnr == null) return;
+    await Clipboard.setData(ClipboardData(text: pnr));
+    final Uri uri = Uri.parse(pnrEnquiryUrl(pnr));
+    try {
+      if (await canLaunchUrl(uri)) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+        return;
+      }
+    } catch (_) {}
+    if (!context.mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text('Could not open the browser — PNR $pnr copied')),
+    );
+  }
+
+  Future<void> _shareTrip(BuildContext context) async {
+    final int? due = (row['due_at'] as num?)?.toInt();
+    final String? pnr = _pnr;
+    final List<String> lines = <String>[
+      '${row['title'] ?? 'Trip'}',
+      if (pnr != null) 'PNR $pnr',
+      ...travelDetailBits(row),
+      if (due != null) 'Departs ${istDateTimeLabel(due)}',
+    ];
+    await state.bridge.shareText(lines.join('\n'), subject: 'Trip details');
+  }
+
   Future<void> _openSource(BuildContext context) async {
     final int? messageId = (row['message_id'] as num?)?.toInt();
     if (!reminderHasSource(messageId)) return;
@@ -1633,7 +1678,26 @@ class _TripCard extends StatelessWidget {
                   label: Text('PNR $pnr',
                       style: Typo.code(skin.textDim, size: 11, weight: FontWeight.w500)),
                 ),
+              if (pnr != null)
+                IconButton(
+                  tooltip: 'Open PNR status in browser',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 28, minHeight: 30),
+                  icon: Icon(Icons.open_in_new_rounded, size: 14, color: skin.accent),
+                  onPressed: () => _openPnr(context),
+                ),
               const Spacer(),
+              TextButton(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 30),
+                ),
+                onPressed: () => _shareTrip(context),
+                child: Text('Share',
+                    style: Typo.body(skin.textDim, size: 11.5, weight: FontWeight.w600)),
+              ),
               TextButton(
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,
@@ -2447,6 +2511,15 @@ class _ReminderCard extends StatelessWidget {
                         ),
                       ),
                     ],
+                    if ('${row['notes'] ?? ''}'.trim().isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 2),
+                      Text(
+                        '${row['notes']}'.trim(),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Typo.body(skin.textFaint, size: 10.5, height: 1.35),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -2497,11 +2570,29 @@ class _ReminderCard extends StatelessWidget {
                       case 'rename':
                         final TextEditingController c =
                             TextEditingController(text: (row['title'] as String?) ?? '');
+                        final TextEditingController n = TextEditingController(
+                            text: (row['notes'] as String?) ?? '');
                         final bool? ok = await showDialog<bool>(
                           context: context,
                           builder: (BuildContext ctx) => AlertDialog(
-                            title: const Text('Rename reminder'),
-                            content: TextField(controller: c, autofocus: true),
+                            title: const Text('Edit reminder'),
+                            content: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                TextField(
+                                  controller: c,
+                                  autofocus: true,
+                                  decoration: const InputDecoration(labelText: 'Reminder name'),
+                                ),
+                                const SizedBox(height: 10),
+                                TextField(
+                                  controller: n,
+                                  minLines: 2,
+                                  maxLines: 4,
+                                  decoration: const InputDecoration(labelText: 'Notes'),
+                                ),
+                              ],
+                            ),
                             actions: <Widget>[
                               TextButton(
                                 onPressed: () => Navigator.pop(ctx, false),
@@ -2515,10 +2606,15 @@ class _ReminderCard extends StatelessWidget {
                           ),
                         );
                         if (ok == true && c.text.trim().isNotEmpty) {
-                          await state.store.updateReminder(id, title: c.text.trim());
+                          await state.store.updateReminder(
+                            id,
+                            title: c.text.trim(),
+                            notes: n.text.trim(),
+                          );
                           await onChanged();
                         }
                         c.dispose();
+                        n.dispose();
                       case 'schedule':
                         final int currentLead =
                             ((row['lead_minutes'] as num?)?.toInt() ?? 1440);
@@ -2845,9 +2941,79 @@ class _ParcelCard extends StatelessWidget {
                   parcel['courier'] as String,
                 if ((parcel['tracking_id'] as String?)?.isNotEmpty == true)
                   '#${parcel['tracking_id']}',
+                if ((parcel['order_id'] as String?)?.isNotEmpty == true)
+                  'Order ${parcel['order_id']}',
               ].join('  ·  '),
               style: Typo.code(skin.textFaint, size: 11, weight: FontWeight.w400),
             ),
+            if ((parcel['item_name'] as String?)?.trim().isNotEmpty == true ||
+                parcel['cod_amount'] != null) ...<Widget>[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: <Widget>[
+                  if ((parcel['item_name'] as String?)?.trim().isNotEmpty == true)
+                    Text(
+                      '${parcel['item_name']}'.trim(),
+                      style: Typo.body(skin.textDim, size: 11.5, height: 1.3),
+                    ),
+                  if (parcel['cod_amount'] != null)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(6),
+                        color: skin.warning.withValues(alpha: 0.12),
+                      ),
+                      child: Text(
+                        'COD ${money((parcel['cod_amount'] as num).toDouble())}',
+                        style: Typo.body(skin.warning, size: 10.5,
+                            weight: FontWeight.w600),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+            if ((parcel['agent_phone'] as String?)?.trim().isNotEmpty == true ||
+                (parcel['tracking_url'] as String?)?.trim().isNotEmpty == true) ...<Widget>[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: <Widget>[
+                  if ((parcel['agent_phone'] as String?)?.trim().isNotEmpty == true)
+                    OutlinedButton.icon(
+                      onPressed: () =>
+                          state.bridge.dialNumber('${parcel['agent_phone']}'.trim()),
+                      icon: const Icon(Icons.call_outlined, size: 13),
+                      label: Text('Call agent ${parcel['agent_phone']}',
+                          style: const TextStyle(fontSize: 11)),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 32),
+                        padding: const EdgeInsets.symmetric(horizontal: 9),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                  if ((parcel['tracking_url'] as String?)?.trim().isNotEmpty == true)
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final Uri? uri = Uri.tryParse('${parcel['tracking_url']}'.trim());
+                        if (uri != null && await canLaunchUrl(uri)) {
+                          await launchUrl(uri, mode: LaunchMode.externalApplication);
+                        }
+                      },
+                      icon: const Icon(Icons.open_in_new_rounded, size: 13),
+                      label: const Text('Track parcel',
+                          style: TextStyle(fontSize: 11)),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 32),
+                        padding: const EdgeInsets.symmetric(horizontal: 9),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                ],
+              ),
+            ],
             if (past && !delivered && ageLabel.isNotEmpty) ...<Widget>[
               const SizedBox(height: 4),
               Text(
@@ -2879,6 +3045,30 @@ class _ParcelCard extends StatelessWidget {
                     onPressed: () async {
                       await state.store.setDeliveryDelivered(tracking);
                       await onChanged();
+                    },
+                  ),
+                if (tracking != null)
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.close_rounded, size: 15, color: skin.textFaint),
+                    tooltip: 'Dismiss this parcel',
+                    onPressed: () async {
+                      await state.store.setDeliveryDismissed(tracking, dismissed: true);
+                      await onChanged();
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                        SnackBar(
+                          content: const Text('Parcel hidden'),
+                          action: SnackBarAction(
+                            label: 'Undo',
+                            onPressed: () async {
+                              await state.store
+                                  .setDeliveryDismissed(tracking, dismissed: false);
+                              await onChanged();
+                            },
+                          ),
+                        ),
+                      );
                     },
                   ),
               ],

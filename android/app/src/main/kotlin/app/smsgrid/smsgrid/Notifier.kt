@@ -4,10 +4,12 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.Icon
 import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,13 +17,18 @@ import org.json.JSONObject
 /**
  * Posts a notification for an arriving message, from the receiver itself.
  *
- * This is the part that makes notifications actually work. The receiver runs
- * whether or not the app is open — often the app is closed, which is precisely
- * when a notification matters — so anything that only runs inside the Flutter
- * engine can never alert for a message that arrives in the background.
+ * The receiver runs whether or not the app is open — often the app is closed,
+ * which is precisely when a notification matters — so anything that only runs
+ * inside the Flutter engine can never alert for a message that arrives in the
+ * background. Everything here is best-effort: a notification that fails must
+ * never cost us the message, which is already stored.
  *
- * Everything here is best-effort: a notification that fails must never cost us
- * the message, which is already stored.
+ * Policy comes from [NotificationPolicy]: the master/type switches, muted and
+ * blocked senders and the lock-screen content privacy are mirrored there by Dart,
+ * so a muted bank stays silent even before Flutter starts. OTPs get their own
+ * channel with Copy / Mark read and the real expiry parsed from the SMS; message
+ * cards get a Reply action (with the owner's quick replies as choices) and Mark
+ * as read.
  */
 object Notifier {
 
@@ -60,7 +67,7 @@ object Notifier {
                 ).apply {
                     description = "Alerts for messages as they arrive"
                     enableVibration(true)
-                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 }
             )
         }
@@ -71,11 +78,13 @@ object Notifier {
     /** The app's own switch, mirrored natively so the receiver can honour it. */
     fun enabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_ENABLED, true)
+            .getBoolean(KEY_ENABLED, true) && NotificationPolicy.messagesEnabled(context)
 
     fun setEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_ENABLED, enabled).apply()
+            .edit()
+            .putBoolean(KEY_ENABLED, enabled)
+            .apply()
     }
 
     private fun canPost(context: Context): Boolean {
@@ -89,26 +98,121 @@ object Notifier {
      * The instant alert for an arriving SMS, posted straight from the receiver
      * the moment Android hands it over — before any Flutter engine starts.
      *
-     * The headless Dart engine still parses and stores the message, but it must
-     * not alert again: waiting for that engine made SMSGrid lag 20-40 s behind
-     * other apps (and look slower than the app it replaced). A quick native code
-     * check adds the Copy code action right away.
+     * A muted or blocked sender is dropped here, not after the fact: the whole
+     * promise of Mute is "stops setting off alarms". An OTP gets its own card on
+     * the OTP channel with the real expiry parsed from the message; everything
+     * else is a conversation card.
      */
     fun notifyArrival(context: Context, sender: String, body: String, dateMs: Long) {
         if (!enabled(context)) return
-        val code = OtpQuick.extract(body)
-        val expiresAt = if (code.isNotEmpty()) {
-            System.currentTimeMillis() + 10 * 60 * 1000L
+        if (NotificationPolicy.isSuppressed(context, sender)) return
+        val otp = if (NotificationPolicy.otpEnabled(context)) {
+            OtpQuick.find(body, System.currentTimeMillis())
         } else {
-            0L
+            null
         }
-        message(context, sender, body, dateMs, code, expiresAt)
+        if (otp != null) {
+            otpAlert(context, sender, body, dateMs, otp)
+        } else {
+            message(context, sender, body, dateMs)
+        }
+    }
+
+    /**
+     * One-time-code alert: dedicated channel, the code large in the body, Copy
+     * code and Mark read actions, and a timeout at the code's own expiry so a
+     * dead code leaves the shade on its own.
+     */
+    private fun otpAlert(
+        context: Context,
+        sender: String,
+        body: String,
+        date: Long,
+        otp: OtpQuick.Otp,
+    ) {
+        if (!canPost(context)) return
+        ensureChannels(context)
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val who = sender.ifBlank { "Unknown sender" }
+        val whenMs = if (date > 0) date else System.currentTimeMillis()
+        appendThreadMessage(context, who, body, whenMs)
+
+        val id = otpConversationId(who)
+        val open = openIntent(context, sender, whenMs, id)
+        val hide = NotificationPolicy.hideContent(context)
+        val code = otp.code
+        val minutes = ((otp.expiresAt - System.currentTimeMillis()) / 60_000L).coerceAtLeast(0L)
+        val validity = when {
+            minutes <= 0L -> "expiring now"
+            minutes == 1L -> "valid for 1 min"
+            else -> "valid for $minutes min"
+        }
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(context, ReminderScheduler.OTP_CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(context)
+        }
+        builder
+            .setContentTitle(if (hide) "One-time code" else "Code from $who")
+            .setContentText(if (hide) "Tap to open SMSGrid" else "$code · $validity")
+            .setSmallIcon(R.drawable.ic_stat_message)
+            .setColor(ACCENT)
+            .setWhen(whenMs)
+            .setShowWhen(true)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setPriority(Notification.PRIORITY_HIGH)
+            .setVisibility(
+                if (hide) Notification.VISIBILITY_PRIVATE else Notification.VISIBILITY_PUBLIC
+            )
+            .setOnlyAlertOnce(false)
+
+        if (!hide) {
+            builder.style = Notification.BigTextStyle().bigText("$code · $validity\n$body")
+            actionCopyCode(context, builder, context, id, code, otp.expiresAt)
+        } else {
+            val publicVersion = Notification.Builder(context, ReminderScheduler.OTP_CHANNEL_ID)
+                .setContentTitle("One-time code")
+                .setContentText("Content hidden")
+                .setSmallIcon(R.drawable.ic_stat_message)
+                .setColor(ACCENT)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .build()
+            builder.setPublicVersion(publicVersion)
+        }
+        addMarkReadAction(context, builder, sender, id)
+        builder.setDeleteIntent(dismissIntent(context, sender, id))
+        val remaining = otp.expiresAt - System.currentTimeMillis()
+        if (remaining > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder.setTimeoutAfter(remaining.coerceAtLeast(1000L))
+        }
+        try {
+            manager.cancel(otpConversationId(who))
+            manager.notify(id, builder.build())
+        } catch (_: SecurityException) {
+        }
+    }
+
+    private fun openIntent(context: Context, sender: String, whenMs: Long, id: Int): PendingIntent {
+        return PendingIntent.getActivity(
+            context,
+            id,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_OPEN_SENDER, sender)
+                putExtra(EXTRA_OPEN_DATE, whenMs)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     /**
      * One conversation notification per sender, keyed by the sender so a second
      * text updates the same card instead of stacking another one. [code] is the
-     * one-time code found in the message, when there is one: it adds a Copy code
+     * one-time code found in the message, when there is one: it adds a "Copy code"
      * action and shows the code in the action row's expanded text.
      */
     fun message(
@@ -121,6 +225,7 @@ object Notifier {
         purpose: String = "",
     ) {
         if (!canPost(context)) return
+        if (NotificationPolicy.isSuppressed(context, sender)) return
         ensureChannels(context)
 
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -130,21 +235,13 @@ object Notifier {
         // Fold this message into the sender's recent history, keeping the order
         // the messages arrived in and dropping anything from yesterday.
         val history = appendThreadMessage(context, who, body, whenMs)
+        val hide = NotificationPolicy.hideContent(context)
 
         // One request code per sender conversation, so each PendingIntent keeps
         // its own sender/date extras instead of every card sharing request code 0
         // and whichever message updated last hijacking the tap.
         val id = conversationId(who)
-        val open = PendingIntent.getActivity(
-            context,
-            id,
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra(EXTRA_OPEN_SENDER, sender)
-                putExtra(EXTRA_OPEN_DATE, whenMs)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val open = openIntent(context, sender, whenMs, id)
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(context, CHANNEL_MESSAGES)
@@ -153,19 +250,38 @@ object Notifier {
             Notification.Builder(context)
         }
 
-        val style = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            Notification.MessagingStyle(who).setConversationTitle(who).apply {
-                for (item in history) {
-                    addMessage(item.second, item.first, who)
+        if (!hide) {
+            val style = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                Notification.MessagingStyle(who).setConversationTitle(who).apply {
+                    for (item in history) {
+                        addMessage(item.second, item.first, who)
+                    }
                 }
+            } else {
+                null
             }
+            if (style != null) {
+                builder.style = style
+            } else if (body.length > 120) {
+                builder.style = Notification.BigTextStyle().bigText(body)
+            }
+            builder.setContentTitle(who).setContentText(body)
         } else {
-            null
+            builder
+                .setContentTitle("New message")
+                .setContentText("Tap to open SMSGrid")
+                .setStyle(Notification.BigTextStyle().bigText("Content hidden on lock screen"))
+            val publicVersion = Notification.Builder(context, CHANNEL_MESSAGES)
+                .setContentTitle("New message")
+                .setContentText("Content hidden")
+                .setSmallIcon(R.drawable.ic_stat_message)
+                .setColor(ACCENT)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .build()
+            builder.setPublicVersion(publicVersion)
         }
 
         builder
-            .setContentTitle(who)
-            .setContentText(body)
             .setSmallIcon(R.drawable.ic_stat_message)
             .setColor(ACCENT)
             .setWhen(whenMs)
@@ -174,19 +290,19 @@ object Notifier {
             .setContentIntent(open)
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setPriority(Notification.PRIORITY_HIGH)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setVisibility(
+                if (hide) Notification.VISIBILITY_PRIVATE else Notification.VISIBILITY_PUBLIC
+            )
             .setOnlyAlertOnce(false)
 
-        if (style != null) {
-            builder.style = style
-        } else if (body.length > 120) {
-            builder.style = Notification.BigTextStyle().bigText(body)
+        if (code.isNotBlank() && NotificationPolicy.otpEnabled(context) && !hide) {
+            actionCopyCode(context, builder, context, id, code, expiresAt)
         }
-
-        actionCopyCode(context, builder, context, id, code, expiresAt)
-        addMessageActions(context, builder, sender, id)
+        addReplyAction(context, builder, sender, id)
+        addMarkReadAction(context, builder, sender, id)
+        builder.setDeleteIntent(dismissIntent(context, sender, id))
         if (code.isNotBlank() && expiresAt > System.currentTimeMillis() &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            NotificationPolicy.otpEnabled(context) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
         ) {
             builder.setTimeoutAfter((expiresAt - System.currentTimeMillis()).coerceAtLeast(1000L))
         }
@@ -203,6 +319,47 @@ object Notifier {
     }
 
     /**
+     * Inline reply from the notification, with the owner's quick replies offered
+     * as smart choices. The reply is sent and saved by [ReplyReceiver] without
+     * opening the app.
+     */
+    private fun addReplyAction(
+        context: Context,
+        builder: Notification.Builder,
+        sender: String,
+        notificationId: Int,
+    ) {
+        if (sender.isBlank()) return
+        try {
+            val reply = Intent(context, ReplyReceiver::class.java).apply {
+                action = ReplyReceiver.ACTION_REPLY
+                putExtra(ReplyReceiver.EXTRA_SENDER, sender)
+                putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+            }
+            val pending = PendingIntent.getBroadcast(
+                context,
+                notificationId * 17 + 3,
+                reply,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+            )
+            val remote = RemoteInput.Builder(ReplyReceiver.KEY_REPLY_TEXT)
+                .setLabel("Reply")
+                .apply {
+                    val choices = NotificationPolicy.quickReplies(context)
+                    if (choices.isNotEmpty()) setChoices(choices.toTypedArray())
+                }
+                .build()
+            val action = Notification.Action.Builder(
+                Icon.createWithResource(context, R.drawable.ic_notif_copy),
+                "Reply",
+                pending,
+            ).addRemoteInput(remote).build()
+            builder.addAction(action)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
      * "Mark as read" (clears the sender's unread rows and the card, without
      * opening the app) and a delete intent that forgets the conversation
      * history when the card is swiped away. Both are the same things Fossify
@@ -210,6 +367,17 @@ object Notifier {
      * launch the app for a message they already read in the shade.
      */
     private fun addMessageActions(
+        context: Context,
+        builder: Notification.Builder,
+        sender: String,
+        notificationId: Int,
+    ) {
+        addReplyAction(context, builder, sender, notificationId)
+        addMarkReadAction(context, builder, sender, notificationId)
+        builder.setDeleteIntent(dismissIntent(context, sender, notificationId))
+    }
+
+    private fun addMarkReadAction(
         context: Context,
         builder: Notification.Builder,
         sender: String,
@@ -230,17 +398,19 @@ object Notifier {
                 PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag(),
             ),
         )
+    }
+
+    private fun dismissIntent(context: Context, sender: String, notificationId: Int): PendingIntent {
         val dismissed = Intent(context, MessageActionReceiver::class.java).apply {
             action = MessageActionReceiver.ACTION_DISMISSED
             putExtra(MessageActionReceiver.EXTRA_SENDER, sender)
+            putExtra(MessageActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
         }
-        builder.setDeleteIntent(
-            PendingIntent.getBroadcast(
-                context,
-                notificationId,
-                dismissed,
-                PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag(),
-            ),
+        return PendingIntent.getBroadcast(
+            context,
+            notificationId * 17 + 5,
+            dismissed,
+            PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag(),
         )
     }
 
@@ -248,7 +418,9 @@ object Notifier {
     fun cancelConversation(context: Context, sender: String) {
         val who = sender.ifBlank { "Unknown sender" }
         try {
-            context.getSystemService(NotificationManager::class.java)?.cancel(conversationId(who))
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager?.cancel(conversationId(who))
+            manager?.cancel(otpConversationId(who))
         } catch (_: Exception) {
         }
         clearThreadHistory(context, who)
@@ -294,7 +466,7 @@ object Notifier {
         )
         builder.addAction(
             Notification.Action.Builder(
-                android.graphics.drawable.Icon.createWithResource(context, R.drawable.ic_notif_copy),
+                Icon.createWithResource(context, R.drawable.ic_notif_copy),
                 "Copy code",
                 pending,
             ).build()
@@ -338,16 +510,23 @@ object Notifier {
 
     /**
      * Message conversation notification ids live in their own namespace
-     * (0x3…), separate from reminder cards (0x1…) and OTP alerts (0x2…), so a
-     * conversation hash can never replace a reminder or an OTP card.
-     * Positive, stable, distinct per sender conversation.
+     * (0x3…), separate from reminder cards (0x1…), OTP alerts (0x2…) and
+     * per-sender OTP cards (0x4…), so a conversation hash can never replace a
+     * reminder or an OTP card.
      */
     fun conversationId(sender: String): Int {
         val who = sender.ifBlank { "Unknown sender" }
         return MESSAGE_ID_BASE or ("conversation|$who".hashCode() and 0x0FFFFFFF)
     }
 
+    fun otpConversationId(sender: String): Int {
+        val who = sender.ifBlank { "Unknown sender" }
+        return OTP_CONVERSATION_ID_BASE or ("otp|$who".hashCode() and 0x0FFFFFFF)
+    }
+
     const val MESSAGE_ID_BASE = 0x30000000
+    const val OTP_CONVERSATION_ID_BASE = 0x40000000
+    const val EXTRA_NOTIFICATION_ID = "notification_id"
 
     /** Positive, stable, and distinct per message. */
     private fun stableId(sender: String, date: Long): Int {

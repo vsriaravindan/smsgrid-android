@@ -1214,7 +1214,97 @@ Delivery? extractDelivery(String body, {required int nowMs}) {
     status: status ?? 'in_transit',
     eta: eta,
     merchant: _deliveryMerchant(body),
+    itemName: _deliveryItemName(body),
+    codAmount: _deliveryCod(body),
+    agentPhone: _deliveryAgentPhone(body),
+    trackingUrl: _deliveryTrackingUrl(body),
+    orderId: _deliveryOrderId(body),
   );
+}
+
+final RegExp _deliveryItemRe = RegExp(
+  r'\b(?:item|product|order\s+item)\s*[:\-]\s*([^\n,;.]{2,60}?)'
+  r'(?=\s+(?:cod|order|is|will|has|track|delivery|https?://)\b|[.;,\n]|$)',
+  caseSensitive: false,
+);
+final RegExp _deliveryCodRe = RegExp(
+  r'\bCOD\b(?:\s*(?:amount|amt))?\s*[:\-=]?\s*(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)',
+  caseSensitive: false,
+);
+final RegExp _deliveryCodBeforeRe = RegExp(
+  r'(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(?:as\s+)?\bCOD\b',
+  caseSensitive: false,
+);
+final RegExp _deliveryAgentRe = RegExp(
+  r'\b(?:delivery\s+(?:agent|executive|partner|boy|person)|agent|executive|'
+  r'delivery\s+contact|contact\s+(?:delivery\s+)?(?:agent|executive|partner))\b'
+  r'[^0-9+]{0,40}(?:\+?91[\s-]?)?([6-9]\d{9}|\d{10,12})\b',
+  caseSensitive: false,
+);
+final RegExp _deliveryAgentAltRe = RegExp(
+  r'\b(?:call|contact)\s+(?:the\s+)?(?:delivery\s+)?(?:agent|executive|partner|boy)\s*(?:at|on)?\s*[:\-]?\s*'
+  r'(?:\+?91[\s-]?)?([6-9]\d{9})\b',
+  caseSensitive: false,
+);
+final RegExp _deliveryOrderRe = RegExp(
+  r'\b(?:order\s*(?:id|no\.?|number|#))\s*[:#]?\s*([A-Z0-9][A-Z0-9\-]{3,30})\b',
+  caseSensitive: false,
+);
+
+String? _deliveryItemName(String body) {
+  final RegExpMatch? m = _deliveryItemRe.firstMatch(body);
+  if (m == null) return null;
+  final String value = m.group(1)!.trim();
+  if (value.length < 2) return null;
+  return value;
+}
+
+double? _deliveryCod(String body) {
+  final RegExpMatch? m = _deliveryCodRe.firstMatch(body) ?? _deliveryCodBeforeRe.firstMatch(body);
+  if (m == null) return null;
+  return double.tryParse(m.group(1)!.replaceAll(',', ''));
+}
+
+String? _deliveryAgentPhone(String body) {
+  final RegExpMatch? m = _deliveryAgentRe.firstMatch(body) ?? _deliveryAgentAltRe.firstMatch(body);
+  if (m == null) return null;
+  final String digits = m.group(1)!.replaceAll(RegExp(r'[^0-9]'), '');
+  if (digits.length < 10) return null;
+  return digits.length > 10 ? digits.substring(digits.length - 10) : digits;
+}
+
+String? _deliveryTrackingUrl(String body) {
+  final String low = body.toLowerCase();
+  // Only a link that actually looks like a tracking link; a generic promo link
+  // in a parcel SMS is not the Track button.
+  for (final RegExpMatch m in RegExp(
+    r'''(?:https?://|www\.)[^\s<>"']+''',
+    caseSensitive: false,
+  ).allMatches(body)) {
+    String raw = m.group(0) ?? '';
+    while (raw.isNotEmpty && '.,;:!?)]}>"\''.contains(raw[raw.length - 1])) {
+      raw = raw.substring(0, raw.length - 1);
+    }
+    final String url = raw.toLowerCase().startsWith('www.') ? 'https://$raw' : raw;
+    final String lower = url.toLowerCase();
+    if (RegExp(r'track|shipment|consignment|awb|delhivery|bluedart|dtdc|ekart|'
+            r'xpressbees|indiapost|speedpost|fedex|dhl|aramex|ecom')
+        .hasMatch(lower)) {
+      return url;
+    }
+    if (low.contains('track') && raw.isNotEmpty) {
+      return url;
+    }
+  }
+  return null;
+}
+
+String? _deliveryOrderId(String body) {
+  final RegExpMatch? m = _deliveryOrderRe.firstMatch(body);
+  if (m == null) return null;
+  final String id = m.group(1)!.trim();
+  if (RegExp(r'^\d{1,6}$').hasMatch(id)) return null;
+  return id;
 }
 
 const Set<String> _shopNames = <String>{
@@ -1319,6 +1409,11 @@ class Delivery {
     this.trackingId,
     this.eta,
     this.merchant,
+    this.itemName,
+    this.codAmount,
+    this.agentPhone,
+    this.trackingUrl,
+    this.orderId,
   });
 
   final String? courier;
@@ -1326,6 +1421,21 @@ class Delivery {
   final String status;
   final int? eta;
   final String? merchant;
+
+  /// What was ordered, when the SMS names it ("Item: ..." or a short product line).
+  final String? itemName;
+
+  /// Cash-on-delivery amount when the courier alert prints one.
+  final double? codAmount;
+
+  /// Delivery agent / courier contact number, when printed.
+  final String? agentPhone;
+
+  /// A link the courier includes to track this parcel.
+  final String? trackingUrl;
+
+  /// Merchant order id, distinct from the courier tracking id when both exist.
+  final String? orderId;
 }
 
 /// Everything extractable from one message.

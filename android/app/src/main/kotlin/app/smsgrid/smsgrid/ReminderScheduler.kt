@@ -207,7 +207,14 @@ object ReminderScheduler {
     ) {
         ensureChannel(context)
         ensureOtpChannel(context)
+        val isOtp = channelId == OTP_CHANNEL_ID
+        if (isOtp) {
+            if (!NotificationPolicy.otpEnabled(context)) return
+        } else {
+            if (!NotificationPolicy.remindersEnabled(context)) return
+        }
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val hide = NotificationPolicy.hideContent(context)
         val open = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_ID, alarm.id)
@@ -229,7 +236,6 @@ object ReminderScheduler {
             @Suppress("DEPRECATION")
             Notification.Builder(context)
         }
-        val isOtp = channelId == OTP_CHANNEL_ID
         val notificationId = if (isOtp) otpNotificationId(alarm.id) else reminderNotificationId(alarm.id)
         if (channelId == CHANNEL_ID) {
             builder.addAction(
@@ -246,16 +252,22 @@ object ReminderScheduler {
         if (isOtp) {
             // Copy straight from the shade: the whole point of a code alert is
             // that the owner never has to open anything to use it.
-            Notifier.actionCopyCode(context, builder, context, notificationId, alarm.code, alarm.expiresAt)
-            if (alarm.code.isNotBlank()) {
-                builder.setStyle(Notification.BigTextStyle().bigText(alarm.body))
+            if (!hide) {
+                Notifier.actionCopyCode(context, builder, context, notificationId, alarm.code, alarm.expiresAt)
+                if (alarm.code.isNotBlank()) {
+                    builder.setStyle(Notification.BigTextStyle().bigText(alarm.body))
+                }
+            } else {
+                builder.setStyle(Notification.BigTextStyle().bigText("Content hidden"))
             }
+        } else if (hide) {
+            builder.setStyle(Notification.BigTextStyle().bigText("Content hidden"))
         } else if (alarm.body.length > 90) {
             builder.setStyle(Notification.BigTextStyle().bigText(alarm.body))
         }
         builder
-            .setContentTitle(alarm.title)
-            .setContentText(alarm.body)
+            .setContentTitle(if (hide) (if (isOtp) "One-time code" else "Reminder") else alarm.title)
+            .setContentText(if (hide) "Tap to open SMSGrid" else alarm.body)
             // Never the launcher icon: a status-bar icon is tinted flat by the
             // OEM, so a full-colour launcher bitmap renders as a white blob. The
             // OTP channel keeps the message glyph (a code is something you were
@@ -268,7 +280,9 @@ object ReminderScheduler {
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
             .setWhen(alarm.at)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setVisibility(
+                if (hide) Notification.VISIBILITY_PRIVATE else Notification.VISIBILITY_PUBLIC
+            )
             .setCategory(if (isOtp) Notification.CATEGORY_MESSAGE else Notification.CATEGORY_REMINDER)
         if (isOtp) {
             builder.setColor(android.graphics.Color.parseColor("#56E1E6"))

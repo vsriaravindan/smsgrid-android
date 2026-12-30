@@ -22,6 +22,14 @@ final NumberFormat _inrPaise = NumberFormat.currency(
 
 final NumberFormat _counts = NumberFormat.decimalPattern('en_IN');
 
+/// When true, clock labels use 24-hour time everywhere. Set by AppState from
+/// the owner's preference; tests keep the 12-hour default.
+bool use24HourFormat = false;
+
+String _clock(DateTime at) => use24HourFormat
+    ? DateFormat('HH:mm').format(at)
+    : DateFormat.jm().format(at);
+
 /// Whole-number count with Indian digit grouping: 4682 → "4,682".
 ///
 /// Used wherever a running total sits on screen (stat tiles, filter pills) so
@@ -91,18 +99,24 @@ String stampLabel(int epochMs, {int? nowMs}) {
   final DateTime now =
       DateTime.fromMillisecondsSinceEpoch(nowMs ?? DateTime.now().millisecondsSinceEpoch);
   final bool sameDay = at.year == now.year && at.month == now.month && at.day == now.day;
-  if (sameDay) return DateFormat.jm().format(at);
+  if (sameDay) return _clock(at);
   if (now.difference(at).inDays < 7) return DateFormat.E().format(at);
   return DateFormat('d MMM').format(at);
 }
 
 /// Absolute date for detail rows and expiry stamps.
-String absoluteTime(int epochMs) =>
-    DateFormat('d MMM yyyy, h:mm a').format(DateTime.fromMillisecondsSinceEpoch(epochMs));
+String absoluteTime(int epochMs) {
+  final DateTime at = DateTime.fromMillisecondsSinceEpoch(epochMs);
+  return use24HourFormat
+      ? DateFormat('d MMM yyyy, HH:mm').format(at)
+      : DateFormat('d MMM yyyy, h:mm a').format(at);
+}
 
 /// Clock only, for countdowns.
-String clockTime(int epochMs) =>
-    DateFormat.jm().format(DateTime.fromMillisecondsSinceEpoch(epochMs));
+String clockTime(int epochMs) {
+  final DateTime at = DateTime.fromMillisecondsSinceEpoch(epochMs);
+  return use24HourFormat ? DateFormat('HH:mm').format(at) : DateFormat.jm().format(at);
+}
 
 /// Section heading for a day bucket.
 String dayLabel(int epochMs, {int? nowMs}) {
@@ -162,6 +176,7 @@ String _two(int v) => v.toString().padLeft(2, '0');
 String istTimeLabel(int epochMs) {
   final DateTime d =
       DateTime.fromMillisecondsSinceEpoch(epochMs + kIstOffset, isUtc: true);
+  if (use24HourFormat) return '${_two(d.hour)}:${_two(d.minute)}';
   final int h12 = d.hour % 12 == 0 ? 12 : d.hour % 12;
   return '$h12:${_two(d.minute)} ${d.hour < 12 ? 'AM' : 'PM'}';
 }

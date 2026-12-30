@@ -118,7 +118,10 @@ void main() {
       for (int i = 0; i < 24; i++) {
         await store.ingest(
           externalId: 'bank_$i',
-          sender: 'VM-HDFCBK',
+          // Distinct senders so the rows stay one per message instead of
+          // collapsing into one grouped run; the test needs enough height to
+          // actually scroll the Jio strip off screen.
+          sender: '+9198765${(10000 + i)}',
           body: 'Rs ${100 + i}.00 debited from A/c XX4321 at CAFE. Avl Bal INR 9,500.',
           receivedAt: now - 120000 - i * 60000,
           engine: engine,

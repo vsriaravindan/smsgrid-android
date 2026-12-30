@@ -18,6 +18,7 @@ class DeviceSms {
     required this.date,
     this.read = false,
     this.sim,
+    this.direction = 'in',
   });
 
   final String id;
@@ -29,6 +30,9 @@ class DeviceSms {
   /// "SIM 1" / "SIM 2" when the provider reported a subscription id.
   final String? sim;
 
+  /// `in` for a received SMS, `out` for a sent copy queued by native reply.
+  final String direction;
+
   factory DeviceSms.fromMap(Map<dynamic, dynamic> map) {
     return DeviceSms(
       id: '${map['id']}',
@@ -37,6 +41,7 @@ class DeviceSms {
       date: (map['date'] as num?)?.toInt() ?? 0,
       read: map['read'] == true,
       sim: map['sim'] as String?,
+      direction: '${map['direction'] ?? 'in'}',
     );
   }
 }
@@ -314,6 +319,61 @@ class SmsBridge {
     }
   }
 
+  /// Keystore-backed string for the opt-in automatic backup passphrase.
+  Future<bool> secureSet(String name, String value) async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'secureSet',
+            <String, dynamic>{'name': name, 'value': value},
+          ) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<String?> secureGet(String name) async {
+    try {
+      return await _channel.invokeMethod<String>(
+        'secureGet',
+        <String, dynamic>{'name': name},
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  Future<void> secureDelete(String name) async {
+    try {
+      await _channel.invokeMethod<void>(
+        'secureDelete',
+        <String, dynamic>{'name': name},
+      );
+    } on MissingPluginException {
+      // No native keystore in tests/desktop.
+    } on PlatformException {
+      // Best-effort wipe.
+    }
+  }
+
+  /// Save an encrypted automatic backup into Downloads/SMSGrid without a picker.
+  Future<String?> saveAutoBackup(String name, Uint8List bytes) async {
+    try {
+      return await _channel.invokeMethod<String>(
+        'saveAutoBackup',
+        <String, dynamic>{'name': name, 'bytes': bytes},
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
   /// Whether this Android version can show a role prompt at all.
   Future<bool> canRequestDefaultSmsApp() async {
     try {
@@ -408,10 +468,268 @@ class SmsBridge {
     }
   }
 
-  /// Send one SMS. Only ever called from a screen the user is looking at.
-  Future<void> sendSms({required String to, required String body}) async {
+  /// Mirror the full notification policy natively so receivers running with the
+  /// app closed can honour per-type switches, lock-screen privacy and muted or
+  /// blocked senders.
+  Future<void> setNotificationPolicy({
+    required bool messages,
+    required bool otp,
+    required bool reminders,
+    required bool backup,
+    required bool hideContent,
+  }) async {
     try {
-      await _channel.invokeMethod<void>('sendSms', <String, dynamic>{'to': to, 'body': body});
+      await _channel.invokeMethod<void>('setNotificationPolicy', <String, dynamic>{
+        'messages': messages,
+        'otp': otp,
+        'reminders': reminders,
+        'backup': backup,
+        'hideContent': hideContent,
+      });
+    } on MissingPluginException {
+      // Tests and non-Android builds have no native side.
+    } on PlatformException {
+      // A failed mirror only affects background alerts.
+    }
+  }
+
+  /// Mirror the normalized keys of muted and blocked senders so the native
+  /// receiver can suppress their arrival notifications before Dart loads.
+  Future<void> setSuppressedSenders(List<String> keys) async {
+    try {
+      await _channel.invokeMethod<void>(
+        'setSuppressedSenders',
+        <String, dynamic>{'keys': keys},
+      );
+    } on MissingPluginException {
+      // No native channel in tests/desktop.
+    } on PlatformException {
+      // Best-effort mirror; Dart still enforces its side.
+    }
+  }
+
+  /// Mirror the owner's quick replies for notification smart-reply choices.
+  Future<void> setQuickReplies(List<String> replies) async {
+    try {
+      await _channel.invokeMethod<void>(
+        'setQuickReplies',
+        <String, dynamic>{'replies': replies},
+      );
+    } on MissingPluginException {
+      // No native channel in tests/desktop.
+    } on PlatformException {
+      // Best-effort mirror; Dart still enforces its side.
+    }
+  }
+
+  /// Android share sheet for a message or ticket.
+  Future<void> shareText(String text, {String? subject}) async {
+    if (text.trim().isEmpty) return;
+    try {
+      await _channel.invokeMethod<void>('shareText', <String, dynamic>{
+        'text': text,
+        if (subject != null && subject.isNotEmpty) 'subject': subject,
+      });
+    } on MissingPluginException {
+      // No native channel in tests/desktop.
+    } on PlatformException {
+      // Best-effort mirror; Dart still enforces its side.
+    }
+  }
+
+  /// Open the dialer with [number] prefilled (no CALL_PHONE permission needed).
+  Future<bool> dialNumber(String number) async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'dialNumber',
+            <String, dynamic>{'number': number},
+          ) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Open the system add-contact form with [number] prefilled.
+  Future<bool> addContact(String number) async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'addContact',
+            <String, dynamic>{'number': number},
+          ) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Open the contact card for [number] when a contact exists.
+  Future<bool> viewContact(String number) async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'viewContact',
+            <String, dynamic>{'number': number},
+          ) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// SIMs available for sending, when READ_PHONE_STATE has been granted.
+  Future<List<Map<String, Object?>>> listSims() async {
+    try {
+      final List<dynamic>? raw =
+          await _channel.invokeMethod<List<dynamic>>('listSims');
+      if (raw == null) return const <Map<String, Object?>>[];
+      return <Map<String, Object?>>[
+        for (final dynamic row in raw)
+          if (row is Map)
+            <String, Object?>{
+              for (final MapEntry<dynamic, dynamic> e in row.entries) '${e.key}': e.value,
+            },
+      ];
+    } on MissingPluginException {
+      return const <Map<String, Object?>>[];
+    } on PlatformException {
+      return const <Map<String, Object?>>[];
+    }
+  }
+
+  /// Delivery status recorded natively for a sent row keyed by its local
+  /// external id: null, `sending`, `sent`, `delivered`, `failed`.
+  Future<String?> deliveryStatus(String localKey) async {
+    if (localKey.isEmpty) return null;
+    try {
+      return await _channel.invokeMethod<String>(
+        'deliveryStatus',
+        <String, dynamic>{'key': localKey},
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Start Android's speech recogniser and return recognised text, or null when
+  /// cancelled/unavailable.
+  Future<String?> recognizeSpeech() async {
+    try {
+      return await _channel.invokeMethod<String>('recognizeSpeech');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Start/update a scheduled SMS alarm natively.
+  Future<void> scheduleSms({
+    required int id,
+    required int atMs,
+    required String to,
+    required String body,
+    int? subscriptionId,
+  }) async {
+    try {
+      await _channel.invokeMethod<void>('scheduleSms', <String, dynamic>{
+        'id': id,
+        'at': atMs,
+        'to': to,
+        'body': body,
+        'subscriptionId': ?subscriptionId,
+      });
+    } on MissingPluginException {
+      // No native channel in tests/desktop.
+    } on PlatformException {
+      // Best-effort mirror; Dart still enforces its side.
+    }
+  }
+
+  Future<void> cancelScheduledSms(int id) async {
+    try {
+      await _channel.invokeMethod<void>(
+        'cancelScheduledSms',
+        <String, dynamic>{'id': id},
+      );
+    } on MissingPluginException {
+      // No native channel in tests/desktop.
+    } on PlatformException {
+      // Best-effort mirror; Dart still enforces its side.
+    }
+  }
+
+  /// Open SMSGrid's own notification channel settings (system UI).
+  Future<bool> openNotificationChannelSettings(String channelId) async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'openNotificationChannelSettings',
+            <String, dynamic>{'channelId': channelId},
+          ) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Open the system battery-optimisation request for SMSGrid.
+  Future<bool> requestIgnoreBatteryOptimization() async {
+    try {
+      return await _channel.invokeMethod<bool>('requestIgnoreBatteryOptimization') ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Whether Android currently exempts SMSGrid from battery optimisation.
+  Future<bool?> isIgnoringBatteryOptimizations() async {
+    try {
+      return await _channel.invokeMethod<bool>('isIgnoringBatteryOptimizations');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Launcher shortcut requested at cold start: `new_message`, `reminders` or
+  /// `latest`, consumed once.
+  Future<String?> consumeShortcutIntent() async {
+    try {
+      return await _channel.invokeMethod<String>('consumeShortcutIntent');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Send one SMS. Only ever called from a screen the user is looking at.
+  Future<void> sendSms({
+    required String to,
+    required String body,
+    int? subscriptionId,
+    String? localKey,
+  }) async {
+    try {
+      await _channel.invokeMethod<void>('sendSms', <String, dynamic>{
+        'to': to,
+        'body': body,
+        'subscriptionId': ?subscriptionId,
+        if (localKey != null && localKey.isNotEmpty) 'localKey': localKey,
+      });
     } on PlatformException catch (error) {
       throw SmsSendException(error.message ?? 'Could not send the message');
     }

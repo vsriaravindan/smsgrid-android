@@ -14,6 +14,7 @@
 /// idempotent), and `external_id` is unique to make repeated imports safe.
 library;
 
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
@@ -26,6 +27,7 @@ import '../core/bookings.dart';
 import '../core/cards.dart';
 import '../core/day_bucket.dart';
 import '../core/extract.dart';
+import '../core/investments.dart';
 import '../core/money.dart' show Transaction, extractTransaction, isCashFlow;
 import '../core/rules.dart';
 import '../core/sender_key.dart';
@@ -37,7 +39,7 @@ import 'sms_export.dart';
 /// v14: manual money corrections (`transactions.manual`, `excluded`), explicit
 /// payment movement ids, card-payment attribution/manual-settle flags, reminder
 /// lead times and recurrence, and learned merchant categories.
-const int kSchemaVersion = 20;
+const int kSchemaVersion = 21;
 
 /// The lookback the account-movement replay reads.
 ///
@@ -318,9 +320,10 @@ class Store {
     await _applyV18(db);
     await _applyV19(db);
     await _applyV20(db);
+    await _applyV21(db);
   }
 
-  /// The version 1 shape, byte for byte.
+  /// Version 1 shape, byte for byte.
   ///
   /// Exposed so `test/store_test.dart` can build a genuine v1 database and prove
   /// the migration preserves rows, instead of asserting against a mock that
@@ -2264,6 +2267,89 @@ class Store {
     if (from < 20) {
       await _applyV20(db);
     }
+    if (from < 21) {
+      await _applyV21(db);
+    }
+  }
+
+  /// Version 21: conversation pin/rename, richer parcel cards and scheduled SMS.
+  ///
+  /// `threads.pinned` and `display_name` make a conversation a first-class row
+  /// rather than only a sender key; `deliveries` gains the details a courier SMS
+  /// carries (item, COD, agent, tracking link, order id) and a dismiss flag;
+  /// `scheduled_sms` holds messages the owner queued to send later. All additions
+  /// are guarded so fresh install and upgrade converge on the same shape.
+  static Future<void> _applyV21(sql.Database db) async {
+    Future<bool> hasCol(String table, String col) async {
+      final List<Map<String, Object?>> cols = await db.rawQuery('PRAGMA table_info($table)');
+      return cols.any((Map<String, Object?> c) => c['name'] == col);
+    }
+
+    for (final String col in <String>['pinned', 'display_name']) {
+      if (!await hasCol('threads', col)) {
+        await db.execute(
+          col == 'pinned'
+              ? 'ALTER TABLE threads ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0'
+              : 'ALTER TABLE threads ADD COLUMN display_name TEXT',
+        );
+      }
+    }
+    for (final (String name, String type) in <(String, String)>[
+      ('item_name', 'TEXT'),
+      ('cod_amount', 'REAL'),
+      ('agent_phone', 'TEXT'),
+      ('tracking_url', 'TEXT'),
+      ('order_id', 'TEXT'),
+      ('dismissed', 'INTEGER NOT NULL DEFAULT 0'),
+    ]) {
+      if (!await hasCol('deliveries', name)) {
+        await db.execute('ALTER TABLE deliveries ADD COLUMN $name $type');
+      }
+    }
+    for (final (String name, String type) in <(String, String)>[
+      ('total_limit', 'REAL'),
+      ('outstanding', 'REAL'),
+      ('limits_at', 'INTEGER'),
+    ]) {
+      if (!await hasCol('cards', name)) {
+        await db.execute('ALTER TABLE cards ADD COLUMN $name $type');
+      }
+    }
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS scheduled_sms (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        to_address      TEXT NOT NULL,
+        body            TEXT NOT NULL,
+        send_at         INTEGER NOT NULL,
+        subscription_id INTEGER,
+        status          TEXT NOT NULL DEFAULT 'pending',
+        created_at      INTEGER NOT NULL,
+        sent_at         INTEGER,
+        error           TEXT
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_scheduled_sms_due '
+      'ON scheduled_sms(status, send_at)',
+    );
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS investments (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        message_id  INTEGER NOT NULL,
+        name        TEXT NOT NULL,
+        kind        TEXT NOT NULL,
+        action      TEXT NOT NULL,
+        amount      REAL NOT NULL,
+        units       REAL,
+        nav         REAL,
+        created_at  INTEGER NOT NULL,
+        UNIQUE(message_id, name, amount)
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_investments_message '
+      'ON investments(message_id)',
+    );
   }
 
   /// Version 20: re-derive every stored travel reminder once more from its
@@ -3100,6 +3186,42 @@ class Store {
       }
     }
 
+    final InvestmentOrder? investment = received
+        ? extractInvestment(record.body, sender: record.sender)
+        : null;
+    if (investment != null) {
+      await txn.insert(
+        'investments',
+        <String, Object?>{
+          'message_id': messageId,
+          'name': investment.name,
+          'kind': investment.kind,
+          'action': investment.action,
+          'amount': investment.amount,
+          'units': investment.units,
+          'nav': investment.nav,
+          'created_at': now,
+        },
+        conflictAlgorithm: sql.ConflictAlgorithm.ignore,
+      );
+    }
+
+    final CardLimits? limits = limitsOf(record.body);
+    if (limits != null) {
+      final int cardId = await ensureCard(limits.card, executor: txn);
+      final Map<String, Object?> values = <String, Object?>{
+        'limits_at': record.receivedAt,
+        if (limits.totalLimit != null) 'total_limit': limits.totalLimit,
+        if (limits.outstanding != null) 'outstanding': limits.outstanding,
+      };
+      await txn.update(
+        'cards',
+        values,
+        where: 'id = ?',
+        whereArgs: <Object?>[cardId],
+      );
+    }
+
     final Delivery? d = entities.delivery;
     if (d != null) {
       await txn.insert('deliveries', <String, Object?>{
@@ -3109,6 +3231,11 @@ class Store {
         'status': d.status,
         'eta': d.eta,
         'merchant': d.merchant,
+        'item_name': d.itemName,
+        'cod_amount': d.codAmount,
+        'agent_phone': d.agentPhone,
+        'tracking_url': d.trackingUrl,
+        'order_id': d.orderId,
       });
     }
 
@@ -3476,11 +3603,13 @@ class Store {
     double? amount,
     int? leadMinutes,
     String? recurrence,
+    String? notes,
     bool clearRecurrence = false,
   }) async {
     final Map<String, Object?> values = <String, Object?>{};
     if (title != null) values['title'] = title;
     if (amount != null) values['amount'] = amount;
+    if (notes != null) values['notes'] = notes;
     if (recurrence != null) values['recurrence'] = recurrence;
     if (clearRecurrence) values['recurrence'] = null;
     if (dueAt != null || leadMinutes != null) {
@@ -3743,6 +3872,7 @@ class Store {
     int limit = kDefaultPageSize,
     int offset = 0,
     bool archived = false,
+    bool blockedOnly = false,
     int? sinceMs,
     int? untilMs,
     double? minAmount,
@@ -3754,6 +3884,7 @@ class Store {
       starred: starred,
       search: search,
       archivedOnly: archived,
+      blockedOnly: blockedOnly,
       sinceMs: sinceMs,
       untilMs: untilMs,
       minAmount: minAmount,
@@ -3792,6 +3923,7 @@ class Store {
     bool? starred,
     String? search,
     bool archived = false,
+    bool blockedOnly = false,
     int? sinceMs,
     int? untilMs,
     double? minAmount,
@@ -3803,6 +3935,7 @@ class Store {
       starred: starred,
       search: search,
       archivedOnly: archived,
+      blockedOnly: blockedOnly,
       sinceMs: sinceMs,
       untilMs: untilMs,
       minAmount: minAmount,
@@ -5479,6 +5612,7 @@ class Store {
   Future<List<Map<String, Object?>>> cardCycles() async {
     return _db.rawQuery('''
       SELECT c.id, c.issuer, c.last4, c.label, c.cycle_day,
+             c.total_limit, c.outstanding AS card_outstanding, c.limits_at,
              b.cycle_key, b.due_amount, b.minimum_due, b.due_at,
              COALESCE(p.paid, 0) AS paid,
              COALESCE(b.due_amount, 0) - COALESCE(p.paid, 0) AS outstanding
@@ -5499,6 +5633,7 @@ class Store {
         ) p ON p.card_id = c.id AND p.cycle_key = b.cycle_key
        WHERE COALESCE(c.last4, '') <> ''
          AND (b.id IS NOT NULL OR COALESCE(p.paid, 0) > 0
+              OR c.total_limit IS NOT NULL OR c.outstanding IS NOT NULL
               OR EXISTS (
                   SELECT 1 FROM card_payments p3
                    WHERE p3.card_id = c.id AND ${_Live.childIsLive('p3')}
@@ -6185,6 +6320,50 @@ class Store {
     ''');
   }
 
+  /// Live messages scanned for coupon codes by the Offers screen. Offers can
+  /// hide in any category (a bank's transaction promo, a spam SMS, a personal
+  /// referral), so the scan is not limited to the classifier's promotion folder;
+  /// the coupon parser rejects OTPs and messages without a code.
+  Future<List<Map<String, Object?>>> offerMessages({int limit = 800}) async {
+    return _db.rawQuery('''
+      SELECT id, sender, body, received_at, category
+        FROM messages
+       WHERE deleted = 0 AND blocked = 0
+       ORDER BY received_at DESC, id DESC
+       LIMIT ?
+    ''', <Object?>[limit]);
+  }
+
+  /// Investment orders joined to their source message, newest first.
+  Future<List<Map<String, Object?>>> investmentOrders({int? sinceMs}) async {
+    final List<Object?> args = <Object?>[];
+    String where = _Live.whereOn('m');
+    if (sinceMs != null) {
+      where += ' AND i.created_at >= ?';
+      args.add(sinceMs);
+    }
+    return _db.rawQuery('''
+      SELECT i.id, i.message_id, i.name, i.kind, i.action, i.amount,
+             i.units, i.nav, i.created_at, m.received_at, m.sender
+        FROM investments i
+        JOIN messages m ON m.id = i.message_id
+       WHERE $where
+       ORDER BY m.received_at DESC, i.id DESC
+    ''', args);
+  }
+
+  /// Total invested (buy orders only) since [sinceMs].
+  Future<double> investedSince(int sinceMs) async {
+    final List<Map<String, Object?>> rows = await _db.rawQuery('''
+      SELECT COALESCE(SUM(i.amount), 0) AS total
+        FROM investments i
+        JOIN messages m ON m.id = i.message_id
+       WHERE ${_Live.whereOn('m')}
+         AND i.action = 'buy' AND i.created_at >= ?
+    ''', <Object?>[sinceMs]);
+    return ((rows.first['total'] as num?) ?? 0).toDouble();
+  }
+
   /// Mark a parcel delivered by hand, for when the courier's last SMS never
   /// arrives. Resolves its reminder in the same breath.
   Future<void> setDeliveryDelivered(int id) async {
@@ -6195,6 +6374,17 @@ class Store {
       whereArgs: <Object?>[id],
     );
     await resolveDeliveredParcels();
+  }
+
+  /// Hide a false-positive or finished parcel card without deleting its source
+  /// SMS. Reversible so a mis-tap is never permanent.
+  Future<void> setDeliveryDismissed(int id, {bool dismissed = true}) async {
+    await _db.update(
+      'deliveries',
+      <String, Object?>{'dismissed': dismissed ? 1 : 0},
+      where: 'id = ?',
+      whereArgs: <Object?>[id],
+    );
   }
 
   Future<void> markCodeUsed(int id) async {
@@ -6699,6 +6889,288 @@ class Store {
     );
   }
 
+  /// Pin or unpin one conversation. Pinned threads get a compact strip at the
+  /// top of the inbox so a bank or a person can stay one tap away without
+  /// changing the newest-first message order.
+  Future<void> setThreadPinned(int threadId, bool pinned) async {
+    await _db.update(
+      'threads',
+      <String, Object?>{'pinned': pinned ? 1 : 0},
+      where: 'id = ?',
+      whereArgs: <Object?>[threadId],
+    );
+  }
+
+  /// A custom name for a conversation; null restores contact/address naming.
+  Future<void> setThreadDisplayName(int threadId, String? name) async {
+    final String trimmed = (name ?? '').trim();
+    await _db.update(
+      'threads',
+      <String, Object?>{'display_name': trimmed.isEmpty ? null : trimmed},
+      where: 'id = ?',
+      whereArgs: <Object?>[threadId],
+    );
+  }
+
+  /// Pinned conversations, newest activity first, with unread count and preview.
+  Future<List<Map<String, Object?>>> pinnedThreads() async {
+    return _db.rawQuery('''
+      SELECT t.id, t.address, t.name, t.display_name, t.last_at, t.category,
+             (SELECT COUNT(*) FROM messages m
+               WHERE m.thread_id = t.id AND m.deleted = 0 AND m.blocked = 0
+                 AND m.read = 0) AS unread,
+             (SELECT m.body FROM messages m
+               WHERE m.thread_id = t.id AND m.deleted = 0
+               ORDER BY m.received_at DESC, m.id DESC LIMIT 1) AS preview
+        FROM threads t
+       WHERE t.pinned = 1 AND t.blocked = 0
+       ORDER BY t.last_at DESC, t.id DESC
+    ''');
+  }
+
+  /// Thread metadata for one conversation (used by the thread screen header).
+  Future<Map<String, Object?>?> threadInfo(int threadId) async {
+    final List<Map<String, Object?>> rows = await _db.query(
+      'threads',
+      columns: <String>['id', 'address', 'name', 'display_name', 'pinned', 'muted',
+        'archived', 'blocked', 'category', 'last_at'],
+      where: 'id = ?',
+      whereArgs: <Object?>[threadId],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.first;
+  }
+
+  Future<void> markThreadRead(int threadId, {bool read = true}) async {
+    await _db.update(
+      'messages',
+      <String, Object?>{'read': read ? 1 : 0},
+      where: 'thread_id = ? AND deleted = 0',
+      whereArgs: <Object?>[threadId],
+    );
+  }
+
+  /// Bulk category move for selected messages (does not teach a sender rule).
+  Future<int> setMessagesCategory(Iterable<int> ids, String category) async {
+    final List<int> list = ids.toList();
+    if (list.isEmpty) return 0;
+    int touched = 0;
+    await _db.transaction((sql.Transaction txn) async {
+      for (int i = 0; i < list.length; i += _idChunk) {
+        final List<int> part = list.sublist(
+          i,
+          i + _idChunk > list.length ? list.length : i + _idChunk,
+        );
+        touched += await txn.rawUpdate(
+          'UPDATE messages SET category = ?, confidence = 1.0 '
+          'WHERE id IN (${_placeholders(part.length)})',
+          <Object?>[category, ...part],
+        );
+      }
+    });
+    return touched;
+  }
+
+  /// Hide every live message in a conversation (local only; provider untouched).
+  /// Returns the ids hidden so the caller can offer an exact Undo.
+  Future<List<int>> hideThread(int threadId) async {
+    final List<Map<String, Object?>> rows = await _db.query(
+      'messages',
+      columns: <String>['id'],
+      where: 'thread_id = ? AND deleted = 0',
+      whereArgs: <Object?>[threadId],
+    );
+    final List<int> ids = <int>[
+      for (final Map<String, Object?> r in rows) (r['id']! as num).toInt(),
+    ];
+    if (ids.isEmpty) return ids;
+    await _db.transaction((sql.Transaction txn) async {
+      for (int i = 0; i < ids.length; i += _idChunk) {
+        final List<int> part = ids.sublist(
+          i,
+          i + _idChunk > ids.length ? ids.length : i + _idChunk,
+        );
+        await txn.rawUpdate(
+          'UPDATE messages SET deleted = 1 WHERE id IN (${_placeholders(part.length)})',
+          <Object?>[...part],
+        );
+      }
+    });
+    return ids;
+  }
+
+  Future<void> restoreMessages(Iterable<int> ids) async {
+    final List<int> list = ids.toList();
+    if (list.isEmpty) return;
+    await _db.transaction((sql.Transaction txn) async {
+      for (int i = 0; i < list.length; i += _idChunk) {
+        final List<int> part = list.sublist(
+          i,
+          i + _idChunk > list.length ? list.length : i + _idChunk,
+        );
+        await txn.rawUpdate(
+          'UPDATE messages SET deleted = 0 WHERE id IN (${_placeholders(part.length)})',
+          <Object?>[...part],
+        );
+      }
+    });
+  }
+
+  /// Count of blocked messages that are still live in the local database.
+  Future<int> blockedMessageCount() async {
+    final List<Map<String, Object?>> rows = await _db.rawQuery(
+      'SELECT COUNT(*) AS n FROM messages WHERE deleted = 0 AND blocked = 1',
+    );
+    return (rows.first['n'] as int?) ?? 0;
+  }
+
+  /// Live messages whose only extracted code has already expired and arrived
+  /// before [olderThanMs]. Used by the opt-in local cleanup assistant.
+  Future<List<int>> oldOtpMessageIds({
+    required int olderThanMs,
+    required int nowMs,
+  }) async {
+    final List<Map<String, Object?>> rows = await _db.rawQuery('''
+      SELECT DISTINCT m.id FROM messages m
+       WHERE m.deleted = 0 AND m.blocked = 0
+         AND m.received_at < ?
+         AND EXISTS (SELECT 1 FROM codes c WHERE c.message_id = m.id
+                       AND c.expires_at IS NOT NULL AND c.expires_at < ?)
+         AND NOT EXISTS (SELECT 1 FROM codes c2 WHERE c2.message_id = m.id
+                           AND c2.expires_at IS NOT NULL AND c2.expires_at >= ?)
+       ORDER BY m.received_at DESC
+    ''', <Object?>[olderThanMs, nowMs, nowMs]);
+    return <int>[
+      for (final Map<String, Object?> r in rows) (r['id']! as num).toInt(),
+    ];
+  }
+
+  Future<List<int>> oldPromotionMessageIds({required int olderThanMs}) async {
+    final List<Map<String, Object?>> rows = await _db.query(
+      'messages',
+      columns: <String>['id'],
+      where: "deleted = 0 AND blocked = 0 AND category = 'promotion' AND received_at < ?",
+      whereArgs: <Object?>[olderThanMs],
+      orderBy: 'received_at DESC',
+    );
+    return <int>[
+      for (final Map<String, Object?> r in rows) (r['id']! as num).toInt(),
+    ];
+  }
+
+  Future<List<int>> blockedMessageIds() async {
+    final List<Map<String, Object?>> rows = await _db.query(
+      'messages',
+      columns: <String>['id'],
+      where: 'deleted = 0 AND blocked = 1',
+      orderBy: 'received_at DESC',
+    );
+    return <int>[
+      for (final Map<String, Object?> r in rows) (r['id']! as num).toInt(),
+    ];
+  }
+
+  Future<int> hiddenMessageCount() async {
+    final List<Map<String, Object?>> rows = await _db.rawQuery(
+      'SELECT COUNT(*) AS n FROM messages WHERE deleted = 1',
+    );
+    return (rows.first['n'] as int?) ?? 0;
+  }
+
+  // -------------------------------------------------------------------------
+  // quick replies and scheduled SMS
+  // -------------------------------------------------------------------------
+
+  static const List<String> kDefaultQuickReplies = <String>[
+    'In a meeting, will call you later.',
+    'On my way',
+    'Please call me later',
+    "What's up",
+    'Thank you',
+  ];
+
+  static const String kQuickRepliesKey = 'quick_replies';
+
+  Future<List<String>> quickReplies() async {
+    final String? raw = await getSetting(kQuickRepliesKey);
+    if (raw == null || raw.trim().isEmpty) {
+      return List<String>.from(kDefaultQuickReplies);
+    }
+    try {
+      final dynamic decoded = jsonDecode(raw);
+      if (decoded is List) {
+        final List<String> out = <String>[
+          for (final dynamic item in decoded)
+            if (item is String && item.trim().isNotEmpty) item.trim(),
+        ];
+        if (out.isNotEmpty) return out;
+      }
+    } catch (_) {
+      // A damaged preference falls back to the shipped list instead of breaking
+      // the composer; saving any edit rewrites it.
+    }
+    return List<String>.from(kDefaultQuickReplies);
+  }
+
+  Future<void> setQuickReplies(List<String> replies) async {
+    final List<String> clean = <String>[
+      for (final String r in replies)
+        if (r.trim().isNotEmpty) r.trim(),
+    ];
+    await setSetting(kQuickRepliesKey, jsonEncode(clean));
+  }
+
+  Future<int> addScheduledSms({
+    required String to,
+    required String body,
+    required int sendAt,
+    int? subscriptionId,
+  }) async {
+    return _db.insert('scheduled_sms', <String, Object?>{
+      'to_address': to.trim(),
+      'body': body,
+      'send_at': sendAt,
+      'subscription_id': subscriptionId,
+      'status': 'pending',
+      'created_at': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+
+  Future<List<Map<String, Object?>>> scheduledSms({bool pendingOnly = true}) async {
+    return _db.query(
+      'scheduled_sms',
+      where: pendingOnly ? "status = 'pending'" : null,
+      orderBy: 'send_at ASC, id ASC',
+    );
+  }
+
+  Future<void> cancelScheduledSms(int id) async {
+    await _db.update(
+      'scheduled_sms',
+      <String, Object?>{'status': 'cancelled'},
+      where: 'id = ?',
+      whereArgs: <Object?>[id],
+    );
+  }
+
+  Future<void> updateScheduledSmsStatus(
+    int id,
+    String status, {
+    int? sentAt,
+    String? error,
+  }) async {
+    await _db.update(
+      'scheduled_sms',
+      <String, Object?>{
+        'status': status,
+        'sent_at': ?sentAt,
+        'error': ?error,
+      },
+      where: 'id = ?',
+      whereArgs: <Object?>[id],
+    );
+  }
+
   /// Remove only the seeded demo messages, leaving the user's own inbox alone.
   Future<int> removeDemoData() async {
     final List<Map<String, Object?>> rows = await _db.rawQuery(
@@ -6918,6 +7390,8 @@ class Store {
     'user_rules',
     'merchant_rules',
     'account_labels',
+    'scheduled_sms',
+    'investments',
   ];
 
   /// Settings worth carrying: preferences a person would notice losing, and
@@ -6926,7 +7400,16 @@ class Store {
   static const List<String> kBackupSettingKeys = <String>[
     'theme_mode',
     'notify_enabled',
+    'notify_otp',
+    'notify_reminders',
+    'notify_backup',
+    'notify_hide_content',
     'hide_numbers',
+    'message_signature',
+    'quick_replies',
+    'default_sim_subscription_id',
+    'time_24h',
+    'font_scale',
   ];
 
   /// Everything a backup file carries, as plain JSON-safe maps.
@@ -7055,6 +7538,7 @@ class Store {
         'transactions',
         'reminders',
         'deliveries',
+        'investments',
       ]) {
         for (final Map<String, Object?> row in _rowsOf(tables, table)) {
           final int? newMessageId =
@@ -7133,6 +7617,23 @@ class Store {
           await txn.insert(table, values);
           inserted[table] = inserted[table]! + 1;
         }
+      }
+
+      for (final Map<String, Object?> row in _rowsOf(tables, 'scheduled_sms')) {
+        final String toAddr = '${row['to_address'] ?? ''}'.trim();
+        final String smsBody = '${row['body'] ?? ''}';
+        final int sendAt = ((row['send_at'] as num?) ?? 0).toInt();
+        if (toAddr.isEmpty || smsBody.isEmpty || sendAt <= 0) continue;
+        final List<Map<String, Object?>> found = await txn.query(
+          'scheduled_sms',
+          columns: <String>['id'],
+          where: 'to_address = ? AND body = ? AND send_at = ?',
+          whereArgs: <Object?>[toAddr, smsBody, sendAt],
+          limit: 1,
+        );
+        if (found.isNotEmpty) continue;
+        await txn.insert('scheduled_sms', _withoutId(row));
+        inserted['scheduled_sms'] = inserted['scheduled_sms']! + 1;
       }
 
       for (final Map<String, Object?> row in _rowsOf(tables, 'user_rules')) {
@@ -7533,6 +8034,7 @@ class _Filter {
     this.starred,
     this.search,
     this.archivedOnly = false,
+    this.blockedOnly = false,
     this.sinceMs,
     this.untilMs,
     this.minAmount,
@@ -7547,6 +8049,7 @@ class _Filter {
   final int? untilMs;
   final double? minAmount;
   final double? maxAmount;
+  final bool blockedOnly;
 
   /// True only for the Archived pill.
   ///
@@ -7583,14 +8086,14 @@ class _Filter {
   String where(String alias) {
     final List<String> clauses = <String>[
       '$alias.deleted = 0',
-      '$alias.blocked = 0',
+      blockedOnly ? '$alias.blocked = 1' : '$alias.blocked = 0',
     ];
     // Archived is a thread flag, so the condition has to reach `threads` through
     // the message's own thread_id rather than through the caller's join: the
     // count query has no join at all, and the two must agree about the same list.
     final String archived =
         'EXISTS (SELECT 1 FROM threads __arch WHERE __arch.id = $alias.thread_id AND __arch.archived = 1)';
-    clauses.add(archivedOnly ? archived : 'NOT $archived');
+    if (!blockedOnly) clauses.add(archivedOnly ? archived : 'NOT $archived');
     if (category != null && category != 'all') {
       clauses.add('$alias.category = ?');
     }

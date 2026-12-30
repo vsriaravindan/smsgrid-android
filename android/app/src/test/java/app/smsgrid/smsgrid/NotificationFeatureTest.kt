@@ -98,6 +98,6 @@ class NotificationFeatureTest {
         val nm = context.getSystemService(NotificationManager::class.java)
         val posted = RobolectricShadows.single(nm)
         val titles = posted.actions.map { it.title.toString() }
-        assertEquals(listOf("Copy code", "Mark as read"), titles)
+        assertEquals(listOf("Copy code", "Reply", "Mark as read"), titles)
     }
 }

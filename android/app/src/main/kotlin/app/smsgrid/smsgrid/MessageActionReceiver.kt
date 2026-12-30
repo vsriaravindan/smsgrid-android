@@ -31,7 +31,9 @@ class MessageActionReceiver : BroadcastReceiver() {
             ACTION_MARK_READ -> {
                 val marked = markRead(context, sender)
                 try {
-                    context.getSystemService(NotificationManager::class.java)?.cancel(notificationId)
+                    val manager = context.getSystemService(NotificationManager::class.java)
+                    manager?.cancel(notificationId)
+                    manager?.cancel(Notifier.otpConversationId(sender))
                 } catch (_: Exception) {
                 }
                 Notifier.clearThreadHistory(context, sender)
@@ -44,7 +46,13 @@ class MessageActionReceiver : BroadcastReceiver() {
                     }
                 }
             }
-            ACTION_DISMISSED -> Notifier.clearThreadHistory(context, sender)
+            ACTION_DISMISSED -> {
+                try {
+                    context.getSystemService(NotificationManager::class.java)?.cancel(notificationId)
+                } catch (_: Exception) {
+                }
+                Notifier.clearThreadHistory(context, sender)
+            }
         }
     }
 

@@ -26,6 +26,7 @@ class BootReceiver : BroadcastReceiver() {
             -> {
                 ReminderScheduler.rearm(context)
                 BackupReminder.rearm(context)
+                ScheduledSmsScheduler.rearm(context)
             }
         }
     }

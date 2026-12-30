@@ -37,6 +37,9 @@
     </queries>
     <uses-permission android:name="android.permission.SEND_SMS"/>
     <uses-permission android:name="android.permission.WRITE_SMS"/>
+    <!-- SIM picker for dual-SIM sending asks for this only when the owner taps
+         the SIM chip in Compose; no call logs, numbers or phone state are read. -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- Reminder alarms. SCHEDULE_EXACT_ALARM can be revoked by the user on
          Android 12+; ReminderScheduler falls back to an inexact alarm rather
@@ -73,6 +76,13 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+
+            <!-- Share text from any app straight into the composer. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
             </intent-filter>
 
             <!-- 1 of 3 for the default-SMS-app role: the compose activity.
@@ -160,8 +170,29 @@
             android:exported="false"/>
 
         <receiver
+            android:name=".MessageActionReceiver"
+            android:exported="false"/>
+
+        <receiver
+            android:name=".ReplyReceiver"
+            android:exported="false"/>
+
+        <receiver
+            android:name=".SmsStatusReceiver"
+            android:exported="false"/>
+
+        <receiver
+            android:name=".ScheduledSmsReceiver"
+            android:exported="false"/>
+
+        <receiver
             android:name=".BackupReminderReceiver"
             android:exported="false"/>
+
+        <!-- Launcher long-press shortcuts: New message, Active reminders, Latest conversation. -->
+        <meta-data
+            android:name="android.app.shortcuts"
+            android:resource="@xml/shortcuts"/>
 
         <receiver
             android:name=".OtpWidgetProvider"

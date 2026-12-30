@@ -490,6 +490,68 @@ PaymentNotice? paymentOf(String body, {required int nowMs}) {
   return PaymentNotice(card: card, amount: amount, source: source);
 }
 
+/// Limit/outstanding figures a card SMS prints beside the spend or statement.
+///
+/// `availableLimitOf` in money.dart returns the remaining limit (Avl Limit);
+/// this is the card's total limit and the outstanding balance, kept separately
+/// so the Cards screen can show utilisation without confusing "₹1,16,000 left"
+/// for the card's credit limit.
+class CardLimits {
+  const CardLimits({required this.card, this.totalLimit, this.outstanding});
+
+  final CardId card;
+  final double? totalLimit;
+  final double? outstanding;
+
+  bool get isEmpty => totalLimit == null && outstanding == null;
+}
+
+final RegExp _numberToken = RegExp(
+  r'(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)(?:\s*(k|l|lac|lakh|cr))?',
+  caseSensitive: false,
+);
+final RegExp _limitKeyword = RegExp(r'\b(?:total|credit)\s+limit\b', caseSensitive: false);
+final RegExp _outstandingKeyword = RegExp(
+  r'\boutstanding(?:\s+(?:amount|amt|balance|bal))?\b',
+  caseSensitive: false,
+);
+
+double? _amountNear(String body, RegExp keyword, {required Set<String> excludeBefore}) {
+  for (final RegExpMatch m in keyword.allMatches(body)) {
+    final String before = body
+        .substring(m.start >= 22 ? m.start - 22 : 0, m.start)
+        .toLowerCase();
+    if (excludeBefore.any(before.contains)) continue;
+    final String after = body.substring(
+      m.end,
+      m.end + 32 > body.length ? body.length : m.end + 32,
+    );
+    final RegExpMatch? num = _numberToken.firstMatch(after);
+    if (num == null) continue;
+    final double? value = _expand(num.group(1)! + (num.group(2) ?? ''));
+    if (value != null && value > 0) return value;
+  }
+  return null;
+}
+
+CardLimits? limitsOf(String body) {
+  if (body.isEmpty) return null;
+  final CardId? card = cardOf(body);
+  if (card == null) return null;
+  final double? total = _amountNear(
+    body,
+    _limitKeyword,
+    excludeBefore: const <String>{'avail', 'available', 'avbl'},
+  );
+  final double? outstanding = _amountNear(
+    body,
+    _outstandingKeyword,
+    excludeBefore: const <String>{'total amount due'},
+  );
+  if (total == null && outstanding == null) return null;
+  return CardLimits(card: card, totalLimit: total, outstanding: outstanding);
+}
+
 /// The cycle key ("2026-12") a moment belongs to.
 ///
 /// Bills are keyed by the month their *due date* falls in. A repayment used to be

@@ -67,7 +67,7 @@ object BackupReminder {
 
 class BackupReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (!Notifier.enabled(context)) return
+        if (!Notifier.enabled(context) || !NotificationPolicy.backupEnabled(context)) return
         val now = System.currentTimeMillis()
         val at = BackupReminder.stored(context)
         // The alarm fired: clear its timestamp so a reboot does not fire it again.
@@ -97,6 +97,7 @@ class BackupReminderReceiver : BroadcastReceiver() {
             .setAutoCancel(true)
             .setContentIntent(open)
             .setWhen(now)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
         try {
             manager.notify(990017, builder.build())
         } catch (_: SecurityException) {

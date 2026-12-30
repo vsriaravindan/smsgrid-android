@@ -11,15 +11,21 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:permission_handler/permission_handler.dart' show openAppSettings;
 
 import '../app_state.dart';
 import '../core/role_outcome.dart';
 import '../core/rules.dart' as core;
 import '../data/sms_bridge.dart';
+import 'about_screen.dart';
+import 'backup_screen.dart';
+import 'cleanup_screen.dart';
 import 'design.dart';
 import 'format.dart';
 import 'messages_export_screen.dart';
-import 'backup_screen.dart';
+import 'offers_screen.dart';
+import 'quick_replies_screen.dart';
+import 'scheduled_sms_screen.dart';
 import 'senders_screen.dart';
 import 'shell.dart';
 
@@ -61,6 +67,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   final TextEditingController _pattern = TextEditingController();
   final TextEditingController _weight = TextEditingController(text: '9');
+  final TextEditingController _signature = TextEditingController();
   final TextEditingController _testSender = TextEditingController(text: 'VM-HDFCBANK');
   final TextEditingController _testBody = TextEditingController(
     text: 'Rs 1,250.00 debited from A/c XX4321. Avl Bal INR 12,345.67.',
@@ -84,14 +91,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// The next three armed alarms, and whether they may be exact.
   List<Map<String, Object?>> _alarms = <Map<String, Object?>>[];
   bool? _exactAlarms;
+  bool? _batteryExempt;
 
   @override
   void initState() {
     super.initState();
+    _signature.text = widget.state.messageSignature;
     _loadRules();
     _loadVersion();
     _loadBlockedCount();
     _loadAlarms();
+    _loadBattery();
+  }
+
+  Future<void> _loadBattery() async {
+    final bool? exempt = await widget.state.bridge.isIgnoringBatteryOptimizations();
+    if (!mounted) return;
+    setState(() => _batteryExempt = exempt);
+  }
+
+  Future<void> _open(Widget screen) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (BuildContext _) => screen),
+    );
+    if (!mounted) return;
+    setState(() {});
+    await _loadBattery();
   }
 
   Future<void> _loadBlockedCount() async {
@@ -228,6 +253,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void dispose() {
     _pattern.dispose();
     _weight.dispose();
+    _signature.dispose();
     _testSender.dispose();
     _testBody.dispose();
     super.dispose();
@@ -316,6 +342,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               ),
                             ),
                         ],
+                      ),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text('Text size',
+                                style: Typo.body(skin.textDim, size: 12.5)),
+                          ),
+                          for (final (double scale, String label) in <(double, String)>[
+                            (0.9, 'Small'),
+                            (1.0, 'Default'),
+                            (1.15, 'Large'),
+                          ])
+                            Padding(
+                              padding: const EdgeInsets.only(left: 6),
+                              child: FilterPill(
+                                label: label,
+                                selected: (state.fontScale - scale).abs() < 0.03,
+                                onTap: () => state.setFontScale(scale),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        value: state.use24Hour,
+                        onChanged: state.setUse24Hour,
+                        activeTrackColor: skin.accent,
+                        title: Text('24-hour time',
+                            style: Typo.body(skin.text, size: 12.5)),
+                        subtitle: Text(
+                          'Show 21:50 instead of 9:50 PM across the app.',
+                          style: Typo.body(skin.textFaint, size: 11),
+                        ),
                       ),
                     ],
                   ),
@@ -572,6 +634,105 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
                 const SizedBox(height: 18),
                 const SectionHeader(
+                  title: 'Sending',
+                  caption: 'Signature, quick replies and messages queued for later.',
+                ),
+                Glass(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text('Message signature',
+                          style: Typo.body(skin.text, size: 13,
+                              weight: FontWeight.w500)),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: TextField(
+                              controller: _signature,
+                              maxLength: 80,
+                              style: Typo.body(skin.text, size: 13),
+                              decoration: const InputDecoration(
+                                hintText: 'e.g. — Sri',
+                                isDense: true,
+                                counterText: '',
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton(
+                            onPressed: () async {
+                              await state.setMessageSignature(_signature.text);
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Signature saved')),
+                              );
+                            },
+                            child: const Text('Save'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Appended to outgoing messages from Compose and reply boxes.',
+                        style: Typo.body(skin.textFaint, size: 11, height: 1.4),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Glass(
+                  padding: const EdgeInsets.all(4),
+                  child: Column(
+                    children: <Widget>[
+                      ListTile(
+                        onTap: () => _open(QuickRepliesScreen(state: state)),
+                        leading: Icon(Icons.quickreply_outlined,
+                            size: 18, color: skin.textDim),
+                        title: Text('Quick replies',
+                            style: Typo.body(skin.text, size: 13.5,
+                                weight: FontWeight.w500)),
+                        subtitle: Text(
+                          '${state.quickReplies.length} saved · offered in chats, Compose and notification replies.',
+                          style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                        ),
+                        trailing: Icon(Icons.chevron_right_rounded,
+                            size: 18, color: skin.textFaint),
+                      ),
+                      ListTile(
+                        onTap: () => _open(ScheduledSmsScreen(state: state)),
+                        leading: Icon(Icons.schedule_send_outlined,
+                            size: 18, color: skin.textDim),
+                        title: Text('Scheduled messages',
+                            style: Typo.body(skin.text, size: 13.5,
+                                weight: FontWeight.w500)),
+                        subtitle: Text(
+                          'Messages waiting to send later. Cancel one any time.',
+                          style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                        ),
+                        trailing: Icon(Icons.chevron_right_rounded,
+                            size: 18, color: skin.textFaint),
+                      ),
+                      ListTile(
+                        onTap: () => _open(OffersScreen(state: state)),
+                        leading: Icon(Icons.local_offer_outlined,
+                            size: 18, color: skin.textDim),
+                        title: Text('Offers & coupon codes',
+                            style: Typo.body(skin.text, size: 13.5,
+                                weight: FontWeight.w500)),
+                        subtitle: Text(
+                          'Coupon codes found in promotional SMS, parsed on this phone.',
+                          style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                        ),
+                        trailing: Icon(Icons.chevron_right_rounded,
+                            size: 18, color: skin.textFaint),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const SectionHeader(
                   title: 'Privacy',
                   caption: 'Keep balances out of sight until you prove it is you.',
                 ),
@@ -705,22 +866,96 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 const SizedBox(height: 18),
-                const SectionHeader(title: 'Reminders'),
+                const SectionHeader(
+                  title: 'Notifications',
+                  caption: 'Per-type switches, mirrored natively for closed-app alerts.',
+                ),
                 Glass(
                   padding: const EdgeInsets.all(4),
-                  child: SwitchListTile(
-                    value: state.notificationsEnabled,
-                    onChanged: (bool value) => state.setNotificationsEnabled(value),
-                    activeThumbColor: skin.dark ? const Color(0xFF04131A) : Colors.white,
-                    activeTrackColor: skin.accent,
-                    title: Text('Notify me about bills',
-                        style: Typo.body(skin.text, size: 13.5, weight: FontWeight.w500)),
-                    subtitle: Text(
-                      'A notification a day before each due date. Rescheduled after a reboot.',
-                      style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
-                    ),
+                  child: Column(
+                    children: <Widget>[
+                      SwitchListTile(
+                        value: state.notificationsEnabled,
+                        onChanged: (bool value) => state.setNotificationsEnabled(value),
+                        activeThumbColor: skin.dark ? const Color(0xFF04131A) : Colors.white,
+                        activeTrackColor: skin.accent,
+                        title: Text('Notifications',
+                            style: Typo.body(skin.text, size: 13.5, weight: FontWeight.w500)),
+                        subtitle: Text(
+                          'Master switch for every SMSGrid alert.',
+                          style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                        ),
+                      ),
+                      SwitchListTile(
+                        value: state.otpNotificationsEnabled,
+                        onChanged: state.notificationsEnabled
+                            ? (bool v) => state.setOtpNotificationsEnabled(v)
+                            : null,
+                        activeThumbColor: skin.dark ? const Color(0xFF04131A) : Colors.white,
+                        activeTrackColor: skin.accent,
+                        title: Text('One-time codes',
+                            style: Typo.body(skin.text, size: 13.5, weight: FontWeight.w500)),
+                        subtitle: Text(
+                          'Code card with Copy code and the real expiry.',
+                          style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                        ),
+                      ),
+                      SwitchListTile(
+                        value: state.reminderNotificationsEnabled,
+                        onChanged: state.notificationsEnabled
+                            ? (bool v) => state.setReminderNotificationsEnabled(v)
+                            : null,
+                        activeThumbColor: skin.dark ? const Color(0xFF04131A) : Colors.white,
+                        activeTrackColor: skin.accent,
+                        title: Text('Bill & trip reminders',
+                            style: Typo.body(skin.text, size: 13.5, weight: FontWeight.w500)),
+                        subtitle: Text(
+                          'Alarms for bills, tickets, parcels and custom reminders.',
+                          style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                        ),
+                      ),
+                      SwitchListTile(
+                        value: state.backupNotificationsEnabled,
+                        onChanged: state.notificationsEnabled
+                            ? (bool v) => state.setBackupNotificationsEnabled(v)
+                            : null,
+                        activeThumbColor: skin.dark ? const Color(0xFF04131A) : Colors.white,
+                        activeTrackColor: skin.accent,
+                        title: Text('Backup reminder',
+                            style: Typo.body(skin.text, size: 13.5, weight: FontWeight.w500)),
+                        subtitle: Text(
+                          'A nudge after two weeks without an encrypted backup.',
+                          style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                        ),
+                      ),
+                      SwitchListTile(
+                        value: state.hideNotificationContent,
+                        onChanged: state.setHideNotificationContent,
+                        activeThumbColor: skin.dark ? const Color(0xFF04131A) : Colors.white,
+                        activeTrackColor: skin.accent,
+                        title: Text('Hide content on lock screen',
+                            style: Typo.body(skin.text, size: 13.5, weight: FontWeight.w500)),
+                        subtitle: Text(
+                          'Notifications only say that something arrived; open SMSGrid to read it.',
+                          style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                        ),
+                      ),
+                      ListTile(
+                        leading: Icon(Icons.tune_rounded, size: 18, color: skin.textDim),
+                        title: Text('Android channel settings',
+                            style: Typo.body(skin.text, size: 13.5, weight: FontWeight.w500)),
+                        subtitle: Text('Ringtone, vibration and importance per channel.',
+                            style: Typo.body(skin.textFaint, size: 11.5, height: 1.4)),
+                        trailing: Icon(Icons.chevron_right_rounded,
+                            size: 18, color: skin.textFaint),
+                        onTap: () => state.bridge
+                            .openNotificationChannelSettings('smsgrid_messages'),
+                      ),
+                    ],
                   ),
                 ),
+                const SizedBox(height: 18),
+                const SectionHeader(title: 'Reminder alarms'),
                 const SizedBox(height: 10),
                 // The alarms list, so a reminder that will not ring is visible
                 // before it fails rather than after.
@@ -774,6 +1009,76 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           style: Typo.body(skin.warning, size: 10.5, height: 1.45),
                         ),
                       ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Glass(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Icon(Icons.battery_saver_outlined, size: 17, color: skin.textDim),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text('Reliable background delivery',
+                                style: Typo.body(skin.text, size: 12.5,
+                                    weight: FontWeight.w600)),
+                          ),
+                          Text(
+                            _batteryExempt == true
+                                ? 'Allowed'
+                                : _batteryExempt == false
+                                    ? 'Restricted'
+                                    : '—',
+                            style: Typo.body(
+                              _batteryExempt == true ? skin.positive : skin.warning,
+                              size: 10.5,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Reminders and incoming SMS arrive on time when Android is not '
+                        'freezing SMSGrid in the background. Allow battery optimisation '
+                        'and autostart if your phone offers it.',
+                        style: Typo.body(skin.textFaint, size: 11, height: 1.45),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () async {
+                                await state.bridge.requestIgnoreBatteryOptimization();
+                                await _loadBattery();
+                              },
+                              icon: const Icon(Icons.battery_charging_full_rounded, size: 15),
+                              label: const Text('Battery optimisation'),
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(0, 38),
+                                textStyle: const TextStyle(fontSize: 11.5),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: openAppSettings,
+                              icon: const Icon(Icons.settings_rounded, size: 15),
+                              label: const Text('Autostart & app info'),
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(0, 38),
+                                textStyle: const TextStyle(fontSize: 11.5),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ],
                   ),
                 ),
@@ -874,20 +1179,52 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 10),
                 Glass(
                   padding: const EdgeInsets.all(4),
-                  child: ListTile(
-                    onTap: _exportCsv,
-                    leading: Icon(Icons.table_view_rounded,
-                        size: 18, color: skin.textDim),
-                    title: Text('Export transactions as CSV',
-                        style: Typo.body(skin.text, size: 13.5,
-                            weight: FontWeight.w500)),
-                    subtitle: Text(
-                      'Every parsed movement with amount, category, account and '
-                      'source sender — opens in Excel or Sheets. No SMS bodies.',
-                      style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
-                    ),
-                    trailing: Icon(Icons.chevron_right_rounded,
-                        size: 18, color: skin.textFaint),
+                  child: Column(
+                    children: <Widget>[
+                      ListTile(
+                        onTap: () => _exportCsv,
+                        leading: Icon(Icons.table_view_rounded,
+                            size: 18, color: skin.textDim),
+                        title: Text('Export transactions as CSV',
+                            style: Typo.body(skin.text, size: 13.5,
+                                weight: FontWeight.w500)),
+                        subtitle: Text(
+                          'Every parsed movement with amount, category, account and '
+                          'source sender — opens in Excel or Sheets. No SMS bodies.',
+                          style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                        ),
+                        trailing: Icon(Icons.chevron_right_rounded,
+                            size: 18, color: skin.textFaint),
+                      ),
+                      ListTile(
+                        onTap: () => _open(CleanupScreen(state: state)),
+                        leading: Icon(Icons.cleaning_services_outlined,
+                            size: 18, color: skin.textDim),
+                        title: Text('Storage & cleanup',
+                            style: Typo.body(skin.text, size: 13.5,
+                                weight: FontWeight.w500)),
+                        subtitle: Text(
+                          'Hide old OTPs, old promotions or blocked messages locally, with Undo.',
+                          style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                        ),
+                        trailing: Icon(Icons.chevron_right_rounded,
+                            size: 18, color: skin.textFaint),
+                      ),
+                      ListTile(
+                        onTap: () => _open(const AboutScreen()),
+                        leading: Icon(Icons.info_outline_rounded,
+                            size: 18, color: skin.textDim),
+                        title: Text('About & privacy',
+                            style: Typo.body(skin.text, size: 13.5,
+                                weight: FontWeight.w500)),
+                        subtitle: Text(
+                          'Version, privacy promise, licences and source code.',
+                            style: Typo.body(skin.textFaint, size: 11.5, height: 1.4),
+                        ),
+                        trailing: Icon(Icons.chevron_right_rounded,
+                            size: 18, color: skin.textFaint),
+                      ),
+                    ],
                   ),
                 ),
                 const SizedBox(height: 18),

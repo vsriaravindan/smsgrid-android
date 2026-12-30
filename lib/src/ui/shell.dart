@@ -63,6 +63,7 @@ class _AppShellState extends State<AppShell> {
     // A notification tap that launched the app was captured before this shell
     // existed; open it now that there is a navigator to push onto.
     _maybeOpenPendingNotification();
+    _maybeOpenPendingShortcut();
   }
 
   @override
@@ -92,6 +93,40 @@ class _AppShellState extends State<AppShell> {
       });
     }
     _maybeOpenPendingNotification();
+    _maybeOpenPendingShortcut();
+  }
+
+  /// A launcher long-press shortcut: New message, Reminders, or the latest
+  /// conversation.
+  void _maybeOpenPendingShortcut() {
+    final String? shortcut = widget.state.pendingShortcut;
+    if (shortcut == null || !mounted || !widget.state.isReady) return;
+    widget.state.clearShortcutIntent();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      switch (shortcut) {
+        case 'new_message':
+          await _openCompose();
+        case 'reminders':
+          _select(2);
+        case 'latest':
+          try {
+            final List<Map<String, Object?>> rows =
+                await widget.state.store.messages(limit: 1);
+            if (!mounted || rows.isEmpty) return;
+            final String address = '${rows.first['sender'] ?? ''}'.trim();
+            if (address.isEmpty) return;
+            await Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => SenderThreadScreen(
+                  state: widget.state,
+                  address: address,
+                ),
+              ),
+            );
+          } catch (_) {}
+      }
+    });
   }
 
   /// Open the SMS a tapped notification announced — never just the inbox.

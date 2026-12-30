@@ -160,13 +160,14 @@ class _SmsGridAppState extends State<SmsGridApp> with WidgetsBindingObserver {
             skin: skin,
             child: Builder(
               builder: (BuildContext context) {
-                // Text scaling is respected up to a point: past 1.3 the dense
-                // list rows stop being legible rather than merely larger.
+                // Text scaling is respected up to a point: past 1.45 the dense
+                // list rows stop being legible rather than merely larger. The
+                // owner's in-app size choice multiplies the system scale.
                 final MediaQueryData mq = MediaQuery.of(context);
+                final double scale =
+                    (mq.textScaler.scale(1) * _state.fontScale).clamp(0.8, 1.55);
                 return MediaQuery(
-                  data: mq.copyWith(
-                    textScaler: mq.textScaler.clamp(minScaleFactor: 0.9, maxScaleFactor: 1.3),
-                  ),
+                  data: mq.copyWith(textScaler: TextScaler.linear(scale)),
                   child: _home(context),
                 );
               },

@@ -15,8 +15,11 @@ import 'package:flutter/services.dart' show MissingPluginException, rootBundle;
 import 'package:local_auth/local_auth.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'core/reminder_body.dart';
 import 'core/role_outcome.dart';
 import 'core/rules.dart';
+import 'core/sender_key.dart' show senderKey;
+import 'ui/format.dart' as ui_format;
 import 'data/notifications.dart';
 import 'data/sms_bridge.dart';
 import 'data/store.dart';
@@ -40,6 +43,18 @@ enum AppThemeMode { system, light, dark }
 
 const String _kThemeKey = 'theme_mode';
 const String _kNotifyKey = 'notify_enabled';
+const String _kNotifyOtpKey = 'notify_otp';
+const String _kNotifyRemindersKey = 'notify_reminders';
+const String _kNotifyBackupKey = 'notify_backup';
+const String _kNotifyHideContentKey = 'notify_hide_content';
+const String _kSignatureKey = 'message_signature';
+const String _kDefaultSimKey = 'default_sim_subscription_id';
+const String _kTime24Key = 'time_24h';
+const String _kFontScaleKey = 'font_scale';
+const String kAutoBackupEnabledKey = 'auto_backup_enabled';
+const String kAutoBackupLastKey = 'auto_backup_last_at';
+const String kAutoBackupPassKey = 'auto_backup_passphrase';
+const Duration kAutoBackupEvery = Duration(days: 7);
 const String _kFullSweepKey = 'last_full_sweep';
 
 /// Bumped whenever the shipped ruleset changes in a way that changes verdicts
@@ -264,6 +279,26 @@ class AppState extends ChangeNotifier {
 
   AppThemeMode themeMode = AppThemeMode.system;
   bool notificationsEnabled = true;
+  bool otpNotificationsEnabled = true;
+  bool reminderNotificationsEnabled = true;
+  bool backupNotificationsEnabled = true;
+  bool hideNotificationContent = false;
+
+  /// Outgoing SMS signature; empty means none is appended.
+  String messageSignature = '';
+  List<String> quickReplies = List<String>.from(Store.kDefaultQuickReplies);
+  static const List<String> defaultQuickReplies = Store.kDefaultQuickReplies;
+
+  /// Selected subscription id for outgoing SMS; null follows the system default.
+  int? defaultSimSubscriptionId;
+
+  /// 24-hour clock and in-app text scale.
+  bool use24Hour = false;
+  double fontScale = 1.0;
+
+  /// Opt-in automatic encrypted backup to Downloads/SMSGrid.
+  bool autoBackupEnabled = false;
+  int? autoBackupLastAt;
 
   /// When the owner last wrote an encrypted backup; null if never.
   int? lastBackupAt;
@@ -317,7 +352,7 @@ class AppState extends ChangeNotifier {
   /// [silent] marks the live codes as already announced without posting
   /// anything — the fresh-install and first-sweep case.
   Future<void> notifyLiveCodes({bool silent = false}) async {
-    if (!notificationsEnabled) return;
+    if (!notificationsEnabled || !otpNotificationsEnabled) return;
     final int now = DateTime.now().millisecondsSinceEpoch;
     final List<Map<String, Object?>> codes = await store.recentlyLiveCodes(nowMs: now);
     if (codes.isEmpty) return;
@@ -418,6 +453,9 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
     try {
       await _bridge.setNotificationsEnabled(notificationsEnabled);
+      await mirrorNotificationPolicy();
+      await syncScheduledSms();
+      unawaited(runAutoBackupIfDue());
     } catch (_) {}
     try {
       await refreshDefaultSmsApp();
@@ -433,6 +471,11 @@ class AppState extends ChangeNotifier {
   /// to sit between the splash and the inbox on every launch that followed an
   /// update; neither changes what the first frame shows.
   Future<void> _afterReady() async {
+    try {
+      await checkComposeIntent();
+      await checkNotificationOpen();
+      await checkShortcutIntent();
+    } catch (_) {}
     try {
       await checkBiometrics();
     } catch (_) {
@@ -466,6 +509,18 @@ class AppState extends ChangeNotifier {
       orElse: () => AppThemeMode.dark,
     );
     notificationsEnabled = prefs[_kNotifyKey] != 'false';
+    otpNotificationsEnabled = prefs[_kNotifyOtpKey] != 'false';
+    reminderNotificationsEnabled = prefs[_kNotifyRemindersKey] != 'false';
+    backupNotificationsEnabled = prefs[_kNotifyBackupKey] != 'false';
+    hideNotificationContent = prefs[_kNotifyHideContentKey] == 'true';
+    messageSignature = prefs[_kSignatureKey] ?? '';
+    defaultSimSubscriptionId = int.tryParse(prefs[_kDefaultSimKey] ?? '');
+    use24Hour = prefs[_kTime24Key] == 'true';
+    ui_format.use24HourFormat = use24Hour;
+    fontScale = double.tryParse(prefs[_kFontScaleKey] ?? '')?.clamp(0.85, 1.35) ?? 1.0;
+    autoBackupEnabled = prefs[kAutoBackupEnabledKey] == 'true';
+    autoBackupLastAt = int.tryParse(prefs[kAutoBackupLastKey] ?? '');
+    quickReplies = await store.quickReplies();
     lastBackupAt = int.tryParse(prefs[kLastBackupKey] ?? '');
     biometricLock = prefs[kBiometricKey] == '1';
     // A lock that cannot be satisfied would hide the balance forever, so it is
@@ -514,11 +569,189 @@ class AppState extends ChangeNotifier {
     // Copy it to native storage: the receiver posts message alerts with the app
     // closed, so it cannot read the Dart-side setting on its own.
     await _bridge.setNotificationsEnabled(enabled);
+    await mirrorNotificationPolicy();
     if (enabled) {
       await Permission.notification.request();
       await scheduleReminders();
     } else {
       await _notifications.cancelAll();
+    }
+  }
+
+  Future<void> setOtpNotificationsEnabled(bool enabled) async {
+    otpNotificationsEnabled = enabled;
+    await store.setSetting(_kNotifyOtpKey, enabled ? 'true' : 'false');
+    await mirrorNotificationPolicy();
+    notifyListeners();
+  }
+
+  Future<void> setReminderNotificationsEnabled(bool enabled) async {
+    reminderNotificationsEnabled = enabled;
+    await store.setSetting(_kNotifyRemindersKey, enabled ? 'true' : 'false');
+    await mirrorNotificationPolicy();
+    if (enabled) {
+      await scheduleReminders();
+    }
+    notifyListeners();
+  }
+
+  Future<void> setBackupNotificationsEnabled(bool enabled) async {
+    backupNotificationsEnabled = enabled;
+    await store.setSetting(_kNotifyBackupKey, enabled ? 'true' : 'false');
+    await mirrorNotificationPolicy();
+    notifyListeners();
+  }
+
+  Future<void> setHideNotificationContent(bool hide) async {
+    hideNotificationContent = hide;
+    await store.setSetting(_kNotifyHideContentKey, hide ? 'true' : 'false');
+    await mirrorNotificationPolicy();
+    notifyListeners();
+  }
+
+  Future<void> setMessageSignature(String value) async {
+    messageSignature = value.trim();
+    await store.setSetting(_kSignatureKey, messageSignature);
+    notifyListeners();
+  }
+
+  Future<void> setDefaultSimSubscriptionId(int? id) async {
+    defaultSimSubscriptionId = id;
+    if (id == null) {
+      await store.deleteSetting(_kDefaultSimKey);
+    } else {
+      await store.setSetting(_kDefaultSimKey, '$id');
+    }
+    notifyListeners();
+  }
+
+  Future<void> setUse24Hour(bool value) async {
+    use24Hour = value;
+    ui_format.use24HourFormat = value;
+    await store.setSetting(_kTime24Key, value ? 'true' : 'false');
+    notifyListeners();
+  }
+
+  Future<void> setFontScale(double value) async {
+    fontScale = value.clamp(0.85, 1.35);
+    await store.setSetting(_kFontScaleKey, '$fontScale');
+    notifyListeners();
+  }
+
+  Future<void> setQuickReplies(List<String> replies) async {
+    quickReplies = <String>[
+      for (final String r in replies)
+        if (r.trim().isNotEmpty) r.trim(),
+    ];
+    await store.setQuickReplies(quickReplies);
+    await _bridge.setQuickReplies(quickReplies);
+    notifyListeners();
+  }
+
+  /// Push every native-side notification policy in one place.
+  Future<void> mirrorNotificationPolicy() async {
+    final bool master = notificationsEnabled;
+    await _bridge.setNotificationPolicy(
+      messages: master,
+      otp: master && otpNotificationsEnabled,
+      reminders: master && reminderNotificationsEnabled,
+      backup: master && backupNotificationsEnabled,
+      hideContent: hideNotificationContent,
+    );
+    await _bridge.setQuickReplies(quickReplies);
+    await refreshSuppressedSenders();
+  }
+
+  /// Turn automatic weekly backups on (storing the passphrase in Android
+  /// Keystore) or off (deleting it).
+  Future<bool> setAutoBackup(bool enabled, {String? passphrase}) async {
+    if (enabled) {
+      final String pass = (passphrase ?? '').trim();
+      if (pass.length < 8) return false;
+      final bool stored = await _bridge.secureSet(kAutoBackupPassKey, pass);
+      if (!stored) return false;
+      autoBackupEnabled = true;
+      await store.setSetting(kAutoBackupEnabledKey, 'true');
+    } else {
+      autoBackupEnabled = false;
+      await store.setSetting(kAutoBackupEnabledKey, 'false');
+      await _bridge.secureDelete(kAutoBackupPassKey);
+    }
+    notifyListeners();
+    return true;
+  }
+
+  /// Run an encrypted backup into Downloads/SMSGrid when one is due. Called on
+  /// launch/resume; returns the saved path or null.
+  Future<String?> runAutoBackupIfDue({bool force = false}) async {
+    if (!isReady || !autoBackupEnabled) return null;
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    final int? last = autoBackupLastAt;
+    if (!force && last != null && now - last < kAutoBackupEvery.inMilliseconds) {
+      return null;
+    }
+    try {
+      final String? pass = await _bridge.secureGet(kAutoBackupPassKey);
+      if (pass == null || pass.length < 8) return null;
+      final Uint8List bytes = await store.exportBackup(pass);
+      final String name = Store.backupFileName();
+      final String? saved = await _bridge.saveAutoBackup(name, bytes);
+      if (saved == null) return null;
+      autoBackupLastAt = now;
+      await store.setSetting(kAutoBackupLastKey, '$now');
+      await recordBackupNow();
+      return saved;
+    } catch (_) {
+      // A failed automatic backup must never break launch; the two-week nudge
+      // and the Backup screen still tell the owner their last good copy.
+      return null;
+    }
+  }
+
+  /// Re-arm every pending scheduled SMS (after boot/resume or a restore).
+  Future<void> syncScheduledSms() async {
+    if (!isReady) return;
+    try {
+      final List<Map<String, Object?>> rows =
+          await store.scheduledSms(pendingOnly: true);
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      for (final Map<String, Object?> r in rows) {
+        final int? at = (r['send_at'] as num?)?.toInt();
+        if (at == null || at <= now) continue;
+        final int id = ((r['id'] as num?) ?? 0).toInt();
+        final String to = '${r['to_address'] ?? ''}';
+        final String body = '${r['body'] ?? ''}';
+        if (id <= 0 || to.isEmpty || body.isEmpty) continue;
+        await _bridge.scheduleSms(
+          id: id,
+          atMs: at,
+          to: to,
+          body: body,
+          subscriptionId: (r['subscription_id'] as num?)?.toInt(),
+        );
+      }
+    } catch (_) {}
+  }
+
+  /// Recompute the single place that decides which senders may not alert, and
+  /// mirror it natively. Called on boot and after any mute/block change.
+  Future<void> refreshSuppressedSenders() async {
+    if (!isReady) return;
+    try {
+      final List<Map<String, Object?>> rows = await store.sendersWithFlags();
+      final List<String> keys = <String>[];
+      for (final Map<String, Object?> row in rows) {
+        final bool muted = ((row['muted'] as num?) ?? 0).toInt() == 1;
+        final bool blocked = ((row['blocked'] as num?) ?? 0).toInt() == 1;
+        if (!muted && !blocked) continue;
+        final String address = '${row['address'] ?? ''}'.trim();
+        if (address.isEmpty) continue;
+        keys.add(senderKey(address));
+        keys.add(address);
+      }
+      await _bridge.setSuppressedSenders(keys.toSet().toList());
+    } catch (_) {
+      // Mirroring is best-effort; Dart still filters notifications it posts.
     }
   }
 
@@ -531,7 +764,7 @@ class AppState extends ChangeNotifier {
     final int now = DateTime.now().millisecondsSinceEpoch;
     lastBackupAt = now;
     await store.setSetting(kLastBackupKey, '$now');
-    if (notificationsEnabled) {
+    if (notificationsEnabled && backupNotificationsEnabled) {
       await _notifications.scheduleBackupReminder(
         now + const Duration(days: 14).inMilliseconds,
       );
@@ -906,6 +1139,21 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// A launcher shortcut waiting to be handled by the shell: `new_message`,
+  /// `reminders` or `latest`.
+  String? pendingShortcut;
+
+  Future<void> checkShortcutIntent() async {
+    final String? shortcut = await _bridge.consumeShortcutIntent();
+    if (shortcut == null || shortcut.isEmpty) return;
+    pendingShortcut = shortcut;
+    notifyListeners();
+  }
+
+  void clearShortcutIntent() {
+    pendingShortcut = null;
+  }
+
   /// Called by the shell once the message screen has been opened.
   void clearOpenIntent() {
     pendingOpen = null;
@@ -943,6 +1191,7 @@ class AppState extends ChangeNotifier {
     await _loadNotifiedCodes();
     await checkComposeIntent();
     await checkNotificationOpen();
+    await checkShortcutIntent();
     await refreshDefaultSmsApp();
     if (await Permission.sms.status.isGranted) {
       // Incremental only: a due full sweep is deferred so returning to the app
@@ -950,6 +1199,8 @@ class AppState extends ChangeNotifier {
       await syncInbox(allowFull: false);
     }
     await refreshCounts();
+    await syncScheduledSms();
+    unawaited(runAutoBackupIfDue());
     // Coming back to the foreground: reload kept-alive tabs silently. A
     // notification action taken while the app was in the background (Mark as
     // read, reminder Done/Snooze) changed SQLite without telling the paused UI.
@@ -977,13 +1228,14 @@ class AppState extends ChangeNotifier {
     required String to,
     required String body,
     int? at,
+    String? externalId,
   }) async {
     if (!isReady) throw StateError('Store and rules are not loaded');
     final String address = to.trim();
     final int receivedAt = at ?? DateTime.now().millisecondsSinceEpoch;
     final List<UserRule> rules = await store.userRules();
     await store.ingest(
-      externalId: 'local_sent_${DateTime.now().microsecondsSinceEpoch}',
+      externalId: externalId ?? 'local_sent_${DateTime.now().microsecondsSinceEpoch}',
       sender: address,
       body: body,
       receivedAt: receivedAt,
@@ -1400,10 +1652,13 @@ class AppState extends ChangeNotifier {
       <SmsRecord>[
         for (final DeviceSms sms in arrivals)
           SmsRecord(
-            externalId: 'sms_${sms.id}',
+            externalId: sms.direction == 'out'
+                ? sms.id
+                : 'sms_${sms.id}',
             sender: sms.address,
             body: sms.body,
             receivedAt: sms.date,
+            direction: sms.direction,
             read: sms.read,
             sim: sms.sim,
           ),
@@ -1445,7 +1700,7 @@ class AppState extends ChangeNotifier {
 
   /// Push the pending reminders to the platform alarm scheduler.
   Future<void> scheduleReminders() async {
-    if (!notificationsEnabled) return;
+    if (!notificationsEnabled || !reminderNotificationsEnabled) return;
     // A monthly reminder completed since the last pass spawns its next
     // occurrence here, so the new date is armed with the rest.
     final int spawned = await store.advanceRecurringReminders();
@@ -1467,7 +1722,10 @@ class AppState extends ChangeNotifier {
         id: (r['id'] as num).toInt(),
         atMs: at,
         title: title,
-        body: due == null ? 'SMSGrid reminder' : 'Due $due',
+        body: reminderNotificationBody(
+          r,
+          dueText: due == null ? '' : 'Due $due',
+        ),
       ));
     }
     await _notifications.sync(alarms);

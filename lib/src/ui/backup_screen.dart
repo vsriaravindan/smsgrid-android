@@ -12,9 +12,11 @@
 ///    the system picker, so the owner chooses — on-device, an SD card, or a cloud
 ///    folder through whatever provider they already trust. The app has no network
 ///    permission and never learns where the file went.
-///  * **It never stores the passphrase.** There is no reset, no hint and no key
-///    escrow; a forgotten passphrase means the file is gone. The screen says so in
-///    one sentence before the field is typed into, not after.
+///  * **It never stores the passphrase** for manual files. There is no reset, no
+///    hint and no key escrow for a manual backup; a forgotten passphrase means
+///    the file is gone. The optional automatic weekly backup additionally keeps
+///    its passphrase in Android Keystore so it can run unattended, and turning
+///    that option off deletes the stored copy.
 ///
 /// And one thing it does that the owner must understand before they tap:
 ///
@@ -36,6 +38,7 @@ import '../app_state.dart';
 import '../data/backup_codec.dart';
 import '../data/store.dart';
 import 'design.dart';
+import 'format.dart';
 import 'shell.dart';
 
 /// One way to move bytes to and from wherever the owner chose.
@@ -605,6 +608,73 @@ class _BackupScreenState extends State<BackupScreen> {
                         ),
                       ),
                     ],
+                    const SizedBox(height: 18),
+                    const SectionHeader(title: 'Automatic backup'),
+                    const SizedBox(height: 8),
+                    Glass(
+                      padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  widget.state.autoBackupEnabled
+                                      ? 'Weekly backup to Downloads/SMSGrid is on'
+                                      : 'Automatic weekly backup',
+                                  style: Typo.body(skin.text, size: 12.5,
+                                      weight: FontWeight.w600),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  widget.state.autoBackupLastAt != null
+                                      ? 'Last automatic backup: ${absoluteTime(widget.state.autoBackupLastAt!)}'
+                                      : 'Saves one encrypted file to Downloads/SMSGrid when the app opens, every 7 days. The passphrase is kept in Android Keystore and can be wiped here.',
+                                  style: Typo.body(skin.textFaint, size: 11, height: 1.4),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: widget.state.autoBackupEnabled,
+                            activeTrackColor: skin.accent,
+                            onChanged: _busy
+                                ? null
+                                : (bool value) async {
+                                    if (!value) {
+                                      await widget.state.setAutoBackup(false);
+                                      if (!mounted) return;
+                                      setState(() => _done = 'Automatic backup turned off. '
+                                          'The saved passphrase was deleted; existing files stay.');
+                                      return;
+                                    }
+                                    if (!_passOk || !_confirmOk) {
+                                      setState(() => _error =
+                                          'Enter and confirm a passphrase above first; '
+                                          'it unlocks the automatic backups too.');
+                                      return;
+                                    }
+                                    final bool ok = await widget.state
+                                        .setAutoBackup(true, passphrase: _pass.text);
+                                    if (!mounted) return;
+                                    setState(() {
+                                      _error = ok
+                                          ? null
+                                          : 'Could not store the passphrase in Android Keystore.';
+                                      _done = ok
+                                          ? 'Automatic weekly backup is on.'
+                                          : null;
+                                      if (ok) {
+                                        _pass.clear();
+                                        _confirm.clear();
+                                      }
+                                    });
+                                  },
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               ),

@@ -910,6 +910,33 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                                     skin: skin,
                                     colour: skin.positive,
                                   ),
+                                if (_row['total_limit'] != null)
+                                  _Meta(
+                                    label: 'total limit',
+                                    value: moneyMaybe(
+                                      ((_row['total_limit'] as num?) ?? 0).toDouble(),
+                                      hidden: hidden,
+                                    ),
+                                    skin: skin,
+                                  ),
+                                if (_row['card_outstanding'] != null)
+                                  _Meta(
+                                    label: 'card outstanding',
+                                    value: moneyMaybe(
+                                      ((_row['card_outstanding'] as num?) ?? 0).toDouble(),
+                                      hidden: hidden,
+                                    ),
+                                    skin: skin,
+                                  ),
+                                if (_row['total_limit'] != null &&
+                                    _row['card_outstanding'] != null &&
+                                    ((_row['total_limit'] as num?) ?? 0) > 0)
+                                  _Meta(
+                                    label: 'utilisation',
+                                    value:
+                                        '${((((_row['card_outstanding'] as num?) ?? 0) / ((_row['total_limit'] as num?) ?? 1)) * 100).clamp(0, 999).toStringAsFixed(0)}%',
+                                    skin: skin,
+                                  ),
                                 _Meta(
                                   label: 'bill',
                                   value: moneyMaybe(due, hidden: hidden),

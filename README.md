@@ -33,6 +33,51 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.28.0
+
+A large parity pass against Microsoft SMS Organizer, built offline-first:
+
+- **Notification fixes:** muted and blocked senders no longer alert (suppressed before
+  Dart runs), OTPs get their own channel with Copy / Mark read and the expiry the SMS
+  actually prints, and the notification settings are per-type (codes, reminders,
+  backup, lock-screen content privacy). Message cards now have an inline **Reply**
+  action with the owner's quick replies as choices; replies go through the shared
+  sender and are saved to Sent and the local conversation.
+- **Inbox:** Unread and Blocked filter pills, Mark all read menu, pinned conversations
+  strip, pin/rename/hide conversation, call and add/view contact, mark unread, bulk
+  move to category and bulk share. Threads have a Select mode (Copy/Share/Forward/
+  Star/Hide) while long-press copy still works. Message detail adds a metadata card
+  (time, SIM, direction, delivery status), Share/Forward/Add reminder/Mark unread.
+- **Compose:** message signature, quick-reply chips, dual-SIM picker (asks Phone
+  permission only when tapped), voice typing via the system recogniser, scheduled SMS
+  with alarms, draft persistence, share-to-SMSGrid (`ACTION_SEND` text) and delivery
+  reports (Sent / Delivered / Failed) shown in message detail.
+- **Reminders & Tracker:** custom reminder notes, Add reminder from any SMS (source
+  attached), richer notification bodies (amount, coach/seat, route, notes), parcel
+  details (item, COD, agent call, Track link, dismiss with Undo), share trip and open
+  PNR status in the browser while copying PNR.
+- **Money:** card total limit / outstanding / utilisation parsed from card SMS and
+  shown on card detail; investment orders (SIP, mutual fund, stock buy/redeem with
+  units/NAV) parsed and listed under Money → Money moved → Investments.
+- **New screens:** Offers & coupon codes (on-device from promotional SMS, category
+  filters, copy code, expiry, open link), Quick replies manager, Scheduled messages,
+  Storage & cleanup (opt-in local hide of old OTPs/promotions/blocked with Undo),
+  About & privacy, and an Investments view.
+- **Backup:** opt-in automatic weekly encrypted backup to `Downloads/SMSGrid` with the
+  passphrase held in Android Keystore (manual backups still never store it); restore
+  remains a manual file choice.
+- **Appearance & delivery health:** 24-hour time, in-app text size, battery-optimisation
+  status/request and autostart/app-info shortcuts, launcher shortcuts (New message,
+  Reminders, Latest chat), and Android channel settings link.
+- **Schema v21** adds conversation pinned/display names, parcel detail columns,
+  card limit columns, `scheduled_sms` and `investments`. Backups carry the new tables
+  and settings.
+
+Not included in 1.28.0: MMS, cloud/account sync, online-only features (web offers,
+live train/flight feeds, weather/cricket/exam cards, cloud translation — external
+browser links are used instead), and full UI localisation. The APK still ships with no
+`INTERNET` permission.
+
 ## What changed in 1.27.1
 
 - **Unread count moved up into the header caption; the counter banner is
@@ -715,7 +760,11 @@ remembered.
   from both cloud backup and device-to-device transfer.
 - **Permissions are asked where they are needed.** SMS (the inbox), notifications (reminders and
   alerts), and contacts — asked only when you open the recipient picker, used only to show a name
-  instead of a number. Contacts are never stored in the database. Fingerprint unlock is optional.
+  instead of a number. Contacts are never stored in the database. Fingerprint/device credential
+  unlock is optional. Phone permission (`READ_PHONE_STATE`) is requested only if you tap
+  **Choose SIM** in Compose to list your SIMs; it is never asked at launch. Turning on automatic
+  backup saves an encrypted `.sgrid` file to `Downloads/SMSGrid` and keeps its passphrase in
+  Android Keystore; turning it off wipes the stored passphrase.
 - **Sends only what you wrote.** No automatic reply, no scheduled send, no invented draft. A message
   you send is also written into the phone's Sent folder when SMSGrid is the default SMS app, because
   nobody else would keep a copy. "Hide" removes a message from SMSGrid's own database only.

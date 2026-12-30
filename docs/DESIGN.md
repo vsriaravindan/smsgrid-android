@@ -64,7 +64,7 @@ eight seconds, and `syncInbox` feeds `ingestMany` in batches of 100 records so e
 commits quickly and queued UI reads run between batches. The shell keeps visited tabs mounted
 (`IndexedStack`); screens reload silently when `dataVersion` changes.
 
-## 3. Schema (version 16)
+## 3. Schema (version 21)
 
 `kSchemaVersion` in `lib/src/data/store.dart`. **Bump it and add a `_applyVN` branch for every
 change.** `_create` builds the current shape by running v1 + each `_applyVN`, so a fresh install

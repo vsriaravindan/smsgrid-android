@@ -15,6 +15,7 @@ library;
 // `package:flutter/material.dart` is deprecated in favour of a successor package
 // newer than this app's dependency floor; migrating is a separate change.
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show MissingPluginException, PlatformException;
@@ -24,6 +25,7 @@ import '../app_state.dart';
 import '../data/sms_bridge.dart';
 import 'contact_picker_sheet.dart';
 import 'design.dart';
+import 'format.dart';
 import 'shell.dart';
 
 /// The characters a single GSM-7 SMS part carries.
@@ -57,6 +59,14 @@ String smsCountLabel(String body) {
 bool looksLikeRecipient(String to) =>
     to.replaceAll(RegExp(r'[^0-9]'), '').length >= 3;
 
+/// Append the owner's signature without duplicating one already typed in.
+String appendSignature(String body, String signature) {
+  final String sig = signature.trim();
+  if (sig.isEmpty) return body;
+  if (body.trimRight().endsWith(sig)) return body;
+  return '${body.trimRight()}\n\n$sig';
+}
+
 /// Send one SMS through the platform, asking for permission first, and record
 /// the sent message locally.
 ///
@@ -68,6 +78,7 @@ Future<String?> sendSmsNow({
   required AppState state,
   required String to,
   required String body,
+  int? subscriptionId,
 }) async {
   bool granted = false;
   try {
@@ -83,8 +94,16 @@ Future<String?> sendSmsNow({
     return 'SMS permission was not granted. '
         'Allow SMS in system settings to send.';
   }
+  final String outgoing = appendSignature(body, state.messageSignature);
+  final String localKey =
+      'local_sent_${DateTime.now().microsecondsSinceEpoch}';
   try {
-    await state.bridge.sendSms(to: to, body: body);
+    await state.bridge.sendSms(
+      to: to,
+      body: outgoing,
+      subscriptionId: subscriptionId ?? state.defaultSimSubscriptionId,
+      localKey: localKey,
+    );
   } on SmsSendException catch (error) {
     return error.message;
   } catch (error) {
@@ -93,7 +112,11 @@ Future<String?> sendSmsNow({
   // The SMS has gone out; a local-database hiccup must not make the owner think
   // it failed and send it again.
   try {
-    await state.recordSentMessage(to: to, body: body);
+    await state.recordSentMessage(
+      to: to,
+      body: outgoing,
+      externalId: localKey,
+    );
   } catch (_) {}
   return null;
 }
@@ -127,21 +150,170 @@ class _ComposeScreenState extends State<ComposeScreen> {
   String _namedAddress = '';
   String? _contactName;
   Timer? _nameDebounce;
+  Timer? _draftDebounce;
+
+  List<Map<String, Object?>> _sims = <Map<String, Object?>>[];
+  int? _subscriptionId;
+  DateTime? _scheduleAt;
+  bool _voiceBusy = false;
+
+  static const String _draftKey = 'compose_draft';
 
   @override
   void initState() {
     super.initState();
+    _subscriptionId = widget.state.defaultSimSubscriptionId;
     _to.addListener(_onRecipientChanged);
     _body.addListener(_onBodyChanged);
     // A `sms:` intent arrives with the number already filled in, so its name is
     // resolved once here rather than waiting for an edit that may never come.
     final String initial = _to.text.trim();
     if (looksLikeRecipient(initial)) unawaited(_resolveName(initial));
+    unawaited(_loadDraft());
+    unawaited(_loadSims());
+  }
+
+  Future<void> _loadSims() async {
+    final List<Map<String, Object?>> sims = await widget.state.bridge.listSims();
+    if (!mounted) return;
+    setState(() => _sims = sims);
+  }
+
+  Future<void> _chooseSimPermission() async {
+    final PermissionStatus status = await Permission.phone.request();
+    if (!mounted) return;
+    if (!status.isGranted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Phone permission is needed only to list your SIMs.')),
+      );
+      return;
+    }
+    await _loadSims();
+  }
+
+  Future<void> _loadDraft() async {
+    // A forward / sms: intent starts its own message; a draft is only for a
+    // blank Compose the owner closed earlier.
+    if (widget.initialTo.trim().isNotEmpty || widget.initialBody.trim().isNotEmpty) {
+      return;
+    }
+    try {
+      final String? raw = await widget.state.store.getSetting(_draftKey);
+      if (raw == null || raw.isEmpty) return;
+      final dynamic decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final String to = '${decoded['to'] ?? ''}';
+      final String body = '${decoded['body'] ?? ''}';
+      if (to.trim().isEmpty && body.trim().isEmpty) return;
+      if (!mounted) return;
+      _to.text = to;
+      _body.text = body;
+    } catch (_) {}
+  }
+
+  void _saveDraftSoon() {
+    _draftDebounce?.cancel();
+    _draftDebounce = Timer(const Duration(milliseconds: 350), () async {
+      try {
+        final String to = _to.text.trim();
+        final String body = _body.text;
+        if (to.isEmpty && body.trim().isEmpty) {
+          await widget.state.store.deleteSetting(_draftKey);
+        } else {
+          await widget.state.store.setSetting(
+            _draftKey,
+            jsonEncode(<String, String>{'to': to, 'body': body}),
+          );
+        }
+      } catch (_) {}
+    });
+  }
+
+  Future<void> _clearDraft() async {
+    _draftDebounce?.cancel();
+    try {
+      await widget.state.store.deleteSetting(_draftKey);
+    } catch (_) {}
+  }
+
+  Future<void> _voiceInput() async {
+    if (_voiceBusy) return;
+    setState(() => _voiceBusy = true);
+    final String? text = await widget.state.bridge.recognizeSpeech();
+    if (!mounted) return;
+    setState(() => _voiceBusy = false);
+    if (text == null || text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Voice typing was cancelled or unavailable')),
+      );
+      return;
+    }
+    final String current = _body.text;
+    final String next = current.trim().isEmpty
+        ? text.trim()
+        : '${current.trimRight()} ${text.trim()}';
+    _body.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+  }
+
+  Future<void> _pickSchedule() async {
+    final DateTime now = DateTime.now();
+    final DateTime initial = _scheduleAt != null && _scheduleAt!.isAfter(now)
+        ? _scheduleAt!
+        : now.add(const Duration(hours: 1));
+    final DateTime? date = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(now.year, now.month, now.day),
+      lastDate: now.add(const Duration(days: 365)),
+    );
+    if (date == null || !mounted) return;
+    final TimeOfDay? time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(initial),
+    );
+    if (time == null || !mounted) return;
+    final DateTime at =
+        DateTime(date.year, date.month, date.day, time.hour, time.minute);
+    if (!at.isAfter(DateTime.now())) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Choose a time in the future')),
+      );
+      return;
+    }
+    setState(() => _scheduleAt = at);
+  }
+
+  Future<void> _sendScheduled() async {
+    final String to = _to.text.trim();
+    final String? blocker = _blocker();
+    if (blocker != null || _scheduleAt == null) return;
+    final String outgoing = appendSignature(_body.text, widget.state.messageSignature);
+    final int atMs = _scheduleAt!.millisecondsSinceEpoch;
+    final int id = await widget.state.store.addScheduledSms(
+      to: to,
+      body: outgoing,
+      sendAt: atMs,
+      subscriptionId: _subscriptionId,
+    );
+    await widget.state.bridge.scheduleSms(
+      id: id,
+      atMs: atMs,
+      to: to,
+      body: outgoing,
+      subscriptionId: _subscriptionId,
+    );
+    await _clearDraft();
+    if (!mounted) return;
+    Navigator.of(context).pop(true);
   }
 
   @override
   void dispose() {
     _nameDebounce?.cancel();
+    _draftDebounce?.cancel();
     _to.removeListener(_onRecipientChanged);
     _body.removeListener(_onBodyChanged);
     _to.dispose();
@@ -169,10 +341,14 @@ class _ComposeScreenState extends State<ComposeScreen> {
       const Duration(milliseconds: 350),
       () => unawaited(_resolveName(to)),
     );
+    _saveDraftSoon();
   }
 
   /// Nothing to rebuild beyond the Send state and the character counter.
-  void _onBodyChanged() => setState(() {});
+  void _onBodyChanged() {
+    if (mounted) setState(() {});
+    _saveDraftSoon();
+  }
 
   /// The name to show, or null when there is nothing truthful to show.
   ///
@@ -259,6 +435,19 @@ class _ComposeScreenState extends State<ComposeScreen> {
       setState(() => _error = blocker);
       return;
     }
+    if (_scheduleAt != null) {
+      setState(() => _sending = true);
+      try {
+        await _sendScheduled();
+      } catch (error) {
+        if (!mounted) return;
+        setState(() {
+          _sending = false;
+          _error = 'Could not schedule: $error';
+        });
+      }
+      return;
+    }
     setState(() {
       _sending = true;
       _error = null;
@@ -267,6 +456,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
       state: widget.state,
       to: to,
       body: body,
+      subscriptionId: _subscriptionId,
     );
     if (!mounted) return;
     if (error != null) {
@@ -276,6 +466,8 @@ class _ComposeScreenState extends State<ComposeScreen> {
       });
       return;
     }
+    await _clearDraft();
+    if (!mounted) return;
     Navigator.of(context).pop(true);
   }
 
@@ -370,27 +562,126 @@ class _ComposeScreenState extends State<ComposeScreen> {
                         ],
                       ),
                     ),
+                    const SizedBox(height: 8),
+                    if (_sims.length > 1)
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: <Widget>[
+                          ChoiceChip(
+                            label: Text('Auto SIM',
+                                style: Typo.body(skin.textDim, size: 10.5)),
+                            selected: _subscriptionId == null,
+                            onSelected: (_) => setState(() => _subscriptionId = null),
+                          ),
+                          for (final Map<String, Object?> sim in _sims)
+                            ChoiceChip(
+                              label: Text(
+                                '${sim['label'] ?? 'SIM'}',
+                                style: Typo.body(skin.textDim, size: 10.5),
+                              ),
+                              selected:
+                                  _subscriptionId == ((sim['id'] as num?)?.toInt()),
+                              onSelected: (_) => setState(
+                                () => _subscriptionId = (sim['id'] as num?)?.toInt(),
+                              ),
+                            ),
+                        ],
+                      )
+                    else if (_sims.isEmpty)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: _chooseSimPermission,
+                          icon: const Icon(Icons.sim_card_outlined, size: 14),
+                          label: const Text('Choose SIM',
+                              style: TextStyle(fontSize: 11.5)),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                          ),
+                        ),
+                      ),
                     const SizedBox(height: 10),
                     Glass(
                       padding: const EdgeInsets.all(14),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          TextField(
-                            controller: _body,
-                            minLines: 5,
-                            maxLines: 12,
-                            style: Typo.body(skin.text, size: 14, height: 1.5),
-                            decoration: const InputDecoration(
-                              labelText: 'Message',
-                              hintText: 'Type your message',
+                          if (widget.state.quickReplies.isNotEmpty) ...<Widget>[
+                            SizedBox(
+                              height: 32,
+                              child: ListView.separated(
+                                scrollDirection: Axis.horizontal,
+                                itemCount: widget.state.quickReplies.length,
+                                separatorBuilder: (_, _) => const SizedBox(width: 6),
+                                itemBuilder: (BuildContext _, int i) {
+                                  final String reply = widget.state.quickReplies[i];
+                                  return ActionChip(
+                                    label: Text(
+                                      reply,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Typo.body(skin.textDim, size: 10.5),
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                    backgroundColor:
+                                        skin.surface.withValues(alpha: 0.65),
+                                    side: BorderSide(color: skin.line),
+                                    onPressed: () {
+                                      _body.text = reply;
+                                      _body.selection = TextSelection.collapsed(
+                                        offset: _body.text.length,
+                                      );
+                                    },
+                                  );
+                                },
+                              ),
                             ),
+                            const SizedBox(height: 8),
+                          ],
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Expanded(
+                                child: TextField(
+                                  controller: _body,
+                                  minLines: 5,
+                                  maxLines: 12,
+                                  style: Typo.body(skin.text, size: 14, height: 1.5),
+                                  decoration: const InputDecoration(
+                                    labelText: 'Message',
+                                    hintText: 'Type your message',
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              RoundButton(
+                                icon: _voiceBusy
+                                    ? Icons.hourglass_top_rounded
+                                    : Icons.mic_none_rounded,
+                                tooltip: 'Voice typing',
+                                onPressed: _voiceBusy ? null : _voiceInput,
+                              ),
+                            ],
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            smsCountLabel(_body.text),
+                            smsCountLabel(
+                              appendSignature(
+                                _body.text,
+                                widget.state.messageSignature,
+                              ),
+                            ),
                             style: Typo.body(skin.textDim, size: 11.5),
                           ),
+                          if (widget.state.messageSignature.isNotEmpty) ...<Widget>[
+                            const SizedBox(height: 3),
+                            Text(
+                              'Signature: ${widget.state.messageSignature}',
+                              style: Typo.body(skin.accent, size: 10.5),
+                            ),
+                          ],
                           const SizedBox(height: 2),
                           // Stated before it matters: the phone divides a long
                           // draft itself, and an owner surprised by a multi-part
@@ -398,6 +689,31 @@ class _ComposeScreenState extends State<ComposeScreen> {
                           Text(
                             'Long messages are sent as multiple parts.',
                             style: Typo.body(skin.textFaint, size: 11, height: 1.4),
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: <Widget>[
+                              OutlinedButton.icon(
+                                onPressed: _sending ? null : _pickSchedule,
+                                icon: const Icon(Icons.schedule_send_outlined, size: 15),
+                                label: Text(
+                                  _scheduleAt == null
+                                      ? 'Schedule'
+                                      : 'Sends ${absoluteTime(_scheduleAt!.millisecondsSinceEpoch)}',
+                                  style: const TextStyle(fontSize: 11.5),
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(0, 36),
+                                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                                ),
+                              ),
+                              if (_scheduleAt != null)
+                                IconButton(
+                                  tooltip: 'Send now instead',
+                                  onPressed: () => setState(() => _scheduleAt = null),
+                                  icon: const Icon(Icons.close_rounded, size: 16),
+                                ),
+                            ],
                           ),
                         ],
                       ),
@@ -442,7 +758,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
                                   color: Neon.ink,
                                 ),
                               )
-                            : const Text('Send'),
+                            : Text(_scheduleAt == null ? 'Send' : 'Schedule message'),
                       ),
                     ),
                     const SizedBox(height: 10),

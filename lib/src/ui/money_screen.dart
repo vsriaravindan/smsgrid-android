@@ -16,6 +16,7 @@ import 'cards_screen.dart';
 import 'daily_spend_screen.dart';
 import 'format.dart';
 import 'inbox_screen.dart';
+import 'investments_screen.dart';
 import 'money_detail_screen.dart';
 import 'transaction_edit_sheet.dart';
 import 'shell.dart';
@@ -270,6 +271,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
   List<Map<String, Object?>> _transactions = <Map<String, Object?>>[];
   List<Map<String, Object?>> _accounts = <Map<String, Object?>>[];
   List<Map<String, Object?>> _cardCycles = <Map<String, Object?>>[];
+  double _invested = 0;
   bool _loading = true;
 
   /// Last dataVersion this screen loaded; the shell keeps the tab alive, so a
@@ -368,6 +370,8 @@ class _MoneyScreenState extends State<MoneyScreen> {
       // is credit and a statement is a debt, and neither belongs in "accounts".
       final List<Map<String, Object?>> cardCycles =
           await widget.state.store.cardCycles();
+      final double invested =
+          await widget.state.store.investedSince(since ?? 0);
       // A newer dataVersion means a newer refresh is already on its way: drop
       // this answer rather than overwrite (or cache) data that is now stale.
       if (!mounted || days != _days || version != widget.state.dataVersion) return;
@@ -379,6 +383,7 @@ class _MoneyScreenState extends State<MoneyScreen> {
         _transactions = transactions;
         _accounts = accounts;
         _cardCycles = cardCycles;
+        _invested = invested;
         _loading = false;
       });
       widget.state.putUiCache('$_cacheKey:$days', <String, Object?>{
@@ -755,6 +760,23 @@ class _MoneyScreenState extends State<MoneyScreen> {
                   'Paid to cards',
                   'Card bill payments are money out, but not spending.',
                 ),
+              ),
+            ],
+            if (_invested > 0) ...<Widget>[
+              const SizedBox(height: 8),
+              _MovedRow(
+                icon: Icons.trending_up_rounded,
+                label: 'Investments',
+                value: _masked(state.numbersHidden, money(_invested)),
+                skin: skin,
+                onTap: () async {
+                  await Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => InvestmentsScreen(state: widget.state),
+                    ),
+                  );
+                  await _load();
+                },
               ),
             ],
             if (loanPayments > 0) ...<Widget>[

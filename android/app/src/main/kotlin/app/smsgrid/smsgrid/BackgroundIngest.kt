@@ -25,7 +25,15 @@ object PendingSmsStore {
     private const val MAX = 100
 
     @Synchronized
-    fun append(context: Context, id: String, address: String, body: String, date: Long) {
+    fun append(
+        context: Context,
+        id: String,
+        address: String,
+        body: String,
+        date: Long,
+        direction: String = "in",
+        read: Boolean = false,
+    ) {
         val prefs = context.applicationContext
             .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val array = try {
@@ -45,6 +53,8 @@ object PendingSmsStore {
                 .put("address", address)
                 .put("body", body)
                 .put("date", date)
+                .put("direction", direction)
+                .put("read", read)
         )
         val out = JSONArray()
         items.forEach { out.put(it) }
@@ -68,6 +78,8 @@ object PendingSmsStore {
                         "address" to o.optString("address"),
                         "body" to o.optString("body"),
                         "date" to o.optLong("date"),
+                        "direction" to o.optString("direction", "in"),
+                        "read" to o.optBoolean("read", false),
                     )
                 )
             }

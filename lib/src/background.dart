@@ -14,6 +14,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import 'core/reminder_body.dart';
 import 'core/rules.dart';
 import 'data/sms_bridge.dart';
 import 'data/store.dart';
@@ -54,10 +55,13 @@ Future<void> runBackgroundIngestForTest({
       <SmsRecord>[
         for (final DeviceSms sms in arrivals)
           SmsRecord(
-            externalId: 'sms_${sms.id}',
+            externalId: sms.direction == 'out'
+                ? sms.id
+                : 'sms_${sms.id}',
             sender: sms.address,
             body: sms.body,
             receivedAt: sms.date,
+            direction: sms.direction,
             read: sms.read,
             sim: sms.sim,
           ),
@@ -88,7 +92,9 @@ Future<void> runBackgroundIngestForTest({
       });
     }
 
-    final bool enabled = (await s.getSetting('notify_enabled')) != 'false';
+    final bool enabled =
+        (await s.getSetting('notify_enabled')) != 'false' &&
+        (await s.getSetting('notify_reminders')) != 'false';
     if (enabled) {
       final List<Map<String, Object?>> rows = await s.schedulableReminders();
       final List<Map<String, Object?>> alarms = <Map<String, Object?>>[];
@@ -100,7 +106,10 @@ Future<void> runBackgroundIngestForTest({
           'id': (r['id'] as num).toInt(),
           'at': at,
           'title': (r['title'] as String?) ?? 'Reminder',
-          'body': due == null ? 'SMSGrid reminder' : 'Due ${_formatDue(due)}',
+          'body': reminderNotificationBody(
+            r,
+            dueText: due == null ? '' : 'Due ${_formatDue(due)}',
+          ),
         });
       }
       await sync(alarms);

@@ -2,4 +2,10 @@
 <resources>
     <string name="app_name">SMSGrid</string>
     <string name="widget_description">Shows the live one-time code from your latest SMS</string>
+    <string name="shortcut_new_message">New message</string>
+    <string name="shortcut_new_message_long">Write a new message</string>
+    <string name="shortcut_reminders">Reminders</string>
+    <string name="shortcut_reminders_long">Open bills, trips and parcels</string>
+    <string name="shortcut_latest">Latest chat</string>
+    <string name="shortcut_latest_long">Open the latest conversation</string>
 </resources>

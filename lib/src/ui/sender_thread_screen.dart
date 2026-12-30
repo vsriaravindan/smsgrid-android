@@ -57,8 +57,12 @@ class SenderThreadScreen extends StatefulWidget {
 class _SenderThreadScreenState extends State<SenderThreadScreen> {
   final ScrollController _scroll = ScrollController();
   final TextEditingController _input = TextEditingController();
+  final FocusNode _inputFocus = FocusNode();
 
   List<Map<String, Object?>> _rows = <Map<String, Object?>>[];
+  Map<String, Object?>? _info;
+  final Set<int> _selected = <int>{};
+  bool _selecting = false;
   bool _loading = true;
   bool _sending = false;
   String? _error;
@@ -74,21 +78,25 @@ class _SenderThreadScreenState extends State<SenderThreadScreen> {
   void dispose() {
     _scroll.dispose();
     _input.dispose();
+    _inputFocus.dispose();
     super.dispose();
   }
 
-  /// Read the conversation. [initial] also lands the list on the newest message.
-  ///
-  /// The contact lookup is awaited before the first paint so the title does not
-  /// flicker from the address to a saved name a frame later.
   Future<void> _load({bool initial = false}) async {
     try {
       final List<Map<String, Object?>> rows =
           await widget.state.store.messagesFromSender(widget.address, limit: kThreadLimit);
       await widget.state.resolveContactNames(<String>[widget.address]);
+      final int? threadId = rows.isEmpty
+          ? null
+          : (rows.first['thread_id'] as num?)?.toInt();
+      final Map<String, Object?>? info = threadId == null
+          ? null
+          : await widget.state.store.threadInfo(threadId);
       if (!mounted) return;
       setState(() {
         _rows = rows;
+        _info = info;
         _error = null;
         _loading = false;
       });
@@ -100,6 +108,165 @@ class _SenderThreadScreenState extends State<SenderThreadScreen> {
         _loading = false;
       });
     }
+  }
+
+  int get _threadId =>
+      ((_info?['id'] as num?) ??
+          (_rows.isEmpty ? 0 : (_rows.first['thread_id'] as num?) ?? 0))
+      .toInt();
+
+  String get _displayTitle {
+    final String custom = '${_info?['display_name'] ?? ''}'.trim();
+    if (custom.isNotEmpty) return custom;
+    return senderThreadTitle(
+      widget.address,
+      contactName: widget.state.contactNameFor(widget.address),
+    );
+  }
+
+  Future<void> _openMenu(String action) async {
+    final int id = _threadId;
+    if (id == 0) return;
+    switch (action) {
+      case 'pin':
+        final bool pinned = ((_info?['pinned'] as num?) ?? 0) == 1;
+        await widget.state.store.setThreadPinned(id, !pinned);
+        await _load();
+      case 'rename':
+        final TextEditingController c = TextEditingController(
+          text: '${_info?['display_name'] ?? ''}',
+        );
+        final String? next = await showDialog<String>(
+          context: context,
+          builder: (BuildContext ctx) => AlertDialog(
+            title: const Text('Rename conversation'),
+            content: TextField(
+              controller: c,
+              autofocus: true,
+              maxLength: 40,
+              decoration: InputDecoration(hintText: _displayTitle),
+            ),
+            actions: <Widget>[
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, c.text.trim()),
+                child: const Text('Save'),
+              ),
+            ],
+          ),
+        );
+        c.dispose();
+        if (next == null) return;
+        await widget.state.store.setThreadDisplayName(id, next);
+        await _load();
+      case 'unread':
+        await widget.state.store.markThreadRead(id, read: false);
+        await widget.state.refreshCounts();
+        if (!mounted) return;
+        Navigator.of(context).maybePop();
+      case 'call':
+        await widget.state.bridge.dialNumber(widget.address);
+      case 'contact':
+        final bool has = (widget.state.contactNameFor(widget.address) ?? '').isNotEmpty;
+        final bool ok = has
+            ? await widget.state.bridge.viewContact(widget.address)
+            : await widget.state.bridge.addContact(widget.address);
+        if (!ok) await widget.state.bridge.addContact(widget.address);
+      case 'mute':
+        final bool muted = ((_info?['muted'] as num?) ?? 0) == 1;
+        await widget.state.store.setThreadFlags(id, muted: !muted);
+        await widget.state.refreshSuppressedSenders();
+        if (!muted) {
+          await widget.state.dismissConversationNotification(widget.address);
+        }
+        await _load();
+      case 'hide':
+        final bool? ok = await showDialog<bool>(
+          context: context,
+          builder: (BuildContext ctx) => AlertDialog(
+            title: const Text('Hide conversation?'),
+            content: const Text(
+              'Every message from this sender is hidden inside SMSGrid only. Your phone keeps its copies, and Undo brings them back.',
+            ),
+            actions: <Widget>[
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Hide')),
+            ],
+          ),
+        );
+        if (ok != true || !mounted) return;
+        final List<int> ids = await widget.state.store.hideThread(id);
+        await widget.state.dismissConversationNotification(widget.address);
+        await widget.state.refreshCounts();
+        if (!mounted) return;
+        final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+        Navigator.of(context).pop();
+        messenger.showSnackBar(
+          SnackBar(
+            content: const Text('Conversation hidden'),
+            action: SnackBarAction(
+              label: 'Undo',
+              onPressed: () async {
+                await widget.state.store.restoreMessages(ids);
+                await widget.state.onDataReplaced();
+              },
+            ),
+          ),
+        );
+    }
+  }
+
+  Future<void> _bulkThread({String? action}) async {
+    final List<int> ids = _selected.toList();
+    if (ids.isEmpty) return;
+    if (action == 'copy' || action == 'share' || action == 'forward') {
+      final String text = _rows
+          .where((Map<String, Object?> r) =>
+              ids.contains(((r['id'] as num?) ?? 0).toInt()))
+          .map((Map<String, Object?> r) => '${r['body'] ?? ''}')
+          .join('\n\n');
+      if (action == 'copy') {
+        await Clipboard.setData(ClipboardData(text: text));
+      } else if (action == 'share') {
+        await widget.state.bridge.shareText(text);
+      } else {
+        if (!mounted) return;
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ComposeScreen(
+              state: widget.state,
+              initialBody: text,
+            ),
+          ),
+        );
+      }
+    } else if (action == 'star') {
+      await widget.state.store.starMany(ids);
+    } else if (action == 'hide') {
+      await widget.state.store.deleteMany(ids);
+      await widget.state.refreshCounts();
+      await widget.state.onDataReplaced();
+      if (!mounted) return;
+      final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Hid ${ids.length} ${ids.length == 1 ? 'message' : 'messages'}'),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () async {
+              await widget.state.store.restoreMessages(ids);
+              await widget.state.onDataReplaced();
+            },
+          ),
+        ),
+      );
+    }
+    if (!mounted) return;
+    setState(() {
+      _selected.clear();
+      _selecting = false;
+    });
+    await _load();
   }
 
   /// Jump, never animate: opening a 200-message thread has to spend zero time
@@ -216,6 +383,38 @@ class _SenderThreadScreenState extends State<SenderThreadScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
+                  if (widget.state.quickReplies.isNotEmpty)
+                    SizedBox(
+                      height: 32,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.only(bottom: 4),
+                        itemCount: widget.state.quickReplies.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 6),
+                        itemBuilder: (BuildContext _, int i) {
+                          final String reply = widget.state.quickReplies[i];
+                          return ActionChip(
+                            label: Text(
+                              reply,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Typo.body(skin.textDim, size: 10.5),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            backgroundColor: skin.surface.withValues(alpha: 0.65),
+                            side: BorderSide(color: skin.line),
+                            onPressed: () {
+                              _input.text = reply;
+                              _input.selection = TextSelection.collapsed(
+                                offset: _input.text.length,
+                              );
+                              _inputFocus.requestFocus();
+                            },
+                          );
+                        },
+                      ),
+                    ),
                   if (_sendError != null)
                     Padding(
                       padding: const EdgeInsets.only(left: 4, bottom: 6),
@@ -230,6 +429,7 @@ class _SenderThreadScreenState extends State<SenderThreadScreen> {
                       Expanded(
                         child: TextField(
                           controller: _input,
+                          focusNode: _inputFocus,
                           minLines: 1,
                           maxLines: 4,
                           textInputAction: TextInputAction.send,
@@ -315,10 +515,12 @@ class _SenderThreadScreenState extends State<SenderThreadScreen> {
   @override
   Widget build(BuildContext context) {
     final Skin skin = SkinScope.of(context);
-    final String title = senderThreadTitle(
-      widget.address,
-      contactName: widget.state.contactNameFor(widget.address),
-    );
+    final String title = _displayTitle;
+    final bool selecting = _selecting;
+    final bool pinned = ((_info?['pinned'] as num?) ?? 0) == 1;
+    final bool muted = ((_info?['muted'] as num?) ?? 0) == 1;
+    final bool hasContact =
+        (widget.state.contactNameFor(widget.address) ?? '').isNotEmpty;
     return Aurora(
       child: Scaffold(
         backgroundColor: Colors.transparent,
@@ -326,13 +528,18 @@ class _SenderThreadScreenState extends State<SenderThreadScreen> {
           child: Column(
             children: <Widget>[
               Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 16, 6),
+                padding: const EdgeInsets.fromLTRB(12, 8, 10, 6),
                 child: Row(
                   children: <Widget>[
                     RoundButton(
-                      icon: Icons.arrow_back_rounded,
-                      tooltip: 'Back',
-                      onPressed: () => Navigator.of(context).maybePop(),
+                      icon: selecting ? Icons.close_rounded : Icons.arrow_back_rounded,
+                      tooltip: selecting ? 'Cancel selection' : 'Back',
+                      onPressed: selecting
+                          ? () => setState(() {
+                                _selected.clear();
+                                _selecting = false;
+                              })
+                          : () => Navigator.of(context).maybePop(),
                     ),
                     const SizedBox(width: 6),
                     Expanded(
@@ -341,7 +548,7 @@ class _SenderThreadScreenState extends State<SenderThreadScreen> {
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
                           Text(
-                            title,
+                            selecting ? '${_selected.length} selected' : title,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: Typo.title(skin.text, size: 17),
@@ -350,7 +557,9 @@ class _SenderThreadScreenState extends State<SenderThreadScreen> {
                             Padding(
                               padding: const EdgeInsets.only(top: 2),
                               child: Text(
-                                messageCountLabel(_rows.length),
+                                selecting
+                                    ? 'Tap messages to add or remove'
+                                    : messageCountLabel(_rows.length),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: Typo.body(skin.textDim, size: 11.5),
@@ -359,17 +568,82 @@ class _SenderThreadScreenState extends State<SenderThreadScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    RoundButton(
-                      icon: Icons.edit_rounded,
-                      tooltip: 'Compose to $title',
-                      onPressed: _compose,
-                    ),
+                    if (!selecting) ...<Widget>[
+                      RoundButton(
+                        icon: Icons.checklist_rounded,
+                        tooltip: 'Select messages',
+                        onPressed: () => setState(() => _selecting = true),
+                      ),
+                      RoundButton(
+                        icon: Icons.edit_rounded,
+                        tooltip: 'Compose to $title',
+                        onPressed: _compose,
+                      ),
+                      PopupMenuButton<String>(
+                        tooltip: 'Conversation actions',
+                        color: skin.surface,
+                        icon: Icon(Icons.more_vert_rounded,
+                            color: skin.textDim, size: 20),
+                        onSelected: _openMenu,
+                        itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+                          PopupMenuItem<String>(
+                            value: 'pin',
+                            child: Text(pinned ? 'Unpin conversation' : 'Pin conversation'),
+                          ),
+                          const PopupMenuItem<String>(value: 'rename', child: Text('Rename')),
+                          const PopupMenuItem<String>(value: 'unread', child: Text('Mark unread')),
+                          PopupMenuItem<String>(
+                            value: 'mute',
+                            child: Text(muted ? 'Unmute alerts' : 'Mute alerts'),
+                          ),
+                          const PopupMenuItem<String>(value: 'call', child: Text('Call')),
+                          PopupMenuItem<String>(
+                            value: 'contact',
+                            child: Text(hasContact ? 'View contact' : 'Add to contacts'),
+                          ),
+                          const PopupMenuItem<String>(value: 'hide', child: Text('Hide conversation')),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
+              if (selecting)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                  child: Glass(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: <Widget>[
+                          TextButton(
+                            onPressed: () => _bulkThread(action: 'copy'),
+                            child: const Text('Copy'),
+                          ),
+                          TextButton(
+                            onPressed: () => _bulkThread(action: 'share'),
+                            child: const Text('Share'),
+                          ),
+                          TextButton(
+                            onPressed: () => _bulkThread(action: 'forward'),
+                            child: const Text('Forward'),
+                          ),
+                          TextButton(
+                            onPressed: () => _bulkThread(action: 'star'),
+                            child: const Text('Star'),
+                          ),
+                          TextButton(
+                            onPressed: () => _bulkThread(action: 'hide'),
+                            child: Text('Hide', style: TextStyle(color: skin.danger)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               Expanded(child: _body(skin, title)),
-              _composer(skin, title),
+              if (!selecting) _composer(skin, title),
             ],
           ),
         ),
@@ -409,10 +683,21 @@ class _SenderThreadScreenState extends State<SenderThreadScreen> {
       itemCount: _rows.length,
       itemBuilder: (BuildContext context, int index) {
         final Map<String, Object?> row = _rows[index];
+        final int id = ((row['id'] as num?) ?? 0).toInt();
+        final bool selected = _selected.contains(id);
         return SenderBubble(
           row: row,
           skin: skin,
-          onTap: () => _open(row),
+          selected: selected,
+          onTap: _selecting
+              ? () => setState(() {
+                    if (selected) {
+                      _selected.remove(id);
+                    } else {
+                      _selected.add(id);
+                    }
+                  })
+              : () => _open(row),
         );
       },
     );
@@ -435,11 +720,15 @@ class SenderBubble extends StatelessWidget {
     required this.row,
     required this.skin,
     this.onTap,
+    this.onLongPress,
+    this.selected = false,
   });
 
   final Map<String, Object?> row;
   final Skin skin;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final bool selected;
 
   /// True when this row is the owner's own message.
   ///
@@ -490,9 +779,11 @@ class SenderBubble extends StatelessWidget {
     //
     // An outbound row is never "unread" — the owner wrote it — so the unread
     // emphasis is skipped outright rather than trusting the stored flag.
-    final Color? border = outbound
-        ? Neon.cyan.withValues(alpha: 0.58)
-        : (unread ? accent.withValues(alpha: 0.32) : null);
+    final Color? border = selected
+        ? Neon.cyan
+        : outbound
+            ? Neon.cyan.withValues(alpha: 0.58)
+            : (unread ? accent.withValues(alpha: 0.32) : null);
 
     return Align(
       alignment: outbound ? Alignment.centerRight : Alignment.centerLeft,
@@ -504,9 +795,9 @@ class SenderBubble extends StatelessWidget {
             radius: 16,
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
             borderColor: border,
-            glow: outbound ? Neon.cyan : null,
+            glow: selected ? Neon.cyan : (outbound ? Neon.cyan : null),
             onTap: onTap,
-            onLongPress: copyMessage,
+            onLongPress: onLongPress ?? copyMessage,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[

@@ -64,6 +64,8 @@ class _InboxScreenState extends State<InboxScreen> {
   List<Map<String, Object?>> _codes = <Map<String, Object?>>[];
   List<Map<String, Object?>> _travel = <Map<String, Object?>>[];
   List<Map<String, Object?>> _bookings = <Map<String, Object?>>[];
+  List<Map<String, Object?>> _pinned = <Map<String, Object?>>[];
+  int _blockedTotal = 0;
   JioDataSummary _jio = const JioDataSummary.empty();
   bool _loadingMore = false;
   String? _error;
@@ -136,17 +138,24 @@ class _InboxScreenState extends State<InboxScreen> {
     }
     try {
       final bool archived = _category == 'archived';
+      final bool blockedOnly = _category == 'blocked';
+      final bool unreadOnly = _category == 'unread';
       final String? category =
-          (_category == 'starred' || archived) ? null : _category;
+          (_category == 'starred' || archived || blockedOnly || unreadOnly)
+              ? null
+              : _category;
       final bool? starred = _category == 'starred' ? true : null;
+      final bool? unread = unreadOnly ? true : null;
       final String? query = _query.trim().isEmpty ? null : _query.trim();
       final List<Map<String, Object?>> rows = await widget.state.store.messages(
         category: category,
+        unread: unread,
         starred: starred,
         search: query,
         limit: _pageSize,
         offset: 0,
         archived: archived,
+        blockedOnly: blockedOnly,
         sinceMs: _sinceMs,
         untilMs: _untilMs,
         minAmount: _minAmount,
@@ -154,15 +163,18 @@ class _InboxScreenState extends State<InboxScreen> {
       );
       final int total = await widget.state.store.messageTotal(
         category: category,
+        unread: unread,
         starred: starred,
         search: query,
         archived: archived,
+        blockedOnly: blockedOnly,
         sinceMs: _sinceMs,
         untilMs: _untilMs,
         minAmount: _minAmount,
         maxAmount: _maxAmount,
       );
       final int archivedTotal = await widget.state.store.messageCount(archived: true);
+      final int blockedTotal = await widget.state.store.blockedMessageCount();
       final Map<String, int> counts =
           await widget.state.store.countsByCategory(search: query);
       if (!mounted) return;
@@ -173,6 +185,8 @@ class _InboxScreenState extends State<InboxScreen> {
           await widget.state.store.upcomingTravel(nowMs: nowMs);
       final List<Map<String, Object?>> bookings =
           await widget.state.store.bookingsWithSource();
+      final List<Map<String, Object?>> pinned =
+          await widget.state.store.pinnedThreads();
       final List<Map<String, Object?>> jioRows =
           await widget.state.store.jioDataMessages();
       final JioDataSummary jio = jioSummaryFromRows(jioRows, nowMs: nowMs);
@@ -181,12 +195,14 @@ class _InboxScreenState extends State<InboxScreen> {
         _codes = codes;
         _travel = travel;
         _bookings = bookings;
+        _pinned = pinned;
         _jio = jio;
         _rows = rows;
         _total = total;
         _offset = rows.length;
         _counts = counts;
         _archivedTotal = archivedTotal;
+        _blockedTotal = blockedTotal;
         _error = null;
         _loading = false;
       });
@@ -207,17 +223,24 @@ class _InboxScreenState extends State<InboxScreen> {
     setState(() => _loadingMore = true);
     try {
       final bool archived = _category == 'archived';
+      final bool blockedOnly = _category == 'blocked';
+      final bool unreadOnly = _category == 'unread';
       final String? category =
-          (_category == 'starred' || archived) ? null : _category;
+          (_category == 'starred' || archived || blockedOnly || unreadOnly)
+              ? null
+              : _category;
       final bool? starred = _category == 'starred' ? true : null;
+      final bool? unread = unreadOnly ? true : null;
       final String? query = _query.trim().isEmpty ? null : _query.trim();
       final List<Map<String, Object?>> next = await widget.state.store.messages(
         category: category,
+        unread: unread,
         starred: starred,
         search: query,
         limit: _pageSize,
         offset: _offset,
         archived: archived,
+        blockedOnly: blockedOnly,
         sinceMs: _sinceMs,
         untilMs: _untilMs,
         minAmount: _minAmount,
@@ -457,54 +480,138 @@ class _InboxScreenState extends State<InboxScreen> {
     final String address = (row['sender'] as String?) ?? '';
     final int threadId = ((row['thread_id'] as num?) ?? 0).toInt();
     if (address.isEmpty || threadId == 0) return;
-    final String title = senderThreadTitle(
-      address,
-      contactName: widget.state.contactNameFor(address),
-    );
+    final Map<String, Object?>? info =
+        await widget.state.store.threadInfo(threadId);
+    if (!mounted) return;
+    final bool muted = ((info?['muted'] as num?) ?? row['thread_muted'] ?? 0) == 1;
+    final bool archived = ((info?['archived'] as num?) ?? 0) == 1;
+    final bool blocked = ((info?['blocked'] as num?) ?? 0) == 1;
+    final bool pinned = ((info?['pinned'] as num?) ?? 0) == 1;
+    final String displayName = '${info?['display_name'] ?? ''}'.trim();
+    final String contactName = widget.state.contactNameFor(address) ?? '';
+    final String title = displayName.isNotEmpty
+        ? displayName
+        : senderThreadTitle(address, contactName: contactName);
 
     final String? action = await showModalBottomSheet<String>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (BuildContext ctx) {
         final Skin sheetSkin = SkinScope.of(ctx);
         return Glass(
           radius: 22,
           padding: const EdgeInsets.fromLTRB(18, 16, 18, 22),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Typo.title(sheetSkin.text, size: 15)),
-              const SizedBox(height: 4),
-              Text('What should happen to messages from this sender?',
-                  style: Typo.body(sheetSkin.textFaint, size: 11.5)),
-              const SizedBox(height: 14),
-              _SheetAction(
-                icon: Icons.notifications_off_outlined,
-                title: 'Mute alerts',
-                caption: 'Stays in the inbox, stops setting off alarms.',
-                skin: sheetSkin,
-                onTap: () => Navigator.of(ctx).pop('mute'),
-              ),
-              _SheetAction(
-                icon: Icons.archive_outlined,
-                title: 'Archive',
-                caption: 'Leaves the inbox. Still reachable under Archived.',
-                skin: sheetSkin,
-                onTap: () => Navigator.of(ctx).pop('archive'),
-              ),
-              _SheetAction(
-                icon: Icons.block_rounded,
-                title: 'Block',
-                caption: 'Hidden and treated as spam from now on.',
-                skin: sheetSkin,
-                destructive: true,
-                onTap: () => Navigator.of(ctx).pop('block'),
-              ),
-            ],
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Typo.title(sheetSkin.text, size: 15)),
+                const SizedBox(height: 2),
+                Text(address, style: Typo.body(sheetSkin.textFaint, size: 11)),
+                const SizedBox(height: 12),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => Navigator.of(ctx).pop('pin'),
+                        icon: Icon(
+                          pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                          size: 15,
+                        ),
+                        label: Text(pinned ? 'Unpin' : 'Pin'),
+                        style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 38),
+                            textStyle: const TextStyle(fontSize: 11.5)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => Navigator.of(ctx).pop('rename'),
+                        icon: const Icon(Icons.edit_outlined, size: 15),
+                        label: const Text('Rename'),
+                        style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 38),
+                            textStyle: const TextStyle(fontSize: 11.5)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => Navigator.of(ctx).pop('call'),
+                        icon: const Icon(Icons.call_outlined, size: 15),
+                        label: const Text('Call'),
+                        style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 38),
+                            textStyle: const TextStyle(fontSize: 11.5)),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                _SheetAction(
+                  icon: Icons.person_outline_rounded,
+                  title: contactName.isEmpty ? 'Add to contacts' : 'View contact',
+                  caption: contactName.isEmpty
+                      ? 'Save this number in your phonebook.'
+                      : 'Open $contactName in your contacts app.',
+                  skin: sheetSkin,
+                  onTap: () => Navigator.of(ctx).pop('contact'),
+                ),
+                _SheetAction(
+                  icon: muted
+                      ? Icons.notifications_active_outlined
+                      : Icons.notifications_off_outlined,
+                  title: muted ? 'Unmute alerts' : 'Mute alerts',
+                  caption: muted
+                      ? 'Let this sender alert again.'
+                      : 'Stays in the inbox, stops setting off alarms.',
+                  skin: sheetSkin,
+                  onTap: () => Navigator.of(ctx).pop('mute'),
+                ),
+                _SheetAction(
+                  icon: archived
+                      ? Icons.unarchive_outlined
+                      : Icons.archive_outlined,
+                  title: archived ? 'Unarchive' : 'Archive',
+                  caption: archived
+                      ? 'Bring this conversation back to the inbox.'
+                      : 'Leaves the inbox. Still reachable under Archived.',
+                  skin: sheetSkin,
+                  onTap: () => Navigator.of(ctx).pop('archive'),
+                ),
+                _SheetAction(
+                  icon: Icons.mark_email_unread_outlined,
+                  title: 'Mark unread',
+                  caption: 'Show it as unread in the inbox.',
+                  skin: sheetSkin,
+                  onTap: () => Navigator.of(ctx).pop('unread'),
+                ),
+                _SheetAction(
+                  icon: blocked ? Icons.lock_open_rounded : Icons.block_rounded,
+                  title: blocked ? 'Unblock sender' : 'Block',
+                  caption: blocked
+                      ? 'Restore this sender to the inbox and stop treating them as spam.'
+                      : 'Hidden and treated as spam from now on.',
+                  skin: sheetSkin,
+                  destructive: !blocked,
+                  onTap: () => Navigator.of(ctx).pop(blocked ? 'unblock' : 'block'),
+                ),
+                _SheetAction(
+                  icon: Icons.visibility_off_outlined,
+                  title: 'Hide conversation',
+                  caption: 'Hide every message from this sender in SMSGrid only.',
+                  skin: sheetSkin,
+                  destructive: true,
+                  onTap: () => Navigator.of(ctx).pop('hide'),
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -512,32 +619,134 @@ class _InboxScreenState extends State<InboxScreen> {
     if (action == null || !mounted) return;
 
     switch (action) {
-      case 'mute':
-        await widget.state.store.setThreadFlags(threadId, muted: true);
+      case 'pin':
+        await widget.state.store.setThreadPinned(threadId, !pinned);
         if (!mounted) return;
         await _load(silent: true);
-        _tell('$title muted · its messages stay, without alarms', undo: () async {
-          await widget.state.store.setThreadFlags(threadId, muted: false);
+        _tell(pinned ? '$title unpinned' : '$title pinned to the top', undo: () async {
+          await widget.state.store.setThreadPinned(threadId, pinned);
+          if (!mounted) return;
+          await _load(silent: true);
+        });
+      case 'rename':
+        final TextEditingController c = TextEditingController(text: displayName);
+        final String? next = await showDialog<String>(
+          context: context,
+          builder: (BuildContext ctx) => AlertDialog(
+            title: const Text('Rename conversation'),
+            content: TextField(
+              controller: c,
+              autofocus: true,
+              maxLength: 40,
+              decoration: InputDecoration(hintText: title),
+            ),
+            actions: <Widget>[
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, c.text.trim()),
+                child: const Text('Save'),
+              ),
+            ],
+          ),
+        );
+        c.dispose();
+        if (next == null || next == displayName) return;
+        await widget.state.store.setThreadDisplayName(threadId, next);
+        if (!mounted) return;
+        await _load(silent: true);
+      case 'call':
+        final bool ok = await widget.state.bridge.dialNumber(address);
+        if (!ok && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Could not open the dialer')),
+          );
+        }
+      case 'contact':
+        final bool ok = contactName.isEmpty
+            ? await widget.state.bridge.addContact(address)
+            : await widget.state.bridge.viewContact(address);
+        if (!ok && contactName.isNotEmpty) {
+          await widget.state.bridge.addContact(address);
+        } else if (!ok && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Could not open contacts')),
+          );
+        }
+      case 'mute':
+        await widget.state.store.setThreadFlags(threadId, muted: !muted);
+        await widget.state.refreshSuppressedSenders();
+        if (!mounted) return;
+        if (!muted) {
+          await widget.state.dismissConversationNotification(address);
+        }
+        await _load(silent: true);
+        _tell(muted
+            ? '$title unmuted'
+            : '$title muted · its messages stay, without alarms', undo: () async {
+          await widget.state.store.setThreadFlags(threadId, muted: muted);
+          await widget.state.refreshSuppressedSenders();
           if (!mounted) return;
           await _load(silent: true);
         });
       case 'archive':
-        await widget.state.store.setThreadFlags(threadId, archived: true);
+        await widget.state.store.setThreadFlags(threadId, archived: !archived);
         if (!mounted) return;
         await _load(silent: true);
-        _tell('$title archived · find them under the Archived pill', undo: () async {
-          await widget.state.store.setThreadFlags(threadId, archived: false);
+        _tell(archived
+            ? '$title unarchived'
+            : '$title archived · find them under the Archived pill', undo: () async {
+          await widget.state.store.setThreadFlags(threadId, archived: archived);
+          if (!mounted) return;
+          await _load(silent: true);
+        });
+      case 'unread':
+        await widget.state.store.markThreadRead(threadId, read: false);
+        await widget.state.refreshCounts();
+        if (!mounted) return;
+        await _load(silent: true);
+        _tell('$title marked unread', undo: () async {
+          await widget.state.store.markThreadRead(threadId, read: true);
+          await widget.state.refreshCounts();
           if (!mounted) return;
           await _load(silent: true);
         });
       case 'block':
         await widget.state.store.blockThread(threadId);
+        await widget.state.refreshSuppressedSenders();
+        await widget.state.dismissConversationNotification(address);
         if (!mounted) return;
         await _load(silent: true);
         await widget.state.refreshCounts();
         if (!mounted) return;
         _tell('$title blocked', undo: () async {
           await widget.state.store.unblockThread(threadId);
+          await widget.state.refreshSuppressedSenders();
+          if (!mounted) return;
+          await _load(silent: true);
+          await widget.state.refreshCounts();
+        });
+      case 'unblock':
+        await widget.state.store.unblockThread(threadId);
+        await widget.state.refreshSuppressedSenders();
+        if (!mounted) return;
+        await _load(silent: true);
+        await widget.state.refreshCounts();
+        _tell('$title unblocked', undo: () async {
+          await widget.state.store.blockThread(threadId);
+          await widget.state.refreshSuppressedSenders();
+          if (!mounted) return;
+          await _load(silent: true);
+          await widget.state.refreshCounts();
+        });
+      case 'hide':
+        final List<int> ids = await widget.state.store.hideThread(threadId);
+        await widget.state.dismissConversationNotification(address);
+        await widget.state.refreshCounts();
+        if (!mounted) return;
+        await _load(silent: true);
+        _tell('$title hidden from SMSGrid', undo: () async {
+          await widget.state.store.restoreMessages(ids);
+          await widget.state.onDataReplaced();
           if (!mounted) return;
           await _load(silent: true);
           await widget.state.refreshCounts();
@@ -607,9 +816,84 @@ class _InboxScreenState extends State<InboxScreen> {
     for (final int t in threadIds) {
       await widget.state.store.blockThread(t);
     }
+    await widget.state.refreshSuppressedSenders();
     if (!mounted) return;
     setState(_selected.clear);
     await _load(silent: true);
+  }
+
+  Future<void> _bulkMove() async {
+    final List<int> ids = _selected.toList();
+    if (ids.isEmpty) return;
+    final String? category = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext ctx) {
+        final Skin s = SkinScope.of(ctx);
+        return Glass(
+          radius: 22,
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text('Move ${ids.length} ${ids.length == 1 ? 'message' : 'messages'}',
+                  style: Typo.title(s.text, size: 15)),
+              const SizedBox(height: 4),
+              Text('Moves these messages only; future messages keep their own sorting.',
+                  style: Typo.body(s.textFaint, size: 11.5)),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  for (final String c in kCategoryOrder)
+                    FilterPill(
+                      label: categoryLabel(c),
+                      selected: false,
+                      color: s.categoryColor(c),
+                      onTap: () => Navigator.of(ctx).pop(c),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (category == null || !mounted) return;
+    await widget.state.store.setMessagesCategory(ids, category);
+    if (!mounted) return;
+    setState(_selected.clear);
+    await _load(silent: true);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Moved to ${categoryLabel(category)}')),
+    );
+  }
+
+  Future<void> _bulkShare() async {
+    final List<Map<String, Object?>> selected = <Map<String, Object?>>[
+      for (final Map<String, Object?> r in _rows)
+        if (_selected.contains(((r['id'] as num?) ?? 0).toInt())) r,
+    ];
+    if (selected.isEmpty) return;
+    final String text = selected
+        .map((Map<String, Object?> r) =>
+            '${senderLabel('${r['sender'] ?? ''}')}: ${r['body'] ?? ''}')
+        .join('\n\n');
+    await widget.state.bridge.shareText(text, subject: 'Messages from SMSGrid');
+  }
+
+  Future<void> _markAllRead() async {
+    await widget.state.store.markAllRead();
+    await widget.state.refreshCounts();
+    if (!mounted) return;
+    await _load(silent: true);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('All messages marked read')),
+    );
   }
 
   Future<bool> _confirm(String title, String body) async {
@@ -687,6 +971,20 @@ class _InboxScreenState extends State<InboxScreen> {
                 tooltip: 'Search',
                 color: _hasFilters && !_searchOpen ? skin.accent : null,
                 onPressed: () => setState(() => _searchOpen = !_searchOpen),
+              ),
+              PopupMenuButton<String>(
+                tooltip: 'More',
+                color: skin.surface,
+                icon: Icon(Icons.more_vert_rounded, color: skin.textDim, size: 20),
+                onSelected: (String value) {
+                  if (value == 'mark_all_read') _markAllRead();
+                },
+                itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+                  const PopupMenuItem<String>(
+                    value: 'mark_all_read',
+                    child: Text('Mark all read'),
+                  ),
+                ],
               ),
               // The bottom bar owns the plus on phones. On wide screens there
               // is no bar, so the header keeps a compose button for the rail.
@@ -783,6 +1081,8 @@ class _InboxScreenState extends State<InboxScreen> {
               onStar: () => _bulk(star: true),
               onDelete: _bulkDelete,
               onBlock: _bulkBlock,
+              onMove: _bulkMove,
+              onShare: _bulkShare,
               onSelectAll: () => setState(() {
                 _selected
                   ..clear()
@@ -796,6 +1096,8 @@ class _InboxScreenState extends State<InboxScreen> {
               counts: _counts,
               skin: skin,
               archivedCount: _archivedTotal,
+              blockedCount: _blockedTotal,
+              unreadCount: state.unreadCount,
               onSelect: (String c) {
                 setState(() => _category = c);
                 _load();
@@ -870,10 +1172,21 @@ class _InboxScreenState extends State<InboxScreen> {
                         leading: _selecting
                             ? null
                             : ((_travel.isNotEmpty || _bookings.isNotEmpty) ||
-                                    (_jio.hasData && widget.state.jioBannerEnabled))
+                                    (_jio.hasData && widget.state.jioBannerEnabled) ||
+                                    (_pinned.isNotEmpty && _query.isEmpty))
                                 ? Column(
                                     crossAxisAlignment: CrossAxisAlignment.stretch,
                                     children: <Widget>[
+                                      if (_pinned.isNotEmpty && _query.isEmpty)
+                                        _PinnedStrip(
+                                          threads: _pinned,
+                                          skin: skin,
+                                          state: state,
+                                          onOpen: (int threadId, String address) async {
+                                            await _openThread(address);
+                                            await _load(silent: true);
+                                          },
+                                        ),
                                       if (_travel.isNotEmpty || _bookings.isNotEmpty)
                                         _TravelBanner(
                                           travel: _travel,
@@ -976,6 +1289,8 @@ class _FilterRow extends StatelessWidget {
     required this.skin,
     required this.onSelect,
     this.archivedCount = 0,
+    this.blockedCount = 0,
+    this.unreadCount = 0,
   });
 
   final String selected;
@@ -985,6 +1300,8 @@ class _FilterRow extends StatelessWidget {
 
   /// How many messages sit in the archive, for the pill's badge.
   final int archivedCount;
+  final int blockedCount;
+  final int unreadCount;
 
   @override
   Widget build(BuildContext context) {
@@ -1000,6 +1317,15 @@ class _FilterRow extends StatelessWidget {
                 label: 'All',
                 selected: selected == 'all',
                 onTap: () => onSelect('all'),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(left: 7),
+                child: FilterPill(
+                  label: 'Unread',
+                  selected: selected == 'unread',
+                  count: unreadCount,
+                  onTap: () => onSelect('unread'),
+                ),
               ),
               for (final String category in kCategoryOrder)
                 Padding(
@@ -1033,6 +1359,17 @@ class _FilterRow extends StatelessWidget {
                   onTap: () => onSelect('archived'),
                 ),
               ),
+              if (blockedCount > 0)
+                Padding(
+                  padding: const EdgeInsets.only(left: 7),
+                  child: FilterPill(
+                    label: 'Blocked',
+                    selected: selected == 'blocked',
+                    count: blockedCount,
+                    color: skin.danger,
+                    onTap: () => onSelect('blocked'),
+                  ),
+                ),
             ],
           ),
           // Soft edge so a pill leaving the viewport fades out instead of being
@@ -1506,6 +1843,95 @@ class _JioHistorySheet extends StatelessWidget {
 ///
 /// The old banner showed only the nearest journey and put "+N more" in its
 /// subtitle with no way to reach those N. Now the nearest journey keeps its
+/// Compact row of pinned conversations above the inbox banners. Pinning a
+/// sender keeps them one tap away without changing the newest-first message list.
+class _PinnedStrip extends StatelessWidget {
+  const _PinnedStrip({
+    required this.threads,
+    required this.skin,
+    required this.state,
+    required this.onOpen,
+  });
+
+  final List<Map<String, Object?>> threads;
+  final Skin skin;
+  final AppState state;
+  final void Function(int threadId, String address) onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: SizedBox(
+        height: 42,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: threads.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 7),
+          itemBuilder: (BuildContext context, int i) {
+            final Map<String, Object?> t = threads[i];
+            final String address = '${t['address'] ?? ''}';
+            final String custom = '${t['display_name'] ?? ''}'.trim();
+            final String contact = state.contactNameFor(address) ?? '';
+            final String name = custom.isNotEmpty
+                ? custom
+                : contact.isNotEmpty
+                    ? contact
+                    : senderLabel(address);
+            final int unread = ((t['unread'] as num?) ?? 0).toInt();
+            return Material(
+              color: Colors.transparent,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => onOpen(((t['id'] as num?) ?? 0).toInt(), address),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 11),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    color: skin.surface.withValues(alpha: 0.82),
+                    border: Border.all(
+                      color: unread > 0
+                          ? skin.accent.withValues(alpha: 0.45)
+                          : skin.line,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(Icons.push_pin_rounded, size: 12, color: skin.accent),
+                      const SizedBox(width: 5),
+                      Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Typo.body(skin.text, size: 12,
+                            weight: unread > 0 ? FontWeight.w700 : FontWeight.w500),
+                      ),
+                      if (unread > 0) ...<Widget>[
+                        const SizedBox(width: 5),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(7),
+                            color: skin.accent.withValues(alpha: 0.18),
+                          ),
+                          child: Text('$unread',
+                              style: Typo.num(skin.accent, size: 9.5,
+                                  weight: FontWeight.w700)),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
 /// one-tap View SMS, and whenever there is anything beyond it — a second trip, or
 /// any booking card — an explicit "View all N trips & bookings" row opens a
 /// board listing every one of them with its own View SMS / Open link.
@@ -2300,6 +2726,8 @@ class _SelectionBar extends StatelessWidget {
     required this.onDelete,
     required this.onBlock,
     required this.onSelectAll,
+    required this.onMove,
+    required this.onShare,
   });
 
   final int count;
@@ -2310,47 +2738,58 @@ class _SelectionBar extends StatelessWidget {
   final VoidCallback onDelete;
   final VoidCallback onBlock;
   final VoidCallback onSelectAll;
+  final VoidCallback onMove;
+  final VoidCallback onShare;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 2, 14, 8),
       child: Glass(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
         child: Row(
           children: <Widget>[
-            _Action(
-              icon: Icons.done_rounded,
-              label: 'Read',
-              skin: skin,
-              onTap: onMarkRead,
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: <Widget>[
+                    _Action(icon: Icons.done_rounded, label: 'Read', skin: skin, onTap: onMarkRead),
+                    _Action(
+                        icon: Icons.mark_email_unread_outlined,
+                        label: 'Unread',
+                        skin: skin,
+                        onTap: onMarkUnread),
+                    _Action(
+                        icon: Icons.star_outline_rounded,
+                        label: 'Star',
+                        skin: skin,
+                        onTap: onStar),
+                    _Action(
+                        icon: Icons.drive_file_move_outline,
+                        label: 'Move',
+                        skin: skin,
+                        onTap: onMove),
+                    _Action(
+                        icon: Icons.share_outlined,
+                        label: 'Share',
+                        skin: skin,
+                        onTap: onShare),
+                    _Action(
+                        icon: Icons.block_rounded,
+                        label: 'Block',
+                        skin: skin,
+                        onTap: onBlock),
+                    _Action(
+                        icon: Icons.delete_outline_rounded,
+                        label: 'Delete',
+                        skin: skin,
+                        danger: true,
+                        onTap: onDelete),
+                  ],
+                ),
+              ),
             ),
-            _Action(
-              icon: Icons.mark_email_unread_outlined,
-              label: 'Unread',
-              skin: skin,
-              onTap: onMarkUnread,
-            ),
-            _Action(
-              icon: Icons.star_outline_rounded,
-              label: 'Star',
-              skin: skin,
-              onTap: onStar,
-            ),
-            _Action(
-              icon: Icons.block_rounded,
-              label: 'Block',
-              skin: skin,
-              onTap: onBlock,
-            ),
-            _Action(
-              icon: Icons.delete_outline_rounded,
-              label: 'Delete',
-              skin: skin,
-              danger: true,
-              onTap: onDelete,
-            ),
-            const Spacer(),
             TextButton(
               onPressed: onSelectAll,
               style: TextButton.styleFrom(
@@ -2384,7 +2823,8 @@ class _Action extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final Color colour = danger ? skin.danger : skin.textDim;
-    return Expanded(
+    return SizedBox(
+      width: 54,
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
         onTap: onTap,
@@ -3143,6 +3583,9 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
   /// How many live messages this sender has, shown on the "view all" row.
   int _senderCount = 0;
 
+  /// Native delivery state for an outgoing message, when recorded.
+  String? _deliveryStatus;
+
   @override
   void initState() {
     super.initState();
@@ -3158,17 +3601,152 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
     final int senderCount = sender.trim().isEmpty
         ? 0
         : await widget.state.store.senderMessageCount(sender);
+    String? delivery;
+    if ('${_message['direction'] ?? 'in'}' == 'out') {
+      final String key = '${_message['external_id'] ?? ''}';
+      if (key.isNotEmpty) {
+        delivery = await widget.state.bridge.deliveryStatus(key);
+      }
+    }
     if (!mounted) return;
     setState(() {
       _rules = rules;
       _txn = txn;
       _senderCount = senderCount;
+      _deliveryStatus = delivery;
       _verdict = widget.state.engine.classify(
         sender,
         (_message['body'] as String?) ?? '',
         userRules: rules,
       );
     });
+  }
+
+  Future<void> _shareMessage() async {
+    final String body = '${_message['body'] ?? ''}';
+    await widget.state.bridge.shareText(
+      body,
+      subject: 'Message from ${senderLabel('${_message['sender'] ?? ''}')}',
+    );
+  }
+
+  Future<void> _forwardMessage() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => ComposeScreen(
+          state: widget.state,
+          initialBody: '${_message['body'] ?? ''}',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _markUnread() async {
+    await widget.state.store.markRead((_message['id']! as num).toInt(), read: false);
+    await widget.state.refreshCounts();
+    if (!mounted) return;
+    Navigator.of(context).pop();
+  }
+
+  Future<void> _addReminderFromMessage() async {
+    final String sender = '${_message['sender'] ?? ''}';
+    final String body = '${_message['body'] ?? ''}';
+    final int receivedAt = ((_message['received_at'] as num?) ?? 0).toInt();
+    final Reminder? parsed =
+        extractReminder(body, nowMs: receivedAt, category: '${_message['category'] ?? 'personal'}');
+    final TextEditingController titleC = TextEditingController(
+      text: parsed?.title ?? 'Follow up: ${senderLabel(sender)}',
+    );
+    final TextEditingController noteC = TextEditingController(text: body);
+    DateTime when = DateTime.now().add(const Duration(days: 1));
+    int leadMinutes = 1440;
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => StatefulBuilder(
+        builder: (BuildContext ctx, StateSetter setInner) => AlertDialog(
+          title: const Text('Add reminder'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                TextField(
+                  controller: titleC,
+                  autofocus: true,
+                  decoration: const InputDecoration(labelText: 'Reminder name'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: noteC,
+                  minLines: 2,
+                  maxLines: 4,
+                  decoration: const InputDecoration(labelText: 'Notes (from this SMS)'),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: <Widget>[
+                    Text(absoluteTime(when.millisecondsSinceEpoch),
+                        style: const TextStyle(fontSize: 12)),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: () async {
+                        final DateTime? picked = await showDatePicker(
+                          context: ctx,
+                          initialDate: when,
+                          firstDate: DateTime.now().subtract(const Duration(days: 1)),
+                          lastDate: DateTime.now().add(const Duration(days: 365 * 3)),
+                        );
+                        if (picked != null) setInner(() => when = picked);
+                      },
+                      child: const Text('Change date'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  children: <Widget>[
+                    for (final (int m, String label) in <(int, String)>[
+                      (60, '1 hour before'),
+                      (180, '3 hours before'),
+                      (1440, '1 day before'),
+                      (4320, '3 days before'),
+                    ])
+                      ChoiceChip(
+                        label: Text(label, style: const TextStyle(fontSize: 11)),
+                        selected: leadMinutes == m,
+                        onSelected: (_) => setInner(() => leadMinutes = m),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add')),
+          ],
+        ),
+      ),
+    );
+    if (ok == true && titleC.text.trim().isNotEmpty) {
+      final DateTime due = DateTime(when.year, when.month, when.day, 9);
+      await widget.state.store.addManualReminder(
+        title: titleC.text.trim(),
+        dueAt: due.millisecondsSinceEpoch,
+        notes: noteC.text.trim().isEmpty ? null : noteC.text.trim(),
+        messageId: (_message['id']! as num).toInt(),
+        leadMinutes: leadMinutes,
+      );
+      await widget.state.scheduleReminders();
+      await widget.state.refreshCounts();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Reminder added · see it in Tracker')),
+      );
+    }
+    titleC.dispose();
+    noteC.dispose();
   }
 
   /// Open the whole conversation with this message's sender. The detail screen
@@ -3283,6 +3861,7 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
     );
     if (ok != true) return;
     await widget.state.store.blockThread(((_message['thread_id'] as num?) ?? 0).toInt());
+    await widget.state.refreshSuppressedSenders();
     await widget.state.refreshCounts();
     if (!mounted) return;
     Navigator.of(context).pop();
@@ -3361,6 +3940,14 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
                             _openSenderThread();
                           case 'copy':
                             Clipboard.setData(ClipboardData(text: body));
+                          case 'share':
+                            _shareMessage();
+                          case 'forward':
+                            _forwardMessage();
+                          case 'reminder':
+                            _addReminderFromMessage();
+                          case 'unread':
+                            _markUnread();
                           case 'block':
                             _block();
                           case 'delete':
@@ -3376,7 +3963,11 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
                                 : 'All messages from ${senderLabel(sender)}',
                           ),
                         ),
+                        const PopupMenuItem<String>(value: 'reminder', child: Text('Add reminder')),
+                        const PopupMenuItem<String>(value: 'share', child: Text('Share')),
+                        const PopupMenuItem<String>(value: 'forward', child: Text('Forward')),
                         const PopupMenuItem<String>(value: 'copy', child: Text('Copy text')),
+                        const PopupMenuItem<String>(value: 'unread', child: Text('Mark unread')),
                         const PopupMenuItem<String>(value: 'block', child: Text('Block sender')),
                         const PopupMenuItem<String>(value: 'delete', child: Text('Hide message')),
                       ],
@@ -3430,6 +4021,47 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
                               ),
                             ],
                           ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Glass(
+                      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+                      child: Wrap(
+                        spacing: 14,
+                        runSpacing: 8,
+                        children: <Widget>[
+                          _MetaItem(
+                            icon: Icons.schedule_rounded,
+                            label: absoluteTime(receivedAt),
+                            skin: skin,
+                          ),
+                          if ('${_message['sim'] ?? ''}'.trim().isNotEmpty)
+                            _MetaItem(
+                              icon: Icons.sim_card_outlined,
+                              label: '${_message['sim']}',
+                              skin: skin,
+                            ),
+                          _MetaItem(
+                            icon: '${_message['direction'] ?? 'in'}' == 'out'
+                                ? Icons.north_east_rounded
+                                : Icons.south_west_rounded,
+                            label: '${_message['direction'] ?? 'in'}' == 'out'
+                                ? 'Sent'
+                                : 'Received',
+                            skin: skin,
+                          ),
+                          if ('${_message['direction'] ?? 'in'}' == 'out')
+                            _MetaItem(
+                              icon: Icons.done_all_rounded,
+                              label: _deliveryLabel(_deliveryStatus),
+                              color: _deliveryStatus == 'failed'
+                                  ? skin.danger
+                                  : _deliveryStatus == 'delivered'
+                                      ? skin.positive
+                                      : skin.textDim,
+                              skin: skin,
+                            ),
                         ],
                       ),
                     ),
@@ -3809,6 +4441,21 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
   }
 
   /// "Spent ₹100 on a credit card" reads better than "Debit ₹100".
+  String _deliveryLabel(String? status) {
+    switch (status) {
+      case 'delivered':
+        return 'Delivered';
+      case 'sent':
+        return 'Sent';
+      case 'failed':
+        return 'Failed to send';
+      case 'sending':
+        return 'Sending…';
+      default:
+        return 'Sent';
+    }
+  }
+
   String _moneyTitle(String direction, double amount) {
     final String kind = (_txn?['kind'] as String?) ?? 'spend';
     final String instrument = (_txn?['instrument'] as String?) ?? '';
@@ -3866,6 +4513,33 @@ class _MessageDetailScreenState extends State<MessageDetailScreen> {
     }
     if (peak <= 0) return 0;
     return ((scores[category] ?? 0) / peak).clamp(0.0, 1.0);
+  }
+}
+
+class _MetaItem extends StatelessWidget {
+  const _MetaItem({
+    required this.icon,
+    required this.label,
+    required this.skin,
+    this.color,
+  });
+
+  final IconData icon;
+  final String label;
+  final Skin skin;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Icon(icon, size: 13, color: color ?? skin.textFaint),
+        const SizedBox(width: 4),
+        Text(label,
+            style: Typo.body(color ?? skin.textDim, size: 11, height: 1.3)),
+      ],
+    );
   }
 }
 

@@ -3,6 +3,7 @@ package app.smsgrid.smsgrid
 import android.app.role.RoleManager
 import android.app.AlarmManager
 import android.content.BroadcastReceiver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -11,9 +12,12 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.ContactsContract
 import android.provider.Settings
 import android.provider.Telephony
+import android.speech.RecognizerIntent
+import android.telephony.SubscriptionManager
 import android.telephony.SmsManager
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterFragmentActivity
@@ -50,10 +54,20 @@ class MainActivity : FlutterFragmentActivity() {
         // answer.
         const val REQUEST_SAVE_BACKUP = 4101
         const val REQUEST_OPEN_BACKUP = 4102
+        const val REQUEST_SPEECH = 4103
     }
 
-    /// Recipient and body from a `sms:` / `smsto:` intent, consumed once by Dart.
+    /// Recipient and body from a `sms:` / `smsto:` / shared-text intent, consumed
+    /// once by Dart.
     private var pendingCompose: Map<String, Any?>? = null
+
+    /// Launcher shortcut requested at cold start: `new_message`, `reminders` or
+    /// `latest`, consumed once by Dart.
+    private var pendingShortcut: String? = null
+
+    /// One in-flight speech-recognition result. The system speech activity answers
+    /// through onActivityResult, so the channel result waits here.
+    private var pendingSpeechResult: MethodChannel.Result? = null
 
     /// A tapped notification waiting for the Dart side to ask for it (cold start).
     private var pendingOpen: Map<String, Any?>? = null
@@ -101,6 +115,7 @@ class MainActivity : FlutterFragmentActivity() {
         requestHighestRefreshRate()
         captureComposeIntent(intent)
         captureOpenIntent(intent)
+        captureShortcutIntent(intent)
         try {
             val filter = IntentFilter(ACTION_DATA_CHANGED)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -166,6 +181,7 @@ class MainActivity : FlutterFragmentActivity() {
         setIntent(intent)
         captureComposeIntent(intent)
         captureOpenIntent(intent)
+        captureShortcutIntent(intent)
     }
 
     /**
@@ -182,9 +198,21 @@ class MainActivity : FlutterFragmentActivity() {
         when (requestCode) {
             REQUEST_SAVE_BACKUP -> finishSave(resultCode, data)
             REQUEST_OPEN_BACKUP -> finishOpen(resultCode, data)
+            REQUEST_SPEECH -> finishSpeech(resultCode, data)
             SmsRoles.REQUEST_CODE_SMS_ROLE -> reportRoleChoice()
             else -> return
         }
+    }
+
+    private fun finishSpeech(resultCode: Int, data: Intent?) {
+        val result = pendingSpeechResult ?: return
+        pendingSpeechResult = null
+        if (resultCode != RESULT_OK) {
+            result.success(null)
+            return
+        }
+        val texts = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+        result.success(texts?.firstOrNull())
     }
 
     /// The system's answer to the SMS-role request (or the return from an OEM
@@ -319,8 +347,31 @@ class MainActivity : FlutterFragmentActivity() {
         intent.removeExtra(Notifier.EXTRA_OPEN_DATE)
     }
 
-    /// Turn a `smsto:+91...?body=...` intent into a compose request.
+    private fun captureShortcutIntent(intent: Intent?) {
+        val action = intent?.action ?: return
+        val shortcut = when (action) {
+            "app.smsgrid.smsgrid.action.NEW_MESSAGE" -> "new_message"
+            "app.smsgrid.smsgrid.action.REMINDERS" -> "reminders"
+            "app.smsgrid.smsgrid.action.LATEST" -> "latest"
+            else -> return
+        }
+        pendingShortcut = shortcut
+        intent.action = Intent.ACTION_MAIN
+    }
+
+    /// Turn a `smsto:+91...?body=...` intent or shared text into a compose request.
     private fun captureComposeIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND) {
+            val type = intent.type ?: ""
+            if (type.startsWith("text/")) {
+                val shared = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+                if (shared.isNotEmpty()) {
+                    pendingCompose = mapOf("to" to "", "body" to shared)
+                    intent.action = Intent.ACTION_MAIN
+                }
+            }
+            return
+        }
         if (intent?.action != Intent.ACTION_SENDTO && intent?.action != Intent.ACTION_VIEW) return
         val uri = intent.data ?: return
         if (uri.scheme !in setOf("sms", "smsto", "mms", "mmsto")) return
@@ -389,6 +440,155 @@ class MainActivity : FlutterFragmentActivity() {
                         val enabled = call.argument<Boolean>("enabled") ?: true
                         Notifier.setEnabled(this, enabled)
                         result.success(null)
+                    }
+
+                    "setNotificationPolicy" -> {
+                        NotificationPolicy.setPolicy(
+                            this,
+                            messages = call.argument<Boolean>("messages") ?: true,
+                            otp = call.argument<Boolean>("otp") ?: true,
+                            reminders = call.argument<Boolean>("reminders") ?: true,
+                            backup = call.argument<Boolean>("backup") ?: true,
+                            hideContent = call.argument<Boolean>("hideContent") ?: false,
+                        )
+                        result.success(null)
+                    }
+
+                    "setSuppressedSenders" -> {
+                        val keys = call.argument<List<String>>("keys").orEmpty()
+                        NotificationPolicy.setSuppressed(this, keys)
+                        result.success(null)
+                    }
+
+                    "setQuickReplies" -> {
+                        val replies = call.argument<List<String>>("replies").orEmpty()
+                        NotificationPolicy.setQuickReplies(this, replies)
+                        result.success(null)
+                    }
+
+                    "shareText" -> {
+                        val text = call.argument<String>("text").orEmpty()
+                        val subject = call.argument<String>("subject")
+                        result.success(shareText(text, subject))
+                    }
+
+                    "dialNumber" -> {
+                        val number = call.argument<String>("number").orEmpty()
+                        result.success(dialNumber(number))
+                    }
+
+                    "addContact" -> {
+                        val number = call.argument<String>("number").orEmpty()
+                        result.success(addContact(number))
+                    }
+
+                    "viewContact" -> {
+                        val number = call.argument<String>("number").orEmpty()
+                        result.success(viewContact(number))
+                    }
+
+                    "listSims" -> result.success(listSims())
+
+                    "deliveryStatus" -> {
+                        val key = call.argument<String>("key").orEmpty()
+                        result.success(DeliveryStatusStore.get(this, key))
+                    }
+
+                    "recognizeSpeech" -> {
+                        if (pendingSpeechResult != null) {
+                            result.error("busy", "Speech recognition is already open", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(
+                                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+                                )
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your message")
+                            }
+                            pendingSpeechResult = result
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, REQUEST_SPEECH)
+                        } catch (_: Exception) {
+                            pendingSpeechResult = null
+                            result.success(null)
+                        }
+                    }
+
+                    "scheduleSms" -> {
+                        val id = call.argument<Int>("id") ?: -1
+                        val at = call.argument<Number>("at")?.toLong() ?: -1L
+                        val to = call.argument<String>("to").orEmpty()
+                        val body = call.argument<String>("body").orEmpty()
+                        val subId = call.argument<Number>("subscriptionId")?.toInt()
+                        if (id >= 0 && at > 0 && to.isNotBlank() && body.isNotBlank()) {
+                            ScheduledSmsScheduler.schedule(
+                                this,
+                                ScheduledSmsScheduler.Alarm(id, at, to, body, subId),
+                            )
+                            result.success(null)
+                        } else {
+                            result.error("bad_alarm", "Scheduled message details are incomplete", null)
+                        }
+                    }
+
+                    "cancelScheduledSms" -> {
+                        val id = call.argument<Int>("id") ?: -1
+                        if (id >= 0) ScheduledSmsScheduler.cancel(this, id)
+                        result.success(null)
+                    }
+
+                    "openNotificationChannelSettings" -> {
+                        val channelId = call.argument<String>("channelId").orEmpty()
+                        result.success(openChannelSettings(channelId))
+                    }
+
+                    "requestIgnoreBatteryOptimization" -> {
+                        result.success(requestIgnoreBatteryOptimization())
+                    }
+
+                    "isIgnoringBatteryOptimizations" -> {
+                        val pm = getSystemService(PowerManager::class.java)
+                        result.success(pm?.isIgnoringBatteryOptimizations(packageName) ?: false)
+                    }
+
+                    "consumeShortcutIntent" -> {
+                        val shortcut = pendingShortcut
+                        pendingShortcut = null
+                        result.success(shortcut)
+                    }
+
+                    "secureSet" -> {
+                        val name = call.argument<String>("name").orEmpty()
+                        val value = call.argument<String>("value").orEmpty()
+                        result.success(
+                            name.isNotEmpty() && SecureStore.set(this, name, value)
+                        )
+                    }
+
+                    "secureGet" -> {
+                        val name = call.argument<String>("name").orEmpty()
+                        result.success(
+                            if (name.isEmpty()) null else SecureStore.get(this, name)
+                        )
+                    }
+
+                    "secureDelete" -> {
+                        val name = call.argument<String>("name").orEmpty()
+                        if (name.isNotEmpty()) SecureStore.delete(this, name)
+                        result.success(null)
+                    }
+
+                    "saveAutoBackup" -> {
+                        val name = call.argument<String>("name").orEmpty()
+                        val bytes = call.argument<ByteArray>("bytes")
+                        if (name.isEmpty() || bytes == null) {
+                            result.success(null)
+                        } else {
+                            result.success(saveAutoBackup(name, bytes))
+                        }
                     }
 
                     "isDefaultSmsApp" -> {
@@ -476,12 +676,20 @@ class MainActivity : FlutterFragmentActivity() {
                     "sendSms" -> {
                         val to = call.argument<String>("to").orEmpty().trim()
                         val body = call.argument<String>("body").orEmpty()
+                        val subscriptionId = call.argument<Number>("subscriptionId")?.toInt()
+                        val localKey = call.argument<String>("localKey")
                         if (to.isBlank() || body.isBlank()) {
                             result.error("empty", "A recipient and a message are required", null)
                             return@setMethodCallHandler
                         }
                         try {
-                            sendSms(to, body)
+                            SmsSender.send(
+                                context = this,
+                                to = to,
+                                body = body,
+                                subscriptionId = subscriptionId,
+                                localKey = localKey,
+                            )
                             result.success(null)
                         } catch (error: Exception) {
                             result.error("send_failed", error.message ?: "Could not send", null)
@@ -771,40 +979,197 @@ class MainActivity : FlutterFragmentActivity() {
      * in any other app would be missing their own half of it. The insert is
      * best-effort — failing to file a copy must never look like failing to send.
      */
-    private fun sendSms(to: String, body: String) {
-        val manager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            getSystemService(SmsManager::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            SmsManager.getDefault()
-        } ?: throw IllegalStateException("This device reports no SMS service")
-
-        // sendTextMessage is single-part only; a message over 160 characters
-        // silently truncates or throws, so divide it and send multipart.
-        val parts = manager.divideMessage(body)
-        if (parts.size > 1) {
-            manager.sendMultipartTextMessage(to, null, parts, null, null)
-        } else {
-            manager.sendTextMessage(to, null, body, null, null)
+    private fun shareText(text: String, subject: String?): Boolean {
+        if (text.isBlank()) return false
+        return try {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+                if (!subject.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+            }
+            startActivity(Intent.createChooser(send, "Share"))
+            true
+        } catch (_: Exception) {
+            false
         }
-        persistSent(to, body)
     }
 
-    private fun persistSent(to: String, body: String) {
-        val now = System.currentTimeMillis()
-        val values = ContentValues().apply {
-            put("address", to)
-            put("body", body)
-            put("date", now)
-            put("date_sent", now)
-            put("read", 1)
-            put("seen", 1)
-            put("type", 2) // Telephony.Sms.MESSAGE_TYPE_SENT
-        }
-        try {
-            contentResolver.insert(Uri.parse("content://sms/sent"), values)
+    private fun dialNumber(number: String): Boolean {
+        val cleaned = number.trim()
+        if (cleaned.isEmpty()) return false
+        return try {
+            startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(cleaned)}")))
+            true
         } catch (_: Exception) {
-            // Not the default app, or no write access: the message still went out.
+            false
+        }
+    }
+
+    private fun addContact(number: String): Boolean {
+        val cleaned = number.trim()
+        if (cleaned.isEmpty()) return false
+        return try {
+            val intent = Intent(Intent.ACTION_INSERT_OR_EDIT).apply {
+                type = ContactsContract.Contacts.CONTENT_ITEM_TYPE
+                putExtra(ContactsContract.Intents.Insert.PHONE, cleaned)
+            }
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun viewContact(number: String): Boolean {
+        val cleaned = number.trim()
+        if (cleaned.isEmpty()) return false
+        if (!hasContactsPermission()) return false
+        return try {
+            val uri = Uri.withAppendedPath(
+                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                Uri.encode(cleaned),
+            )
+            var id: Long? = null
+            contentResolver.query(
+                uri,
+                arrayOf(ContactsContract.PhoneLookup._ID),
+                null,
+                null,
+                null,
+            )?.use { c ->
+                if (c.moveToFirst()) id = c.getLong(0)
+            }
+            val contactId = id ?: return false
+            val view = Intent(
+                Intent.ACTION_VIEW,
+                ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, contactId),
+            )
+            startActivity(view)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun listSims(): List<Map<String, Any?>> {
+        if (checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return emptyList()
+        }
+        val out = ArrayList<Map<String, Any?>>()
+        try {
+            val sm = getSystemService(SubscriptionManager::class.java)
+            val infos = sm?.activeSubscriptionInfoList ?: emptyList()
+            for (info in infos) {
+                val slot = info.simSlotIndex
+                val name = info.displayName?.toString()?.trim().orEmpty()
+                val carrier = info.carrierName?.toString()?.trim().orEmpty()
+                val label = name.ifEmpty { carrier }.ifEmpty { "SIM ${slot + 1}" }
+                out.add(
+                    mapOf(
+                        "id" to info.subscriptionId,
+                        "slotIndex" to slot,
+                        "label" to label,
+                        "carrier" to carrier,
+                    )
+                )
+            }
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        return out
+    }
+
+    private fun openChannelSettings(channelId: String): Boolean {
+        if (channelId.isBlank()) return false
+        return try {
+            val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                putExtra(Settings.EXTRA_CHANNEL_ID, channelId)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            openAppNotificationSettings(packageName)
+        }
+    }
+
+    private fun requestIgnoreBatteryOptimization(): Boolean {
+        return try {
+            val pm = getSystemService(PowerManager::class.java)
+            if (pm?.isIgnoringBatteryOptimizations(packageName) == true) return true
+            val intent = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName"),
+            )
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    /**
+     * Save an encrypted automatic backup into Downloads/SMSGrid without a file
+     * picker. Only one rolling file (`smsgrid-auto-backup.sgrid`) is kept, so a
+     * forgotten folder never fills the phone with copies. Returns a display path
+     * or null when the platform refused.
+     */
+    private fun saveAutoBackup(name: String, bytes: ByteArray): String? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = contentResolver
+                val relative = "Download/SMSGrid"
+                try {
+                    resolver.delete(
+                        android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} = ? AND "
+                            + "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                        arrayOf(name, "$relative%"),
+                    )
+                } catch (_: Exception) {
+                }
+                val values = ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                    put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, relative)
+                    put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    values,
+                ) ?: return null
+                resolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                } ?: return null
+                val done = ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                resolver.update(uri, done, null, null)
+                "Download/SMSGrid/$name"
+            } else {
+                val dir = java.io.File(
+                    android.os.Environment.getExternalStoragePublicDirectory(
+                        android.os.Environment.DIRECTORY_DOWNLOADS
+                    ),
+                    "SMSGrid",
+                )
+                if (!dir.exists()) dir.mkdirs()
+                val file = java.io.File(dir, name)
+                file.writeBytes(bytes)
+                "Download/SMSGrid/$name"
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

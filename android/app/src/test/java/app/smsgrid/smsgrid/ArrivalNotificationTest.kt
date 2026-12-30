@@ -42,11 +42,12 @@ class ArrivalNotificationTest {
     }
 
     @Test
-    fun aPlainMessageGetsJustMarkAsRead() {
+    fun aPlainMessageGetsReplyAndMarkAsRead() {
         Notifier.notifyArrival(context, "+919840000000", "Dinner at 8?", System.currentTimeMillis())
         val posted = RobolectricShadows.single(nm)
-        assertEquals(listOf("Mark as read"), posted.actions.map { it.title.toString() })
+        assertEquals(listOf("Reply", "Mark as read"), posted.actions.map { it.title.toString() })
         assertEquals(0L, posted.timeoutAfter)
+        org.junit.Assert.assertNotNull(posted.deleteIntent)
     }
 
     @Test

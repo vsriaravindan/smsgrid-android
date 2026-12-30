@@ -25,7 +25,13 @@ import 'package:smsgrid/src/app_state.dart';
 import 'package:smsgrid/src/core/rules.dart';
 import 'package:smsgrid/src/data/store.dart';
 import 'package:smsgrid/src/ui/cards_screen.dart';
+import 'package:smsgrid/src/ui/about_screen.dart';
+import 'package:smsgrid/src/ui/backup_screen.dart';
+import 'package:smsgrid/src/ui/cleanup_screen.dart';
 import 'package:smsgrid/src/ui/daily_spend_screen.dart';
+import 'package:smsgrid/src/ui/investments_screen.dart';
+import 'package:smsgrid/src/ui/offers_screen.dart';
+import 'package:smsgrid/src/ui/quick_replies_screen.dart';
 import 'package:smsgrid/src/ui/design.dart';
 import 'package:smsgrid/src/ui/compose_screen.dart';
 import 'package:smsgrid/src/ui/inbox_screen.dart';
@@ -313,6 +319,40 @@ Widget wrap(Widget child, Skin skin) {
   );
 }
 
+
+Future<AppState> seedWithExtras(WidgetTester tester) async {
+  final AppState state = (await tester.runAsync(seed))!;
+  final int now = DateTime.now().millisecondsSinceEpoch;
+  await tester.runAsync(() async {
+    await state.store.ingest(
+      externalId: 'extra_offer_1',
+      sender: 'VM-SWIGGY',
+      body: 'Hungry? Use code SAVE50 on Swiggy orders above Rs 299. '
+          'Valid till 31 Dec 2026. https://swiggy.com/offer',
+      receivedAt: now - 3600000,
+      engine: state.engine,
+    );
+    await state.store.ingest(
+      externalId: 'extra_offer_2',
+      sender: 'VM-AXISMF',
+      body: 'Your SIP of Rs 5,000 in Axis Bluechip Fund has been debited. '
+          'NAV Rs 52.40. 95.420 units allotted.',
+      receivedAt: now - 7200000,
+      engine: state.engine,
+    );
+    await state.store.ingest(
+      externalId: 'extra_parcel_1',
+      sender: 'VM-DELHIVERY',
+      body: 'Delhivery: Your parcel for Item: Wireless Mouse (Order ID ORD-99881) '
+          'is out for delivery. COD Rs 1,499. Delivery agent Ramesh can be reached '
+          'at 9876543210. Track: https://www.delhivery.com/track/ABC12345678',
+      receivedAt: now - 1800000,
+      engine: state.engine,
+    );
+  });
+  return state;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -566,6 +606,49 @@ void main() {
     // Taller than a phone: the checklist it is meant to show sits below the
     // fold at 844, and a screenshot of the top half proves nothing about it.
     await shoot(tester, 'settings-role-broken-tall', const Size(390, 1180),
+        (BuildContext _) => SettingsScreen(state: state));
+  });
+
+  testWidgets('offers and coupon codes', (WidgetTester tester) async {
+    final AppState state = await seedWithExtras(tester);
+    await shoot(tester, 'offers-390', kPhone,
+        (BuildContext _) => OffersScreen(state: state));
+  });
+
+  testWidgets('investments', (WidgetTester tester) async {
+    final AppState state = await seedWithExtras(tester);
+    await shoot(tester, 'investments-390', kPhone,
+        (BuildContext _) => InvestmentsScreen(state: state));
+  });
+
+  testWidgets('quick replies manager', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    await shoot(tester, 'quick-replies-390', kPhone,
+        (BuildContext _) => QuickRepliesScreen(state: state));
+  });
+
+  testWidgets('storage and cleanup', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    await shoot(tester, 'cleanup-390', kPhone,
+        (BuildContext _) => CleanupScreen(state: state));
+  });
+
+  testWidgets('backup screen', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    await shoot(tester, 'backup-390', kPhone,
+        (BuildContext _) => BackupScreen(state: state));
+  });
+
+  testWidgets('about and privacy', (WidgetTester tester) async {
+    await tester.runAsync(seed);
+    await shoot(tester, 'about-390', kPhone,
+        (BuildContext _) => const AboutScreen());
+  });
+
+  testWidgets('settings full list at tall phone', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    _pretendDeviceReport(state);
+    await shoot(tester, 'settings-full-tall', const Size(390, 2300),
         (BuildContext _) => SettingsScreen(state: state));
   });
 }
