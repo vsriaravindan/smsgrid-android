@@ -29,6 +29,7 @@ import 'booking_widgets.dart';
 import 'compose_screen.dart';
 import 'design.dart';
 import 'format.dart';
+import 'pnr_status.dart';
 import 'sender_thread_screen.dart';
 import 'shell.dart';
 
@@ -2332,6 +2333,7 @@ class _TravelBanner extends StatelessWidget {
       final int dueAt = ((t['due_at'] as num?) ?? 0).toInt();
       final String title = '${t['title'] ?? 'Upcoming journey'}';
       final List<_TicketFact> facts = _facts(t);
+      final String? tripPnr = pnrOfRow(t);
       final String countdown = travelCountdown(dueAt, nowMs: now);
       final String spoken = <String>[
         'Upcoming journey',
@@ -2434,6 +2436,60 @@ class _TravelBanner extends StatelessWidget {
                 if (facts.isNotEmpty) ...<Widget>[
                   const SizedBox(height: 12),
                   _factsPanel(facts),
+                ],
+                if (tripPnr != null) ...<Widget>[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: <Widget>[
+                      OutlinedButton.icon(
+                        onPressed: () => requestPnrStatus(context, state, t),
+                        icon: Icon(Icons.sync_rounded, size: 14, color: skin.warning),
+                        label: Text(
+                          'PNR Status',
+                          style: Typo.body(skin.warning, size: 11,
+                              weight: FontWeight.w700),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 34),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          side: BorderSide(
+                            color: skin.warning.withValues(alpha: 0.55),
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(17),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            if (bookingStatusOf(t) != null)
+                              Text(
+                                'Booking status: ${bookingStatusOf(t)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Typo.body(skin.textDim, size: 10,
+                                        height: 1.25)
+                                    .copyWith(fontStyle: FontStyle.italic),
+                              ),
+                            if ((t['pnr_checked_at'] as num?) != null)
+                              Text(
+                                pnrCheckedLabel(
+                                    (t['pnr_checked_at'] as num).toInt()),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Typo.body(skin.textFaint, size: 10,
+                                        height: 1.25)
+                                    .copyWith(fontStyle: FontStyle.italic),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ],
               ],
             ),

@@ -11,7 +11,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show MissingPluginException, rootBundle;
+import 'package:flutter/services.dart' show MissingPluginException, PlatformException, rootBundle;
 import 'package:local_auth/local_auth.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -706,6 +706,43 @@ class AppState extends ChangeNotifier {
       // and the Backup screen still tell the owner their last good copy.
       return null;
     }
+  }
+
+  /// Send `PNR <pnr>` to 139 (Indian Railways) and remember when it was asked.
+  /// Returns null on success or the owner-facing error sentence.
+  Future<String?> sendPnrStatusQuery({
+    required int reminderId,
+    required String pnr,
+  }) async {
+    final String clean = pnr.trim().toUpperCase();
+    if (clean.isEmpty) return 'This booking has no PNR to check.';
+    bool granted = false;
+    try {
+      granted = (await Permission.sms.request()).isGranted;
+    } on MissingPluginException {
+      granted = false;
+    } on PlatformException {
+      granted = false;
+    } catch (_) {
+      granted = false;
+    }
+    if (!granted) {
+      return 'SMS permission was not granted. Allow SMS in system settings to check PNR status.';
+    }
+    try {
+      await _bridge.sendStatusSms('139', 'PNR $clean');
+    } on SmsSendException catch (error) {
+      return error.message;
+    } catch (error) {
+      return error.toString();
+    }
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    try {
+      await store.markPnrChecked(reminderId, now);
+    } catch (_) {}
+    dataVersion++;
+    notifyListeners();
+    return null;
   }
 
   /// Re-arm every pending scheduled SMS (after boot/resume or a restore).

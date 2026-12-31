@@ -39,7 +39,7 @@ import 'sms_export.dart';
 /// v14: manual money corrections (`transactions.manual`, `excluded`), explicit
 /// payment movement ids, card-payment attribution/manual-settle flags, reminder
 /// lead times and recurrence, and learned merchant categories.
-const int kSchemaVersion = 21;
+const int kSchemaVersion = 22;
 
 /// The lookback the account-movement replay reads.
 ///
@@ -321,6 +321,7 @@ class Store {
     await _applyV19(db);
     await _applyV20(db);
     await _applyV21(db);
+    await _applyV22(db);
   }
 
   /// Version 1 shape, byte for byte.
@@ -2246,6 +2247,11 @@ class Store {
     if (from < 14) {
       await _applyV14(db);
     }
+    // v22's reminder columns must exist before v15/v16 rebuild reminders through
+    // the current extractor, which writes booking_status and pnr_checked_at.
+    if (from < 22) {
+      await _applyV22(db);
+    }
     if (from < 13) {
       await _applyV13(db);
     }
@@ -2269,6 +2275,19 @@ class Store {
     }
     if (from < 21) {
       await _applyV21(db);
+    }
+  }
+
+  /// Version 22: PNR status tracking on train reminders — original booking
+  /// status and when the current status was last checked/updated.
+  static Future<void> _applyV22(sql.Database db) async {
+    final List<Map<String, Object?>> cols = await db.rawQuery('PRAGMA table_info(reminders)');
+    final Set<String> have = <String>{for (final Map<String, Object?> c in cols) '${c['name']}'};
+    if (!have.contains('booking_status')) {
+      await db.execute('ALTER TABLE reminders ADD COLUMN booking_status TEXT');
+    }
+    if (!have.contains('pnr_checked_at')) {
+      await db.execute('ALTER TABLE reminders ADD COLUMN pnr_checked_at INTEGER');
     }
   }
 
@@ -3105,6 +3124,14 @@ class Store {
         now: now,
         receivedAt: record.receivedAt,
       );
+    } else if (received) {
+      // A RailOne / 139 PNR status reply may omit a parseable journey date; it
+      // still updates the existing booking's status, coach/seat and chart state.
+      final PnrStatus? status =
+          extractPnrStatus(record.body, nowMs: record.receivedAt);
+      if (status != null && status.hasStatus) {
+        await _applyPnrStatusUpdate(txn, status, now: record.receivedAt);
+      }
     }
 
     // Bookings that are not a dated journey (BookMyShow, RedBus invoice,
@@ -3406,12 +3433,17 @@ class Store {
       'berth': reminder.berth,
       'train_name': reminder.trainName,
       'ticket_status': reminder.ticketStatus,
+      'booking_status': reminder.bookingStatus,
+      'pnr_checked_at': reminder.statusCheckedAt,
       'notify_at': _notifyAt(reminder.dueAt, now),
     };
 
     // A journey is identified by its PNR (or train/flight), not by a three-day
     // window: two unrelated trips two days apart are two reminders, while a
-    // restated chart message for the same PNR updates one row.
+    // restated chart message or a 139 status reply for the same PNR updates one
+    // row. For an update, a field the newer SMS does not mention keeps the old
+    // value; the original source message and title stay attached so View SMS
+    // opens the booking the reminder came from.
     final List<Map<String, Object?>> same = reminder.kind == 'travel' && issuer != null
         ? await txn.query(
             'reminders',
@@ -3428,6 +3460,52 @@ class Store {
             limit: 1,
           );
     if (same.isNotEmpty) {
+      final int existingId = (same.first['id']! as num).toInt();
+      if (reminder.kind == 'travel') {
+        final List<Map<String, Object?>> full = await txn.query(
+          'reminders',
+          where: 'id = ?',
+          whereArgs: <Object?>[existingId],
+          limit: 1,
+        );
+        final Map<String, Object?> existing = full.isEmpty
+            ? const <String, Object?>{}
+            : full.first;
+        final Map<String, Object?> merged = Map<String, Object?>.from(existing);
+        void keepOrSet(String key, Object? incoming) {
+          final bool empty = incoming == null ||
+              (incoming is String && incoming.trim().isEmpty);
+          if (!empty) merged[key] = incoming;
+        }
+        keepOrSet('title', reminder.title);
+        keepOrSet('amount', reminder.amount);
+        keepOrSet('notes', reminder.notes);
+        keepOrSet('due_at', reminder.dueAt);
+        keepOrSet('issuer', issuer);
+        keepOrSet('ref_no', reminder.pnr);
+        keepOrSet('vehicle_no', reminder.trainNo);
+        keepOrSet('travel_class', reminder.travelClass);
+        keepOrSet('coach', reminder.coach);
+        keepOrSet('seat', reminder.seat);
+        keepOrSet('from_code', reminder.fromStation);
+        keepOrSet('to_code', reminder.toStation);
+        keepOrSet('boarding_point', reminder.boardingPoint);
+        keepOrSet('chart_status', reminder.chartStatus);
+        keepOrSet('berth', reminder.berth);
+        keepOrSet('train_name', reminder.trainName);
+        keepOrSet('ticket_status', reminder.ticketStatus);
+        keepOrSet('booking_status', reminder.bookingStatus);
+        keepOrSet('pnr_checked_at', reminder.statusCheckedAt);
+        keepOrSet('notify_at', fields['notify_at']);
+        merged.remove('id');
+        await txn.update(
+          'reminders',
+          merged,
+          where: 'id = ?',
+          whereArgs: <Object?>[existingId],
+        );
+        return;
+      }
       await txn.update(
         'reminders',
         <String, Object?>{...fields, 'fingerprint': fingerprint},
@@ -6362,6 +6440,54 @@ class Store {
          AND i.action = 'buy' AND i.created_at >= ?
     ''', <Object?>[sinceMs]);
     return ((rows.first['total'] as num?) ?? 0).toDouble();
+  }
+
+  /// Apply a PNR-status reply to the pending travel reminder it belongs to.
+  static Future<void> _applyPnrStatusUpdate(
+    sql.Transaction txn,
+    PnrStatus ps, {
+    required int now,
+  }) async {
+    final List<Map<String, Object?>> rows = await txn.query(
+      'reminders',
+      columns: <String>['id'],
+      where: "kind = 'travel' AND status = 'pending' "
+          'AND (issuer = ? OR ref_no = ?)',
+      whereArgs: <Object?>['pnr:${ps.pnr}', ps.pnr],
+      orderBy: 'id DESC',
+      limit: 1,
+    );
+    if (rows.isEmpty) return;
+    final Map<String, Object?> values = <String, Object?>{};
+    if (ps.currentStatus != null) values['ticket_status'] = ps.currentStatus;
+    if (ps.bookingStatus != null) values['booking_status'] = ps.bookingStatus;
+    if (ps.coach != null) values['coach'] = ps.coach;
+    if (ps.seat != null) values['seat'] = ps.seat;
+    if (ps.chartStatus != null) values['chart_status'] = ps.chartStatus;
+    if (ps.travelClass != null) values['travel_class'] = ps.travelClass;
+    if (ps.trainNo != null) values['vehicle_no'] = ps.trainNo;
+    if (ps.trainName != null) values['train_name'] = ps.trainName;
+    if (ps.fromStation != null) values['from_code'] = ps.fromStation;
+    if (ps.toStation != null) values['to_code'] = ps.toStation;
+    if (ps.boardingPoint != null) values['boarding_point'] = ps.boardingPoint;
+    if (ps.dueAt != null) values['due_at'] = ps.dueAt;
+    values['pnr_checked_at'] = now;
+    await txn.update(
+      'reminders',
+      values,
+      where: 'id = ?',
+      whereArgs: <Object?>[(rows.first['id']! as num).toInt()],
+    );
+  }
+
+  /// Record when the owner last asked for / received a PNR status update.
+  Future<void> markPnrChecked(int reminderId, int atMs) async {
+    await _db.update(
+      'reminders',
+      <String, Object?>{'pnr_checked_at': atMs},
+      where: 'id = ?',
+      whereArgs: <Object?>[reminderId],
+    );
   }
 
   /// Mark a parcel delivered by hand, for when the courier's last SMS never

@@ -673,6 +673,26 @@ class MainActivity : FlutterFragmentActivity() {
                         pendingOpen = null
                     }
 
+                    "sendStatusSms" -> {
+                        val to = call.argument<String>("to").orEmpty().trim()
+                        val body = call.argument<String>("body").orEmpty()
+                        if (to.isBlank() || body.isBlank()) {
+                            result.error("empty", "A recipient and a message are required", null)
+                        } else {
+                            try {
+                                SmsSender.send(
+                                    context = this,
+                                    to = to,
+                                    body = body,
+                                    record = false,
+                                )
+                                result.success(null)
+                            } catch (error: Exception) {
+                                result.error("send_failed", error.message ?: "Could not send", null)
+                            }
+                        }
+                    }
+
                     "sendSms" -> {
                         val to = call.argument<String>("to").orEmpty().trim()
                         val body = call.argument<String>("body").orEmpty()

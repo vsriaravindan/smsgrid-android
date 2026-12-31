@@ -716,6 +716,20 @@ class SmsBridge {
     }
   }
 
+  /// Send a status query (PNR Status to 139) without adding it to conversation
+  /// history or the signature. The OS shows its own SMS confirmation when
+  /// SMSGrid is not the default SMS app.
+  Future<void> sendStatusSms(String to, String body) async {
+    try {
+      await _channel.invokeMethod<void>('sendStatusSms', <String, dynamic>{
+        'to': to,
+        'body': body,
+      });
+    } on PlatformException catch (error) {
+      throw SmsSendException(error.message ?? 'Could not send the status request');
+    }
+  }
+
   /// Send one SMS. Only ever called from a screen the user is looking at.
   Future<void> sendSms({
     required String to,

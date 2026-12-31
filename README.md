@@ -33,6 +33,23 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.29.0
+
+- **PNR Status button on train cards** (Tracker trip card and the Inbox journey
+  banner), matching SMS Organizer: sends `PNR <number>` to 139 after a confirmation
+  (the system confirmation still appears when SMSGrid is not the default SMS app;
+  the default-app dialog has “Remember my choice”), and shows **Booking status** and
+  **Status last checked on <date>**.
+- **Chart-preparation and 139 PNR replies update the existing trip in place**: the
+  same PNR row gains `Current Status` (CNF/S5/47/SL → Confirmed · Coach S5 · Seat 47),
+  `Chart Prepared`, train/class/route/boarding details, and the Inbox journey card
+  updates its STATUS / COACH / SEAT / CHART tiles immediately. The trip is not
+  duplicated and View SMS still opens the original booking message.
+- **Parser additions:** `Journey Dt`, `BoardingStn`, `ReservedUpTo`,
+  `Booking Status : GNWL/65/GN`, `Current Status : CNF/S5/47/SL`, and a fallback
+  status update by PNR even when a 139 reply carries no journey date.
+- **Schema v22:** `reminders.booking_status` and `reminders.pnr_checked_at`.
+
 ## What changed in 1.28.1
 
 - **OTP notifications now look like SMS Organizer's card:** the code is shown huge

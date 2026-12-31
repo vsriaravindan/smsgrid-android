@@ -651,6 +651,87 @@ void main() {
     await shoot(tester, 'settings-full-tall', const Size(390, 2300),
         (BuildContext _) => SettingsScreen(state: state));
   });
+
+  testWidgets('inbox trip card with PNR Status and chart update', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    final DateTime d = DateTime.now().add(const Duration(days: 2));
+    String two(int v) => v.toString().padLeft(2, '0');
+    final String date = '${two(d.day)}-${two(d.month)}-${d.year}';
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    await tester.runAsync(() async {
+      await state.store.ingest(
+        externalId: 'pnr_wl_shot',
+        sender: 'VM-IRCTC',
+        body: 'PNR 1013097149\nTrain : 16866 UZHAVAN EXPRESS\n'
+            'Journey Dt : $date 21:50\nBoardingStn : TJ\nReservedUpTo : MS\n'
+            'CLASS : SL\nP1 : Booking Status : GNWL/65/GN ; '
+            'Current Status : GNWL/65/GN\nChartStatus : Chart Not Prepared\n'
+            'Remark: CHART NOT DONE',
+        receivedAt: now - 60000,
+        read: true,
+        engine: state.engine,
+      );
+    });
+    await shoot(tester, 'inbox-pnr-wl-390', kPhone,
+        (BuildContext _) => InboxScreen(state: state));
+    await tester.runAsync(() async {
+      await state.store.ingest(
+        externalId: 'pnr_chart_shot',
+        sender: 'VM-IRCTC',
+        body: 'PNR 1013097149\nTrain : 16866 UZHAVAN EXPRESS\n'
+            'Journey Dt : $date 21:50\nBoardingStn : TJ\nReservedUpTo : MS\n'
+            'CLASS : SL\nP1 : Booking Status : GNWL/65/GN ; '
+            'Current Status : CNF/S5/47/SL\nChartStatus : Chart Prepared\n'
+            'Remark: CUR BKG ENABLED',
+        receivedAt: now - 30000,
+        read: true,
+        engine: state.engine,
+      );
+    });
+    await shoot(tester, 'inbox-pnr-chart-390', kPhone,
+        (BuildContext _) => InboxScreen(state: state));
+  });
+
+  testWidgets('tracker trip card with PNR Status', (WidgetTester tester) async {
+    final AppState state = (await tester.runAsync(seed))!;
+    final DateTime d = DateTime.now().add(const Duration(days: 2));
+    String two(int v) => v.toString().padLeft(2, '0');
+    final String date = '${two(d.day)}-${two(d.month)}-${d.year}';
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    await tester.runAsync(() async {
+      await state.store.ingest(
+        externalId: 'pnr_wl_tracker_shot',
+        sender: 'VM-IRCTC',
+        body: 'PNR 1013097149\nTrain : 16866 UZHAVAN EXPRESS\n'
+            'Journey Dt : $date 21:50\nBoardingStn : TJ\nReservedUpTo : MS\n'
+            'CLASS : SL\nP1 : Booking Status : GNWL/65/GN ; '
+            'Current Status : GNWL/65/GN\nChartStatus : Chart Not Prepared\n'
+            'Remark: CHART NOT DONE',
+        receivedAt: now - 60000,
+        read: true,
+        engine: state.engine,
+      );
+    });
+    tester.view.physicalSize = kPhone;
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(wrap(
+      Builder(builder: (BuildContext _) => RemindersScreen(state: state)),
+      Skin.darkSkin,
+    ));
+    for (int i = 0; i < 8; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
+      await tester.pump(const Duration(milliseconds: 80));
+    }
+    await tester.tap(find.text('Trips'));
+    await tester.pump(const Duration(milliseconds: 100));
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('goldens/tracker-pnr-390.png'),
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 50));
+  });
 }
 
 /// A device report shaped like a real phone, for the settings screenshots.

@@ -696,6 +696,13 @@ String? _travelCarrier(String body) {
       .hasMatch(body)) {
     return 'IRCTC';
   }
+  // A RailOne / Indian Railways status reply names no IRCTC word, but its
+  // "BoardingStn / ReservedUpTo / Current Status" layout is unmistakable.
+  if (RegExp(r'\b(?:boarding\s*stn|reserved\s*up\s*to|current\s+status)\b',
+          caseSensitive: false)
+      .hasMatch(body)) {
+    return 'IRCTC';
+  }
   final RegExpMatch? m = RegExp(r'\b(train|flight|bus)\b', caseSensitive: false)
       .firstMatch(body);
   if (m == null) return null;
@@ -769,13 +776,174 @@ String? _stationCode(String raw) {
 /// "Boarding allowed from TJ only", "Boarding Point: SBC", "Board at MAS" → TJ/SBC/MAS.
 String? _boardingPoint(String body) {
   final RegExpMatch? m = RegExp(
-    r'boarding\s+(?:point\s*[:.-]?\s*|(?:is\s+)?allowed\s+(?:from|at)\s*[:.-]?\s*|(?:from|at)\s*[:.-]?\s*|'
+    r'boarding\s*(?:stn\s*[:.-]?\s*|point\s*[:.-]?\s*|(?:is\s+)?allowed\s+(?:from|at)\s*[:.-]?\s*|(?:from|at)\s*[:.-]?\s*|'
     r'board\s+(?:at|from)\s*[:.-]?\s*)'
     r'([A-Za-z][A-Za-z0-9 .()/&-]{0,30}?)(?=\s+only\b|[.,;\n]|$)',
     caseSensitive: false,
   ).firstMatch(body);
   if (m == null) return null;
   return _stationCode(m.group(1)!);
+}
+
+/// One PNR-status / chart-preparation reply parsed as structured fields.
+///
+/// RailOne / IRCTC status SMS look like:
+///   PNR 1013097149 / Train : 16866 UZHAVAN EXPRESS / Journey Dt : 31-12-2026 21:50
+///   BoardingStn : TJ / ReservedUpTo : MS / CLASS : SL
+///   P1 : Booking Status : GNWL/65/GN ; Current Status : CNF/S5/47/SL
+///   ChartStatus : Chart Prepared
+class PnrStatus {
+  const PnrStatus({
+    required this.pnr,
+    this.currentStatus,
+    this.bookingStatus,
+    this.coach,
+    this.seat,
+    this.trainNo,
+    this.travelClass,
+    this.fromStation,
+    this.toStation,
+    this.boardingPoint,
+    this.chartStatus,
+    this.trainName,
+    this.dueAt,
+    this.hasStatus = false,
+  });
+
+  final String pnr;
+  final String? currentStatus;
+  final String? bookingStatus;
+  final String? coach;
+  final String? seat;
+  final String? trainNo;
+  final String? travelClass;
+  final String? fromStation;
+  final String? toStation;
+  final String? boardingPoint;
+  final String? chartStatus;
+  final String? trainName;
+  final int? dueAt;
+
+  /// True when the SMS actually carries a status line (not just a booking stub).
+  final bool hasStatus;
+}
+
+final RegExp _currentStatusRe = RegExp(
+  r'\bcurrent\s+status\s*[:.\-]?\s*([A-Za-z0-9]+(?:\s*/\s*[A-Za-z0-9]+){0,4})',
+  caseSensitive: false,
+);
+final RegExp _bookingStatusRe = RegExp(
+  r'\bbooking\s+status\s*[:.\-]?\s*([A-Za-z0-9]+(?:\s*/\s*[A-Za-z0-9]+){0,4})',
+  caseSensitive: false,
+);
+
+String? _normalizePnrStatus(String? token) {
+  if (token == null || token.trim().isEmpty) return null;
+  final List<String> parts = token
+      .trim()
+      .split('/')
+      .map((String s) => s.trim().toUpperCase())
+      .where((String s) => s.isNotEmpty)
+      .toList();
+  if (parts.isEmpty) return null;
+  final String first = parts.first;
+  if (first == 'CNF' || first == 'CONF' || first == 'CONFIRMED') return 'Confirmed';
+  if (first == 'RAC' || first == 'RC') return 'RAC';
+  if (RegExp(r'^(?:GNWL|WL|W\/L|RL|RAC|PQWL|TQWL|REGRET|WAITLIST)').hasMatch(first)) {
+    final String? digits = parts
+        .skip(1)
+        .map((String p) => RegExp(r'(\d{1,3})').firstMatch(p)?.group(1))
+        .firstWhere((String? d) => d != null, orElse: () => null);
+    return digits != null ? 'WL $digits' : 'WL';
+  }
+  return token.trim();
+}
+
+List<String>? _coachSeatFromStatus(String? token) {
+  if (token == null) return null;
+  final List<String> parts = token
+      .trim()
+      .split('/')
+      .map((String s) => s.trim().toUpperCase())
+      .where((String s) => s.isNotEmpty)
+      .toList();
+  if (parts.length < 3) return null;
+  final String coach = parts[1];
+  final String seat = parts[2];
+  if (!RegExp(r'^[A-Z]{1,2}\d{1,2}$').hasMatch(coach)) return null;
+  if (!RegExp(r'^\d{1,3}$').hasMatch(seat)) return null;
+  return <String>[coach, seat];
+}
+
+PnrStatus? extractPnrStatus(String body, {required int nowMs}) {
+  if (body.isEmpty) return null;
+  final RegExpMatch? pnrMatch = _pnrRe.firstMatch(body);
+  if (pnrMatch == null) return null;
+  final String pnr = pnrMatch.group(1)!;
+  final String? rawCurrent = _currentStatusRe.firstMatch(body)?.group(1);
+  final String? rawBooking = _bookingStatusRe.firstMatch(body)?.group(1);
+  final String? current = _normalizePnrStatus(rawCurrent);
+  final String? booking = _normalizePnrStatus(rawBooking);
+  final List<String>? seatParts = _coachSeatFromStatus(rawCurrent);
+
+  String? trainNo = _firstGroup(_trnRe, body);
+  if (trainNo != null && trainNo.length == 1) trainNo = null;
+  String? travelClass = _firstGroup(_classRe, body) ??
+      _compactClassRe.firstMatch(body)?.group(1);
+  String? from;
+  String? to;
+  final RegExpMatch? route = _frmToRe.firstMatch(body);
+  if (route != null) {
+    from = route.group(1);
+    to = route.group(2);
+  } else {
+    final RegExpMatch? compact = _compactRouteRe.firstMatch(body);
+    if (compact != null) {
+      from = compact.group(1);
+      to = compact.group(2);
+    } else {
+      final RegExpMatch? plain = _plainRouteRe.firstMatch(body);
+      if (plain != null) {
+        from = plain.group(1);
+        to = plain.group(2);
+      }
+    }
+  }
+  from ??= RegExp(
+    r'\b(?:boarding\s*stn|from\s*station|source)\s*[:.=]?\s*([A-Za-z][A-Za-z0-9]{0,5})\b',
+    caseSensitive: false,
+  ).firstMatch(body)?.group(1);
+  to ??= RegExp(
+    r'\b(?:reserved\s*up\s*to|to\s*station|destination)\s*[:.=]?\s*([A-Za-z][A-Za-z0-9]{0,5})\b',
+    caseSensitive: false,
+  ).firstMatch(body)?.group(1);
+
+  final String? chart = _chartStatus(body);
+  final bool hasStatus = rawCurrent != null || rawBooking != null || chart != null;
+  if (!hasStatus &&
+      trainNo == null &&
+      travelClass == null &&
+      chart == null &&
+      from == null &&
+      to == null) {
+    return null;
+  }
+  return PnrStatus(
+    pnr: pnr.toUpperCase(),
+    currentStatus: current,
+    bookingStatus: booking,
+    coach: seatParts?[0],
+    seat: seatParts?[1],
+    trainNo: trainNo,
+    travelClass: travelClass?.toUpperCase(),
+    fromStation: from != null ? _stationCode(from) : null,
+    toStation: to != null ? _stationCode(to) : null,
+    boardingPoint: _boardingPoint(body),
+    chartStatus: chart,
+    trainName: _trainName(body),
+    dueAt: _travelDue(body, nowMs),
+    hasStatus: hasStatus,
+  );
 }
 
 /// "Chart Prepared" / "Chart Not Prepared", only when the SMS says either.
@@ -863,7 +1031,7 @@ int? _travelDue(String body, int nowMs) {
   }
   final DateTime now = DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true);
   final List<RegExp> anchors = <RegExp>[
-    RegExp(r'journey\s+date', caseSensitive: false),
+    RegExp(r'journey\s+(?:date|dt)', caseSensitive: false),
     RegExp(r'date\s+of\s+journey', caseSensitive: false),
     RegExp(r'departs?', caseSensitive: false),
     RegExp(r'departure', caseSensitive: false),
@@ -921,11 +1089,15 @@ Reminder? extractReminder(String body, {required int nowMs, String category = 'p
   }
 
   final bool travelSignal = _carrierWords.hasMatch(body) ||
-      RegExp(r'\btrn\s*[:.]', caseSensitive: false).hasMatch(body);
+      RegExp(r'\btrn\s*[:.]', caseSensitive: false).hasMatch(body) ||
+      RegExp(r'\b(?:boarding\s*stn|reserved\s*up\s*to|current\s+status|chart\s*status)\b',
+              caseSensitive: false)
+          .hasMatch(body);
   if (travelSignal && !_travelNoiseRe.hasMatch(body)) {
     final RegExpMatch? pnr = _pnrRe.firstMatch(body);
     final int? due = _travelDue(body, nowMs);
     if (due != null && due >= nowMs - staleAfterMs) {
+      final PnrStatus? ps = extractPnrStatus(body, nowMs: nowMs);
       final String? carrier = _travelCarrier(body);
       final List<String> bits = <String>[carrier ?? 'Travel'];
       if (pnr != null) {
@@ -935,12 +1107,12 @@ Reminder? extractReminder(String body, {required int nowMs, String category = 'p
         if (code != null) bits.add(code.group(1)!.replaceAll(' ', ''));
       }
       final String title = bits.join(' · ');
-      String? trainNo = _firstGroup(_trnRe, body);
+      String? trainNo = ps?.trainNo ?? _firstGroup(_trnRe, body);
       if (trainNo != null && trainNo.length == 1) trainNo = null;
-      String? travelClass = _firstGroup(_classRe, body);
+      String? travelClass = ps?.travelClass ?? _firstGroup(_classRe, body);
       final RegExpMatch? route = _frmToRe.firstMatch(body);
-      String? from = route?.group(1);
-      String? to = route?.group(2);
+      String? from = route?.group(1) ?? ps?.fromStation;
+      String? to = route?.group(2) ?? ps?.toStation;
       if (route == null) {
         final RegExpMatch? compact = _compactRouteRe.firstMatch(body);
         if (compact != null) {
@@ -956,8 +1128,8 @@ Reminder? extractReminder(String body, {required int nowMs, String category = 'p
       }
       // `DOJ:29-12-26,SL,` carries the class as a bare token.
       travelClass ??= _compactClassRe.firstMatch(body)?.group(1);
-      String? coach = _firstGroup(_coachRe, body);
-      String? seat = _firstGroup(_seatRe, body);
+      String? coach = ps?.coach ?? _firstGroup(_coachRe, body);
+      String? seat = ps?.seat ?? _firstGroup(_seatRe, body);
       bool rac = false;
       final List<RegExpMatch> irSeats = _irctcSeatRe.allMatches(body).toList();
       if (irSeats.isNotEmpty) {
@@ -993,6 +1165,13 @@ Reminder? extractReminder(String body, {required int nowMs, String category = 'p
       if (waitlistNo != null) rac = false;
       coach = coach?.toUpperCase();
       final String? ref = pnr?.group(1)?.toUpperCase();
+      final String? parsedStatus = ps?.currentStatus ??
+          _ticketStatus(body, rac: rac, waitlistNo: waitlistNo);
+      final String? bookingStatus = ps?.bookingStatus ??
+          ((parsedStatus != null &&
+                  (parsedStatus == 'RAC' || parsedStatus.startsWith('WL ')))
+              ? parsedStatus
+              : null);
       return Reminder(
         kind: 'travel',
         title: title.length > 120 ? title.substring(0, 120) : title,
@@ -1009,11 +1188,13 @@ Reminder? extractReminder(String body, {required int nowMs, String category = 'p
         travelClass: travelClass?.toUpperCase(),
         fromStation: _stationCode(from ?? ''),
         toStation: _stationCode(to ?? ''),
-        boardingPoint: _boardingPoint(body),
-        chartStatus: _chartStatus(body),
+        boardingPoint: ps?.boardingPoint ?? _boardingPoint(body),
+        chartStatus: ps?.chartStatus ?? _chartStatus(body),
         berth: _berthType(body),
-        trainName: _trainName(body),
-        ticketStatus: _ticketStatus(body, rac: rac, waitlistNo: waitlistNo),
+        trainName: ps?.trainName ?? _trainName(body),
+        ticketStatus: parsedStatus,
+        bookingStatus: bookingStatus,
+        statusCheckedAt: ps?.hasStatus == true ? nowMs : null,
       );
     }
   }
@@ -1368,6 +1549,8 @@ class Reminder {
     this.berth,
     this.trainName,
     this.ticketStatus,
+    this.bookingStatus,
+    this.statusCheckedAt,
   });
 
   final String kind; // bill | travel | appointment | delivery | custom
@@ -1400,6 +1583,13 @@ class Reminder {
 
   /// Confirmed / RAC / WL 8 / Waitlist 8 — whatever the SMS states.
   final String? ticketStatus;
+
+  /// Original booking status when a PNR-status reply prints both, e.g.
+  /// "Booking Status: GNWL/65/GN" → "WL 65".
+  final String? bookingStatus;
+
+  /// When the current status was last read from an SMS/reply.
+  final int? statusCheckedAt;
 }
 
 class Delivery {

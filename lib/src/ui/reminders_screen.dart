@@ -25,6 +25,7 @@ import 'booking_widgets.dart';
 import 'design.dart';
 import 'format.dart';
 import 'inbox_screen.dart' show MessageDetailScreen, travelCountdown;
+import 'pnr_status.dart';
 import 'shell.dart';
 
 /// Whether a reminder row points at a message at all.
@@ -1663,6 +1664,65 @@ class _TripCard extends StatelessWidget {
                   ),
               ],
             ),
+          if (pnr != null) ...<Widget>[
+            const SizedBox(height: 10),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: <Widget>[
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final bool sent = await requestPnrStatus(context, state, row);
+                    if (sent) await onChanged();
+                  },
+                  icon: Icon(Icons.sync_rounded, size: 15, color: accent),
+                  label: Text(
+                    'PNR Status',
+                    style: Typo.body(accent, size: 12, weight: FontWeight.w700),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 36),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    side: BorderSide(color: accent.withValues(alpha: 0.55)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      if (bookingStatusOf(row) != null)
+                        Text(
+                          'Booking status: ${bookingStatusOf(row)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Typo.body(skin.textDim, size: 10.5, height: 1.3)
+                              .copyWith(fontStyle: FontStyle.italic),
+                        ),
+                      if ((row['pnr_checked_at'] as num?) != null)
+                        Text(
+                          pnrCheckedLabel((row['pnr_checked_at'] as num).toInt()),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Typo.body(skin.textFaint, size: 10.5, height: 1.3)
+                              .copyWith(fontStyle: FontStyle.italic),
+                        )
+                      else
+                        Text(
+                          'Tap to fetch live PNR status via SMS to 139',
+                          maxLines: 2,
+                          style: Typo.body(skin.textFaint, size: 10.5, height: 1.3)
+                              .copyWith(fontStyle: FontStyle.italic),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
           const SizedBox(height: 2),
           Row(
             children: <Widget>[
