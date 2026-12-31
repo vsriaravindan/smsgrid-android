@@ -315,6 +315,32 @@ and Tamil twins share the day), keeps the plan quota, and returns today's readin
 history. The inbox strip and history sheet only read from that summary; with no alert today the
 bar sits at 0 after the daily reset and names the last alert.
 
+### PNR Status SMS cost advice (`core/sms_plans.dart`, `assets/plans.json`)
+
+The PNR Status button sends one SMS to 139, so its confirmation needs to tell the owner
+whether that message is free or charged. `PlanCatalog.fromJsonString()` loads the bundled
+offline catalog (`assets/plans.json`, 318 unique prepaid plans fetched 2026-12-31 from the
+official Jio, Airtel and Vi listings: 136/57/125; Airtel and Vi circle-specific packs are
+the Tamil Nadu circle). Every entry carries price, validity, daily data, voice, parsed SMS
+allowance and `base_plan` — data add-ons, top-ups and roaming packs are not base plans and
+never replace the active plan's SMS allowance.
+
+`advisePnrSms()` scans `Store.smsPlanMessages()` newest-first and:
+1. takes the latest successful base-plan recharge (skipping add-on wording and expired
+   recharges; an expired newest recharge does not fall back to an older plan);
+2. otherwise an operator plan-expiry reminder (price + validity + daily data);
+3. otherwise daily data-quota alerts only when every matching base plan agrees on the SMS
+   allowance (so Jio 2.5 GB/day implies 100 SMS/day without guessing a price);
+4. otherwise the operator with no plan, or unknown.
+
+`SmsPlanAdvice` turns that into the dialog copy (`Free SMS within India` + plan + allowance,
+or `Standard SMS charges apply.`) and a `rememberKey` persisted beside
+`pnr_send_remember`, so a remembered choice is skipped only while the plan/free-SMS state is
+unchanged. Carrier detection uses the operator service sender brands plus narrow body
+patterns (Jio number/MyJio/Team Jio, Airtel number/plan, Vi number/MyVi/Vodafone Idea) and
+deliberately rejects JioHotstar/JioMart and Airtel Payments Bank messages. The 139 send
+passes `defaultSimSubscriptionId` through `sendStatusSms`, matching Compose.
+
 ### Contacts and refresh rate
 
 `ContactPickerSheet` loads the complete phonebook (`searchContacts('', limit: 0)`;

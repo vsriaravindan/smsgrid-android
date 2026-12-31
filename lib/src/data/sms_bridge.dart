@@ -718,12 +718,18 @@ class SmsBridge {
 
   /// Send a status query (PNR Status to 139) without adding it to conversation
   /// history or the signature. The OS shows its own SMS confirmation when
-  /// SMSGrid is not the default SMS app.
-  Future<void> sendStatusSms(String to, String body) async {
+  /// SMSGrid is not the default SMS app. Uses the app's chosen default SIM when
+  /// one is set, matching the compose screen.
+  Future<void> sendStatusSms(
+    String to,
+    String body, {
+    int? subscriptionId,
+  }) async {
     try {
       await _channel.invokeMethod<void>('sendStatusSms', <String, dynamic>{
         'to': to,
         'body': body,
+        'subscriptionId': ?subscriptionId,
       });
     } on PlatformException catch (error) {
       throw SmsSendException(error.message ?? 'Could not send the status request');

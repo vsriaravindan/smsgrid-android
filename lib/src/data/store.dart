@@ -3932,6 +3932,43 @@ class Store {
     ''');
   }
 
+  /// Carrier messages that can identify the owner's operator and current plan:
+  /// recharges, plan-expiry reminders, daily-quota alerts and operator welcome
+  /// / plan notices. Over-includes on purpose; `advisePnrSms` reads only the
+  /// messages that carry a recharge, reminder or quota reading.
+  ///
+  /// Newest first, capped so opening the PNR Status dialog never scans an
+  /// unbounded mailbox. The cap is generous enough to keep a recent recharge
+  /// (weeks or months old) above the daily usage alerts that follow it.
+  Future<List<Map<String, Object?>>> smsPlanMessages() async {
+    return _db.rawQuery('''
+      SELECT id, sender, body, received_at
+        FROM messages
+       WHERE deleted = 0 AND blocked = 0
+         AND (
+           UPPER(sender) LIKE '%JIO%' OR UPPER(sender) LIKE '%AIRTEL%'
+           OR UPPER(sender) LIKE '%VILOTP%' OR UPPER(sender) LIKE '%VODAFONE%'
+           OR UPPER(sender) LIKE '%IDEA%' OR UPPER(sender) LIKE '%VIAPP%'
+           OR UPPER(sender) LIKE '%MYVI%'
+           OR body LIKE '%Jio%' OR body LIKE '%Airtel%'
+           OR body LIKE '%Vi number%' OR body LIKE '%MyVi%'
+           OR body LIKE '%Vodafone Idea%'
+         )
+         AND (
+           body LIKE '%recharge%' OR body LIKE '%Recharge%'
+           OR body LIKE '%plan%' OR body LIKE '%Plan%'
+           OR body LIKE '%quota%' OR body LIKE '%Quota%'
+           OR body LIKE '%Daily%' OR body LIKE '%daily%'
+           OR body LIKE '%GB%' OR body LIKE '%sms%' OR body LIKE '%SMS%'
+           OR body LIKE '%valid%' OR body LIKE '%Valid%'
+           OR body LIKE '%₹%' OR body LIKE '%Rs%'
+           OR body LIKE '%எண்%' OR body LIKE '%பிளான்%' OR body LIKE '%ரீசார்ஜ்%'
+         )
+       ORDER BY received_at DESC, id DESC
+       LIMIT 1200
+    ''');
+  }
+
   /// One page of the inbox, enriched with everything a row needs to render.
   ///
   /// The subqueries are correlated but hit the per-message indexes added in

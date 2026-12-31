@@ -33,6 +33,34 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.30.0
+
+- **PNR Status confirmation now knows your operator and plan.** Instead of the blanket
+  “This may cause charges on your mobile account.”, the dialog reads the carrier messages
+  on the phone (Jio, Airtel or Vi), matches the active plan against a bundled offline
+  catalog of every fetched prepaid plan, and shows either:
+  - **Free SMS within India** in green, naming the plan and allowance — for example
+    “You have Jio and your current plan supports free SMS within India.” with
+    **Jio ₹3599 · 365 days · 2.5 GB/day** and **Includes 100 free SMS per day within India**; or
+  - **Standard SMS charges apply.** in amber when the operator/plan is unknown, the plan
+    has no included SMS, the recharge is expired, or only an add-on/top-up was found.
+- **Offline plan catalog** (`assets/plans.json`): 318 unique prepaid plans fetched from the
+  operators' official listings — 136 Jio, 57 Airtel and 125 Vi (Tamil Nadu circle for
+  circle-specific packs) — with price, validity, data, voice, SMS allowance and base-plan
+  flag. Nothing is fetched at runtime.
+- **Plan detection order:** latest successful base-plan recharge SMS (add-on data packs and
+  top-ups are skipped; expired recharges are ignored) → operator plan-expiry reminder →
+  daily data-quota alerts only when every matching base plan agrees on the SMS allowance
+  → carrier-only fallback. A plan with a total SMS bundle is described as a total, not per
+  day; a plan with no outgoing SMS shows standard charges.
+- **“Remember my choice” is tied to the exact plan/free-SMS state**, so a remembered tap
+  cannot hide a later charge after the plan changes. On dual-SIM phones with plan messages
+  from two operators the dialog adds a default-SIM caution, and the 139 SMS now follows the
+  app's default SIM setting.
+- **Not verified on a physical device** (no device/emulator here): verified by unit/widget
+  tests, real-SQLite store test, golden renders, `flutter analyze`, Kotlin unit tests and
+  the signed APK audit.
+
 ## What changed in 1.29.1
 
 - **Status line beside PNR Status now follows the latest 139 reply.** The trip card

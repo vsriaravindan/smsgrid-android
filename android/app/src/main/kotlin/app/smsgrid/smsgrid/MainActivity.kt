@@ -676,6 +676,7 @@ class MainActivity : FlutterFragmentActivity() {
                     "sendStatusSms" -> {
                         val to = call.argument<String>("to").orEmpty().trim()
                         val body = call.argument<String>("body").orEmpty()
+                        val subscriptionId = call.argument<Number>("subscriptionId")?.toInt()
                         if (to.isBlank() || body.isBlank()) {
                             result.error("empty", "A recipient and a message are required", null)
                         } else {
@@ -684,6 +685,7 @@ class MainActivity : FlutterFragmentActivity() {
                                     context = this,
                                     to = to,
                                     body = body,
+                                    subscriptionId = subscriptionId,
                                     record = false,
                                 )
                                 result.success(null)

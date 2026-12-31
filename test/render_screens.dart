@@ -23,10 +23,12 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:smsgrid/src/app_state.dart';
 import 'package:smsgrid/src/core/rules.dart';
+import 'package:smsgrid/src/core/sms_plans.dart';
 import 'package:smsgrid/src/data/store.dart';
 import 'package:smsgrid/src/ui/cards_screen.dart';
 import 'package:smsgrid/src/ui/about_screen.dart';
 import 'package:smsgrid/src/ui/backup_screen.dart';
+import 'package:smsgrid/src/ui/pnr_status.dart';
 import 'package:smsgrid/src/ui/cleanup_screen.dart';
 import 'package:smsgrid/src/ui/daily_spend_screen.dart';
 import 'package:smsgrid/src/ui/investments_screen.dart';
@@ -690,6 +692,61 @@ void main() {
     });
     await shoot(tester, 'inbox-pnr-chart-390', kPhone,
         (BuildContext _) => InboxScreen(state: state));
+  });
+
+  Future<void> shootDialog(
+    WidgetTester tester,
+    String name,
+    SmsPlanAdvice advice,
+  ) async {
+    tester.view.physicalSize = kPhone;
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(wrap(
+      Builder(
+        builder: (BuildContext context) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            showDialog<PnrStatusConfirmResult>(
+              context: context,
+              builder: (BuildContext ctx) => PnrStatusConfirmDialog(advice: advice),
+            );
+          });
+          return const Scaffold(body: SizedBox.expand());
+        },
+      ),
+      Skin.darkSkin,
+    ));
+    await tester.pump();
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('goldens/$name.png'),
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+
+  testWidgets('PNR confirm dialog with a free-SMS Jio plan', (
+    WidgetTester tester,
+  ) async {
+    await shootDialog(
+      tester,
+      'pnr-confirm-free-390',
+      const SmsPlanAdvice(
+        provider: 'Jio',
+        planLabel: 'Jio ₹3599 · 365 days · 2.5 GB/day',
+        freeSms: true,
+        smsPerDay: 100,
+        evidence: SmsPlanEvidence.recharge,
+        planConfirmed: true,
+      ),
+    );
+  });
+
+  testWidgets('PNR confirm dialog with standard SMS charges', (
+    WidgetTester tester,
+  ) async {
+    await shootDialog(tester, 'pnr-confirm-paid-390', const SmsPlanAdvice.unknown());
   });
 
   testWidgets('tracker trip card with PNR Status', (WidgetTester tester) async {

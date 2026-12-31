@@ -17,7 +17,7 @@ notify. Everything is on-device: no account, no server, no telemetry.
 - Flutter 3.50.2, Dart, **Android only** (no iOS, no web, no desktop target)
 - minSdk 24, target/compileSdk 36
 - Repo: https://github.com/vsriaravindan/smsgrid-android (account `vsriaravindan`)
-- Current version: `1.29.1+55` (set in `pubspec.yaml`; Gradle takes it from there)
+- Current version: `1.30.0+56` (set in `pubspec.yaml`; Gradle takes it from there)
 
 ## Hard rules
 
@@ -91,6 +91,7 @@ lib/
       cards.dart             card identity + bill/payment identity + cycle helpers
       sort.dart              rank tiers + rankSql + groupRunsBySender
       role_outcome.dart      default-SMS role: device checklist + user-facing wording (tested)
+      sms_plans.dart         offline Jio/Airtel/Vi prepaid plan catalog + carrier/plan SMS detection
     data/
       store.dart             SQLite: schema v22, migrations, every query (the biggest file)
       sms_export.dart         pure SMS JSON/CSV/SMS Backup & Restore XML codec
@@ -129,7 +130,7 @@ android/app/src/main/
 test/                        see "Testing" below
 test/goldens/                PNG screenshots at 390x844 and 1440x900 (plus tall variants)
 tool/                        make_golden.py, make_signing_key.sh, sign_release.sh
-assets/                      rules.json (classifier), seed.json (demo corpus), fonts/
+assets/                      rules.json (classifier), plans.json (offline Jio/Airtel/Vi prepaid catalog), seed.json (demo corpus), fonts/
 ```
 
 ## Testing
@@ -152,6 +153,7 @@ assets/                      rules.json (classifier), seed.json (demo corpus), f
 | `role_test.dart` | role checklist + every outcome message |
 | `golden_test.dart` | Dart classifier vs the Python reference corpus (`fixtures/golden.json`) |
 | `qa_findings_test.dart` | the defects an independent review found (D2–D8), each string verbatim |
+| `sms_plans_test.dart` | offline plan catalog + carrier/plan/SMS-cost detection + PNR dialog |
 | `render_screens.dart` | writes `test/goldens/*.png` (run manually with `--update-goldens`) |
 
 Several files generate tests from loops or corpora (`golden_test.dart` iterates the reference

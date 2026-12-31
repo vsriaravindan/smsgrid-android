@@ -228,6 +228,7 @@ void main() {
       bridge: SmsBridge(channel: smsChannel),
     );
     addTearDown(state.dispose);
+    await state.setDefaultSimSubscriptionId(7);
     final String? error = await state.sendPnrStatusQuery(
       reminderId: id,
       pnr: '1013097149',
@@ -236,9 +237,47 @@ void main() {
     expect(sent, hasLength(1));
     expect(sent.first['to'], '139');
     expect(sent.first['body'], 'PNR 1013097149');
+    expect(sent.first['subscriptionId'], 7,
+        reason: 'the 139 SMS follows the app default SIM setting');
     final List<Map<String, Object?>> after =
         await store.upcomingTravel(nowMs: now - 3600000);
     expect(after.first['pnr_checked_at'], isNotNull);
+  });
+
+  test('pnrSmsAdvice reads the operator plan from stored SMS', () async {
+    final Store store = await freshStore();
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    await store.ingest(
+      externalId: 'jio_data_alert',
+      sender: 'JT-JioPay-S',
+      body: 'Data usage Alert!\n50% of your daily data used as of 31-Dec-26 '
+          '13:10\nJio Number: 8610097064\nDaily Quota: 2.50 GB\n'
+          'For data saving tips: http://tiny.jio.com/Savingasm',
+      receivedAt: now - 3600000,
+      read: true,
+      engine: engine,
+    );
+    await store.ingest(
+      externalId: 'jio_recharge',
+      sender: 'JK-JIOSVC-S',
+      body: "Congratulations! Your Rs. 3599 recharge is successful. "
+          "You have unlocked Jio's 10th Anniversary Offer.",
+      receivedAt: now - 2 * 86400000,
+      read: true,
+      engine: engine,
+    );
+    final AppState state = AppState(
+      store: store,
+      engine: engine,
+      bridge: SmsBridge(channel: const MethodChannel('test.smsgrid/none')),
+    );
+    addTearDown(state.dispose);
+    final advice = await state.pnrSmsAdvice(nowMs: now);
+    expect(advice.provider, 'Jio');
+    expect(advice.planLabel, 'Jio ₹3599 · 365 days · 2.5 GB/day');
+    expect(advice.hasFreeSms, isTrue);
+    expect(advice.smsPerDay, 100);
+    expect(advice.headline, 'Free SMS within India');
   });
 
   test('status line shows current Confirmed status, not stale WL booking', () {

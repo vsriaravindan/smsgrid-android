@@ -19,6 +19,7 @@ import 'core/reminder_body.dart';
 import 'core/role_outcome.dart';
 import 'core/rules.dart';
 import 'core/sender_key.dart' show senderKey;
+import 'core/sms_plans.dart';
 import 'ui/format.dart' as ui_format;
 import 'data/notifications.dart';
 import 'data/sms_bridge.dart';
@@ -708,6 +709,33 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  PlanCatalog? _planCatalog;
+
+  /// The bundled offline prepaid plan catalog (Jio, Airtel, Vi). Loaded once
+  /// and kept for the session.
+  Future<PlanCatalog> planCatalog() async {
+    return _planCatalog ??= PlanCatalog.fromJsonString(
+      await rootBundle.loadString('assets/plans.json'),
+    );
+  }
+
+  /// What the PNR Status confirmation should say about the cost of the 139
+  /// SMS, based on the owner's carrier and plan messages. Never throws: a
+  /// missing catalog or store error falls back to standard charges.
+  Future<SmsPlanAdvice> pnrSmsAdvice({int? nowMs}) async {
+    try {
+      final PlanCatalog catalog = await planCatalog();
+      final List<Map<String, Object?>> rows = await store.smsPlanMessages();
+      return advisePnrSms(
+        rows: rows,
+        catalog: catalog,
+        nowMs: nowMs ?? DateTime.now().millisecondsSinceEpoch,
+      );
+    } catch (_) {
+      return const SmsPlanAdvice.unknown();
+    }
+  }
+
   /// Send `PNR <pnr>` to 139 (Indian Railways) and remember when it was asked.
   /// Returns null on success or the owner-facing error sentence.
   Future<String?> sendPnrStatusQuery({
@@ -730,7 +758,11 @@ class AppState extends ChangeNotifier {
       return 'SMS permission was not granted. Allow SMS in system settings to check PNR status.';
     }
     try {
-      await _bridge.sendStatusSms('139', 'PNR $clean');
+      await _bridge.sendStatusSms(
+        '139',
+        'PNR $clean',
+        subscriptionId: defaultSimSubscriptionId,
+      );
     } on SmsSendException catch (error) {
       return error.message;
     } catch (error) {
