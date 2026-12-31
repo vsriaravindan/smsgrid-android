@@ -64,6 +64,7 @@ class _InboxScreenState extends State<InboxScreen> {
   /// of living behind a tab of its own.
   List<Map<String, Object?>> _codes = <Map<String, Object?>>[];
   List<Map<String, Object?>> _travel = <Map<String, Object?>>[];
+  List<Map<String, Object?>> _departed = <Map<String, Object?>>[];
   List<Map<String, Object?>> _bookings = <Map<String, Object?>>[];
   List<Map<String, Object?>> _pinned = <Map<String, Object?>>[];
   int _blockedTotal = 0;
@@ -184,6 +185,10 @@ class _InboxScreenState extends State<InboxScreen> {
           await widget.state.store.activeCodes(nowMs: nowMs);
       final List<Map<String, Object?>> travel =
           await widget.state.store.upcomingTravel(nowMs: nowMs);
+      final List<Map<String, Object?>> departedRaw =
+          await widget.state.store.recentlyDepartedTravel(nowMs: nowMs);
+      final List<Map<String, Object?>> departed =
+          await _visibleDepartedGreeting(departedRaw);
       final List<Map<String, Object?>> bookings =
           await widget.state.store.bookingsWithSource();
       final List<Map<String, Object?>> pinned =
@@ -195,6 +200,7 @@ class _InboxScreenState extends State<InboxScreen> {
       setState(() {
         _codes = codes;
         _travel = travel;
+        _departed = departed;
         _bookings = bookings;
         _pinned = pinned;
         _jio = jio;
@@ -218,6 +224,39 @@ class _InboxScreenState extends State<InboxScreen> {
         _loading = false;
       });
     }
+  }
+
+  /// The latest recently departed journey, unless its greeting was dismissed.
+  Future<List<Map<String, Object?>>> _visibleDepartedGreeting(
+    List<Map<String, Object?>> recent,
+  ) async {
+    if (recent.isEmpty) return const <Map<String, Object?>>[];
+    final Map<String, Object?> latest = recent.first;
+    final int id = ((latest['id'] as num?) ?? 0).toInt();
+    if (id > 0) {
+      final String? dismissed = await widget.state.store
+          .getSetting('$kJourneyGreetingDismissedPrefix$id');
+      if (dismissed == '1') return const <Map<String, Object?>>[];
+    }
+    return <Map<String, Object?>>[latest];
+  }
+
+  Future<void> _dismissJourneyGreeting(int id) async {
+    if (id > 0) {
+      try {
+        await widget.state.store
+            .setSetting('$kJourneyGreetingDismissedPrefix$id', '1');
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    setState(() => _departed = <Map<String, Object?>>[]);
+  }
+
+  /// Called when the live departure timer reaches zero while the inbox is open:
+  /// reload so the upcoming ticket becomes the warm post-journey card.
+  void _onJourneyDeparted() {
+    if (!mounted) return;
+    unawaited(_load(silent: true));
   }
 
   Future<void> _loadMore() async {
@@ -1172,7 +1211,9 @@ class _InboxScreenState extends State<InboxScreen> {
                         // else belongs to the scroll the user is already in.
                         leading: _selecting
                             ? null
-                            : ((_travel.isNotEmpty || _bookings.isNotEmpty) ||
+                            : ((_departed.isNotEmpty ||
+                                    _travel.isNotEmpty ||
+                                    _bookings.isNotEmpty) ||
                                     (_jio.hasData && widget.state.jioBannerEnabled) ||
                                     (_pinned.isNotEmpty && _query.isEmpty))
                                 ? Column(
@@ -1188,12 +1229,22 @@ class _InboxScreenState extends State<InboxScreen> {
                                             await _load(silent: true);
                                           },
                                         ),
+                                      if (_departed.isNotEmpty)
+                                        _JourneyGreetingCard(
+                                          journey: _departed.first,
+                                          skin: skin,
+                                          onDismiss: () => _dismissJourneyGreeting(
+                                            ((_departed.first['id'] as num?) ?? 0)
+                                                .toInt(),
+                                          ),
+                                        ),
                                       if (_travel.isNotEmpty || _bookings.isNotEmpty)
                                         _TravelBanner(
                                           travel: _travel,
                                           bookings: _bookings,
                                           state: state,
                                           skin: skin,
+                                          onJourneyDeparted: _onJourneyDeparted,
                                         ),
                                       if (_jio.hasData && widget.state.jioBannerEnabled)
                                         _JioDataBanner(summary: _jio, skin: skin),
@@ -1959,18 +2010,279 @@ class _PinnedStrip extends StatelessWidget {
 /// one-tap View SMS, and whenever there is anything beyond it — a second trip, or
 /// any booking card — an explicit "View all N trips & bookings" row opens a
 /// board listing every one of them with its own View SMS / Open link.
+/// The line under the post-journey greeting: train name (or operator) and the
+/// route as readable station names, from the reminder the extractor stored.
+String journeyGreetingLine(Map<String, Object?> row) {
+  final List<String> bits = <String>[];
+  final String trainName = '${row['train_name'] ?? ''}'.trim();
+  if (trainName.isNotEmpty) {
+    bits.add(trainName);
+  } else {
+    final String carrier = travelCarrierOf(row);
+    if (carrier.isNotEmpty && carrier.toLowerCase() != 'journey') {
+      bits.add(carrier);
+    }
+  }
+  final String from = '${row['from_code'] ?? ''}'.trim();
+  final String to = '${row['to_code'] ?? ''}'.trim();
+  if (from.isNotEmpty && to.isNotEmpty) {
+    bits.add('${railStationName(from)} → ${railStationName(to)}');
+  } else if (from.isNotEmpty) {
+    bits.add('From ${railStationName(from)}');
+  } else if (to.isNotEmpty) {
+    bits.add('To ${railStationName(to)}');
+  }
+  if (bits.isEmpty) {
+    final String title = '${row['title'] ?? ''}'.trim();
+    if (title.isNotEmpty) bits.add(title);
+  }
+  return bits.join(' · ');
+}
+
+/// Shown in the inbox after a journey's departure time has passed: a warm
+/// welcome-back card instead of silently dropping the ticket the moment the
+/// countdown reaches zero. Dismissible; remembered for the day in settings.
+///
+/// The entry is staged like the moment it marks: the card fades in, a tick mark
+/// draws itself on the card, and only then does the greeting slide up — so a
+/// timer that reaches zero visibly "completes" rather than just swapping text.
+class _JourneyGreetingCard extends StatefulWidget {
+  const _JourneyGreetingCard({
+    required this.journey,
+    required this.skin,
+    required this.onDismiss,
+  });
+
+  final Map<String, Object?> journey;
+  final Skin skin;
+  final VoidCallback onDismiss;
+
+  @override
+  State<_JourneyGreetingCard> createState() => _JourneyGreetingCardState();
+}
+
+class _JourneyGreetingCardState extends State<_JourneyGreetingCard>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 650),
+  )..forward();
+  bool _motionChecked = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_motionChecked) return;
+    _motionChecked = true;
+    if (MediaQuery.maybeOf(context)?.disableAnimations ?? false) {
+      _controller.value = 1.0;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _JourneyGreetingCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.journey['id'] != widget.journey['id']) {
+      _controller.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Skin skin = widget.skin;
+    final String line = journeyGreetingLine(widget.journey);
+    final Animation<double> cardFade = CurvedAnimation(
+      parent: _controller,
+      curve: const Interval(0.0, 0.18, curve: Curves.easeOut),
+    );
+    final Animation<double> textIn = CurvedAnimation(
+      parent: _controller,
+      curve: const Interval(0.52, 0.96, curve: Curves.easeOutCubic),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(top: 2, bottom: 8),
+      child: Semantics(
+        container: true,
+        label: line.isEmpty
+            ? 'Journey complete. Hope you had a pleasant journey!'
+            : 'Journey complete. Hope you had a pleasant journey! $line',
+        child: FadeTransition(
+          opacity: cardFade,
+          child: Glass(
+            radius: 16,
+            padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+            borderColor: skin.positive.withValues(alpha: 0.30),
+            child: Row(
+              children: <Widget>[
+                AnimatedBuilder(
+                  animation: _controller,
+                  builder: (BuildContext context, Widget? child) {
+                    final double tick = const Interval(
+                      0.04,
+                      0.52,
+                      curve: Curves.easeOutCubic,
+                    ).transform(_controller.value);
+                    return SizedBox(
+                      width: 38,
+                      height: 38,
+                      child: CustomPaint(
+                        painter: _GreetingTickPainter(
+                          progress: tick,
+                          color: skin.positive,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: AnimatedBuilder(
+                    animation: _controller,
+                    builder: (BuildContext context, Widget? child) {
+                      final double t = textIn.value;
+                      return Opacity(
+                        opacity: t.clamp(0.0, 1.0),
+                        child: Transform.translate(
+                          offset: Offset(0, (1 - t) * 10),
+                          child: child,
+                        ),
+                      );
+                    },
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(
+                          'Hope you had a pleasant journey!',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Typo.body(
+                            skin.text,
+                            size: 14,
+                            weight: FontWeight.w700,
+                            height: 1.25,
+                          ),
+                        ),
+                        if (line.isNotEmpty) ...<Widget>[
+                          const SizedBox(height: 3),
+                          Text(
+                            line,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: Typo.body(
+                              skin.textDim,
+                              size: 11.5,
+                              height: 1.3,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Dismiss',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: widget.onDismiss,
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 17,
+                    color: skin.textFaint,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Paints the tick mark drawing itself in the greeting card's badge: the tinted
+/// circle pops in first, then the two strokes of the tick sweep from left to
+/// right with rounded caps.
+class _GreetingTickPainter extends CustomPainter {
+  const _GreetingTickPainter({required this.progress, required this.color});
+
+  final double progress;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (progress <= 0) return;
+    final Offset center = size.center(Offset.zero);
+    final double radius = size.shortestSide / 2;
+    final double circleT = (progress / 0.34).clamp(0.0, 1.0);
+    final double scale = circleT == 0
+        ? 0
+        : (0.85 + 0.15 * Curves.easeOutBack.transform(circleT))
+            .clamp(0.0, 1.08);
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.scale(scale);
+    canvas.translate(-center.dx, -center.dy);
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()..color = color.withValues(alpha: 0.14),
+    );
+    canvas.drawCircle(
+      center,
+      radius - 0.8,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5
+        ..color = color.withValues(alpha: 0.36),
+    );
+    canvas.restore();
+
+    final double tickT = ((progress - 0.18) / 0.82).clamp(0.0, 1.0);
+    if (tickT <= 0) return;
+    final Paint pen = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.8
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final Offset p1 = Offset(size.width * 0.28, size.height * 0.52);
+    final Offset p2 = Offset(size.width * 0.43, size.height * 0.67);
+    final Offset p3 = Offset(size.width * 0.73, size.height * 0.34);
+    final double first = (tickT * 2).clamp(0.0, 1.0);
+    final double second = (tickT * 2 - 1).clamp(0.0, 1.0);
+    canvas.drawLine(p1, Offset.lerp(p1, p2, first)!, pen);
+    if (second > 0) {
+      canvas.drawLine(p2, Offset.lerp(p2, p3, second)!, pen);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _GreetingTickPainter oldDelegate) =>
+      oldDelegate.progress != progress || oldDelegate.color != color;
+}
+
 class _TravelBanner extends StatelessWidget {
   const _TravelBanner({
     required this.travel,
     required this.bookings,
     required this.state,
     required this.skin,
+    this.onJourneyDeparted,
   });
 
   final List<Map<String, Object?>> travel;
   final List<Map<String, Object?>> bookings;
   final AppState state;
   final Skin skin;
+
+  /// Fired when the departure countdown reaches zero while the banner is open.
+  final VoidCallback? onJourneyDeparted;
 
   List<Map<String, Object?>> _futureTrips(int nowMs) {
     final List<Map<String, Object?>> future = <Map<String, Object?>>[
@@ -2293,7 +2605,11 @@ class _TravelBanner extends StatelessWidget {
   /// hair and wrapped to two columns — leaving the right third of every row
   /// empty. Measuring inside the padding and subtracting a hair keeps the
   /// columns exact; the reserved right tile is the countdown.
-  Widget _factsPanel(List<_TicketFact> facts, {required int dueAt}) {
+  Widget _factsPanel(
+    List<_TicketFact> facts, {
+    required int dueAt,
+    VoidCallback? onFinished,
+  }) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
@@ -2358,6 +2674,7 @@ class _TravelBanner extends StatelessWidget {
                   child: TravelRemainingTile(
                     dueMs: dueAt,
                     skin: skin,
+                    onFinished: onFinished,
                   ),
                 ),
               ],
@@ -2486,7 +2803,11 @@ class _TravelBanner extends StatelessWidget {
                 ),
                 if (facts.isNotEmpty) ...<Widget>[
                   const SizedBox(height: 12),
-                  _factsPanel(facts, dueAt: dueAt),
+                  _factsPanel(
+                    facts,
+                    dueAt: dueAt,
+                    onFinished: onJourneyDeparted,
+                  ),
                 ],
                 if (tripPnr != null) ...<Widget>[
                   const SizedBox(height: 10),
@@ -2687,6 +3008,7 @@ class TravelRemainingTile extends StatefulWidget {
     required this.dueMs,
     required this.skin,
     this.clock,
+    this.onFinished,
   });
 
   final int dueMs;
@@ -2695,12 +3017,16 @@ class TravelRemainingTile extends StatefulWidget {
   /// Test seam; production reads the wall clock.
   final int Function()? clock;
 
+  /// Called once when the live countdown reaches the departure time.
+  final VoidCallback? onFinished;
+
   @override
   State<TravelRemainingTile> createState() => _TravelRemainingTileState();
 }
 
 class _TravelRemainingTileState extends State<TravelRemainingTile> {
   Timer? _ticker;
+  bool _finishedNotified = false;
 
   int _now() =>
       (widget.clock ?? () => DateTime.now().millisecondsSinceEpoch)();
@@ -2717,6 +3043,10 @@ class _TravelRemainingTileState extends State<TravelRemainingTile> {
         if (widget.dueMs <= _now()) {
           timer.cancel();
           _ticker = null;
+          if (!_finishedNotified) {
+            _finishedNotified = true;
+            widget.onFinished?.call();
+          }
         }
       });
     }
@@ -2732,6 +3062,7 @@ class _TravelRemainingTileState extends State<TravelRemainingTile> {
   void didUpdateWidget(covariant TravelRemainingTile oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.dueMs != widget.dueMs) {
+      _finishedNotified = false;
       _syncTicker();
     }
   }

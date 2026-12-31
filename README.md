@@ -33,6 +33,14 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.32.0
+
+- **A warm goodbye when a journey departs.** When the live departure countdown reaches zero, the
+  Inbox replaces the ticket with a **“Hope you had a pleasant journey!”** card: a tick mark draws
+  itself in a circle, then the wish fades and slides in, followed by the train/bus and route.
+- Opening the app within 48 hours of departure shows the same card once; it can be dismissed and
+  stays dismissed for that trip. Journeys older than 48 hours get no card.
+
 ## What changed in 1.31.0
 
 - **Travel card time-left tile.** The Inbox journey card's facts panel no longer leaves

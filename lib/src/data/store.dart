@@ -222,6 +222,14 @@ const String kRuleSourceBlock = 'block';
 /// enough that the first frame is not blocked behind a ten-thousand-row query.
 const int kDefaultPageSize = 60;
 
+/// How long after departure the Inbox keeps the warm post-journey greeting card
+/// (unless the owner dismisses it). Long enough to cover opening the app after
+/// an overnight journey; short enough not to become permanent clutter.
+const int kJourneyGreetingWindowMs = 48 * 60 * 60 * 1000;
+
+/// Settings key prefix for a journey whose greeting the owner dismissed.
+const String kJourneyGreetingDismissedPrefix = 'journey_greeting_dismissed_';
+
 /// Prefix of the settings rows that hold last-rendered Money/Tracker snapshots.
 ///
 /// They live in the existing settings table (no migration, and backups only
@@ -4253,6 +4261,35 @@ class Store {
        LIMIT 30
     ''',
       <Object?>[nowMs - 6 * 3600000],
+    );
+  }
+
+  /// Journeys that have departed within [windowMs] (newest first), used for the
+  /// Inbox's post-departure "Hope you had a pleasant journey!" card.
+  ///
+  /// Kept separate from `upcomingTravel` so that query's six-hour boarding
+  /// grace window and existing callers stay unchanged. Hidden messages hide
+  /// their journey here too.
+  Future<List<Map<String, Object?>>> recentlyDepartedTravel({
+    required int nowMs,
+    int windowMs = kJourneyGreetingWindowMs,
+  }) async {
+    return _db.rawQuery(
+      '''
+      SELECT r.*, m.id AS message_id_ref, m.sender AS sender, m.body AS body,
+             m.received_at AS received_at
+        FROM reminders r
+        JOIN messages m ON m.id = r.message_id
+       WHERE r.kind = 'travel'
+         AND r.status = 'pending'
+         AND r.due_at IS NOT NULL
+         AND r.due_at <= ?
+         AND r.due_at >= ?
+         AND ${_Live.whereOn('m')}
+       ORDER BY r.due_at DESC
+       LIMIT 10
+    ''',
+      <Object?>[nowMs, nowMs - windowMs],
     );
   }
 
