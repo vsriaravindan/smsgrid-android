@@ -292,6 +292,43 @@ void main() {
     expect(find.text('Thanjavur → Chennai Egmore'), findsOneWidget);
   });
 
+  testWidgets('RedBus travel reminder shows the same time-left tile in the inbox banner',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final AppState state = await _seed(tester, withTrips: false);
+    await tester.runAsync(() async {
+      await state.store.ingest(
+        externalId: 'redbus_trip',
+        sender: 'JX-REDBUS-S',
+        body: 'Your RedBus ticket is confirmed! PNR RB1234567, Journey date '
+            '${_dateIn(2)} at 22:30, Bengaluru to Chennai. Have a safe journey.',
+        receivedAt: DateTime.now().millisecondsSinceEpoch,
+        engine: state.engine,
+      );
+    });
+
+    await tester.pumpWidget(MaterialApp(
+      theme: themeFor(Skin.darkSkin),
+      home: SkinScope(skin: Skin.darkSkin, child: InboxScreen(state: state)),
+    ));
+    await _settle(tester);
+
+    expect(find.text('STATUS'), findsOneWidget);
+    expect(find.text('Confirmed'), findsOneWidget);
+    expect(find.text('TIME LEFT'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(TravelRemainingTile),
+        matching: find.text('2'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('DAYS LEFT'), findsOneWidget);
+    expect(find.textContaining('PNR RB1234567'), findsWidgets);
+  });
+
   testWidgets('inbox banner with only bookings offers View all into the board',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(390, 900);

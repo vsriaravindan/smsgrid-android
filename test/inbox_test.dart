@@ -119,6 +119,89 @@ void main() {
     });
   });
 
+  group('travelRemainingTile math', () {
+    final int now = at(2026, 12, 9, 20, 0);
+
+    test('days left uses whole calendar days and clamps at zero', () {
+      expect(travelDaysLeft(at(2026, 12, 9, 23, 30), nowMs: now), 0);
+      expect(travelDaysLeft(at(2026, 12, 10, 1, 0), nowMs: now), 1);
+      expect(travelDaysLeft(at(2026, 12, 12, 7, 0), nowMs: now), 3);
+      expect(travelDaysLeft(at(2026, 12, 8, 7, 0), nowMs: now), 0);
+    });
+
+    test('timer formats HH:MM:SS and rounds up partial seconds', () {
+      expect(travelTimerLabel(at(2026, 12, 9, 23, 30), nowMs: now), '03:30:00');
+      expect(travelTimerLabel(now + 3723400, nowMs: now), '01:02:04');
+      expect(travelTimerLabel(now + 999, nowMs: now), '00:00:01');
+      expect(travelTimerLabel(now - 5000, nowMs: now), '00:00:00');
+    });
+  });
+
+  group('TravelRemainingTile', () {
+    testWidgets('a future day shows the number of days remaining', (
+      WidgetTester tester,
+    ) async {
+      final int now = at(2026, 12, 9, 20, 0);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: TravelRemainingTile(
+            dueMs: at(2026, 12, 12, 7, 0),
+            skin: Skin.darkSkin,
+            clock: () => now,
+          ),
+        ),
+      ));
+      expect(find.text('TIME LEFT'), findsOneWidget);
+      expect(find.text('3'), findsOneWidget);
+      expect(find.text('DAYS LEFT'), findsOneWidget);
+      expect(find.text('LIVE'), findsNothing);
+    });
+
+    testWidgets('one day left uses the singular label', (
+      WidgetTester tester,
+    ) async {
+      final int now = at(2026, 12, 9, 20, 0);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: TravelRemainingTile(
+            dueMs: at(2026, 12, 10, 7, 0),
+            skin: Skin.darkSkin,
+            clock: () => now,
+          ),
+        ),
+      ));
+      expect(find.text('1'), findsOneWidget);
+      expect(find.text('DAY LEFT'), findsOneWidget);
+    });
+
+    testWidgets('departure today ticks down live every second', (
+      WidgetTester tester,
+    ) async {
+      int now = at(2026, 12, 9, 20, 0);
+      final int due = at(2026, 12, 9, 21, 50);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: TravelRemainingTile(
+            dueMs: due,
+            skin: Skin.darkSkin,
+            clock: () => now,
+          ),
+        ),
+      ));
+      expect(find.text('DEPARTS IN'), findsOneWidget);
+      expect(find.text('01:50:00'), findsOneWidget);
+      expect(find.text('LIVE'), findsOneWidget);
+      now += 1000;
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('01:49:59'), findsOneWidget);
+      now += 59000;
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('01:49:00'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 50));
+    });
+  });
+
   group('travelCarrierOf', () {
     test('reads the carrier off the reminder title the extractor built', () {
       expect(travelCarrierOf(<String, Object?>{'title': 'Indigo · PNR 4512879032'}),

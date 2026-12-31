@@ -175,8 +175,11 @@ revision in settings triggers a one-time `reclassifyAll()` on boot.
 The inbox journey banner is a structured ticket card: header (badge, title,
 `View SMS`), itinerary row (time/countdown/date column beside the route in
 display type, train name underneath) and a tinted facts grid (`_TicketFact`
-tiles for status, class, coach, seat, berth, boarding, train, chart) in
-`inbox_screen.dart`. The journey card and Jio strip are passed as the
+tiles for status, class, coach, seat, berth, boarding, train, chart) beside a
+time-left tile (`TravelRemainingTile`: days left on later calendar days; live
+`HH:MM:SS` ticker when departure is today) in `inbox_screen.dart`. The facts
+grid is measured inside its padding so its columns cannot wrap early. The
+journey card and Jio strip are passed as the
 `_MessageList.leading` column so they scroll with the list; the header and
 filter row stay fixed. `countLabel()` in `format.dart` supplies Indian digit
 grouping for counters and filter pills. 1.27.1 folds the unread figure into

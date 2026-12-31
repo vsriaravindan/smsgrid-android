@@ -33,6 +33,16 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.31.0
+
+- **Travel card time-left tile.** The Inbox journey card's facts panel no longer leaves
+  its right third empty: a dedicated tile shows **TIME LEFT · N DAYS LEFT** for future
+  journeys, and switches to a live **DEPARTS IN · HH:MM:SS · LIVE** countdown once
+  departure day arrives (recalculated from the wall clock every second).
+- The facts grid now measures inside its padding, so the left fact columns no longer wrap
+  early and leave the right side blank. Applies to train, RedBus/AbhiBus bus and other
+  travel reminders that use the same banner.
+
 ## What changed in 1.30.0
 
 - **PNR Status confirmation now knows your operator and plan.** Instead of the blanket
