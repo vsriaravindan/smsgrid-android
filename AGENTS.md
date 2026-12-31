@@ -17,7 +17,7 @@ notify. Everything is on-device: no account, no server, no telemetry.
 - Flutter 3.50.2, Dart, **Android only** (no iOS, no web, no desktop target)
 - minSdk 24, target/compileSdk 36
 - Repo: https://github.com/vsriaravindan/smsgrid-android (account `vsriaravindan`)
-- Current version: `1.28.0+52` (set in `pubspec.yaml`; Gradle takes it from there)
+- Current version: `1.28.1+53` (set in `pubspec.yaml`; Gradle takes it from there)
 
 ## Hard rules
 

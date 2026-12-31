@@ -37,8 +37,19 @@ class ArrivalNotificationTest {
         assertEquals(1, RobolectricShadows.activeNotifications(nm))
         val posted = RobolectricShadows.single(nm)
         val titles = posted.actions.map { it.title.toString() }
-        assertEquals(listOf("Copy code", "Mark as read"), titles)
+        assertEquals(listOf("Copy", "Delete"), titles)
         assertTrue("a code card should expire itself", posted.timeoutAfter in 1..(11 * 60 * 1000L))
+    }
+
+    @Test
+    fun oneTimePasswordWithoutYour_isStillAnOtpCard() {
+        val posted = OtpQuick.find(
+            "438300 is One-Time Password for INR 2204.00 transaction towards AMAZON " +
+                "using ICICI Bank Credit Card XX5005. OTPs are SECRET. DO NOT disclose",
+            System.currentTimeMillis(),
+        )
+        org.junit.Assert.assertNotNull(posted)
+        assertEquals("438300", posted!!.code)
     }
 
     @Test

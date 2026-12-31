@@ -23,7 +23,7 @@ object OtpQuick {
     private val patterns = listOf(
         // "482913 is your OTP for…", "474845 is your District login code"
         Regex(
-            """\b(\d{4,8})\s+is\s+(?:your|the)\s+(?:[A-Za-z]+\s+){0,4}(?:otp|o\.t\.p|passcode|password|verification\s+(?:code|number)|security\s+code|auth(?:entication)?\s+code|login\s+code|one[\s-]?time\s+(?:pass(?:word|code)?|code)|code)\b""",
+            """\b(\d{4,8})\s+is\s+(?:(?:your|the)\s+)?(?:[A-Za-z-]+\s+){0,4}(?:otp|o\.t\.p|passcode|password|verification\s+(?:code|number)|security\s+code|auth(?:entication)?\s+code|login\s+code|one[\s-]?time\s+(?:pass(?:word|code)?|code)|code)\b""",
             RegexOption.IGNORE_CASE,
         ),
         // "Your OTP for X is 4775", "OTP: 482913", "OTP is 482913"

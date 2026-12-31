@@ -73,11 +73,32 @@ class NotificationPolicyTest {
         val posted = RobolectricShadows.single(nm)
         assertEquals(ReminderScheduler.OTP_CHANNEL_ID, posted.channelId)
         val titles = posted.actions.map { it.title.toString() }
-        assertEquals(listOf("Copy code", "Mark as read"), titles)
+        assertEquals(listOf("Copy", "Delete"), titles)
         assertTrue(
             "expiry should be about 15 minutes, was ${posted.timeoutAfter}",
             posted.timeoutAfter in (14 * 60_000L)..(16 * 60_000L),
         )
+    }
+
+    @Test
+    fun screenshotMessage_OneTimePasswordWithoutYour_getsCopyAndDelete() {
+        val posted = OtpQuick.find(
+            "438300 is One-Time Password for INR 2204.00 transaction towards AMAZON " +
+                "using ICICI Bank Credit Card XX5005. OTPs are SECRET. DO NOT disclose",
+            System.currentTimeMillis(),
+        )
+        org.junit.Assert.assertNotNull(posted)
+        assertEquals("438300", posted!!.code)
+        Notifier.notifyArrival(
+            context,
+            "AX-ICICIO-T",
+            "438300 is One-Time Password for INR 2204.00 transaction towards AMAZON " +
+                "using ICICI Bank Credit Card XX5005. OTPs are SECRET. DO NOT disclose",
+            System.currentTimeMillis(),
+        )
+        val card = RobolectricShadows.single(nm)
+        assertEquals(listOf("Copy", "Delete"), card.actions.map { it.title.toString() })
+        assertEquals(ReminderScheduler.OTP_CHANNEL_ID, card.channelId)
     }
 
     @Test

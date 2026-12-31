@@ -94,6 +94,27 @@ object PendingSmsStore {
         val raw = prefs.getString(KEY, null) ?: return false
         return raw.length > 2
     }
+
+    /** Remove a queued arrival the owner deleted from its notification. */
+    @Synchronized
+    fun removeMatching(context: Context, address: String, body: String, date: Long) {
+        val prefs = context.applicationContext
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val array = try {
+            JSONArray(prefs.getString(KEY, "[]") ?: "[]")
+        } catch (_: Exception) {
+            return
+        }
+        val out = JSONArray()
+        for (i in 0 until array.length()) {
+            val o = array.optJSONObject(i) ?: continue
+            val same = o.optString("address") == address &&
+                o.optString("body") == body &&
+                kotlin.math.abs(o.optLong("date") - date) <= 2000L
+            if (!same) out.put(o)
+        }
+        prefs.edit().putString(KEY, out.toString()).apply()
+    }
 }
 
 /**

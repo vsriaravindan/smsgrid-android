@@ -33,6 +33,16 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.28.1
+
+- **OTP notifications now look like SMS Organizer's card:** the code is shown huge
+  (`44sp` expanded / `26sp` collapsed) with “OTP from SENDER”, plus **Copy** and
+  **Delete** actions. Delete removes that SMS from SMSGrid and, when SMSGrid is the
+  default SMS app, from the phone inbox; everything else stays in the inbox.
+- **Fixed OTP detection for “438300 is One-Time Password for …”** (no “your/the”
+  before the phrase). Native detection now matches the Dart extractor's wording so
+  these messages get the OTP card instead of the normal message notification.
+
 ## What changed in 1.28.0
 
 A large parity pass against Microsoft SMS Organizer, built offline-first:

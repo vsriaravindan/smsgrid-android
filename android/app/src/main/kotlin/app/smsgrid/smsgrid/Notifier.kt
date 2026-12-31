@@ -141,12 +141,6 @@ object Notifier {
         val open = openIntent(context, sender, whenMs, id)
         val hide = NotificationPolicy.hideContent(context)
         val code = otp.code
-        val minutes = ((otp.expiresAt - System.currentTimeMillis()) / 60_000L).coerceAtLeast(0L)
-        val validity = when {
-            minutes <= 0L -> "expiring now"
-            minutes == 1L -> "valid for 1 min"
-            else -> "valid for $minutes min"
-        }
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(context, ReminderScheduler.OTP_CHANNEL_ID)
@@ -155,8 +149,8 @@ object Notifier {
             Notification.Builder(context)
         }
         builder
-            .setContentTitle(if (hide) "One-time code" else "Code from $who")
-            .setContentText(if (hide) "Tap to open SMSGrid" else "$code · $validity")
+            .setContentTitle(if (hide) "One-time code" else code)
+            .setContentText(if (hide) "Tap to open SMSGrid" else "OTP from $who")
             .setSmallIcon(R.drawable.ic_stat_message)
             .setColor(ACCENT)
             .setWhen(whenMs)
@@ -170,10 +164,12 @@ object Notifier {
             )
             .setOnlyAlertOnce(false)
 
-        if (!hide) {
-            builder.style = Notification.BigTextStyle().bigText("$code · $validity\n$body")
-            actionCopyCode(context, builder, context, id, code, otp.expiresAt)
-        } else {
+        // Big code in the body, like SMS Organizer's OTP card: the code first in
+        // 44sp, then "OTP from <sender>", with Copy and Delete beside it.
+        val views = android.widget.RemoteViews(context.packageName, R.layout.notif_otp)
+        if (hide) {
+            views.setTextViewText(R.id.otp_code, "••••••")
+            views.setTextViewText(R.id.otp_from, "Tap to open SMSGrid")
             val publicVersion = Notification.Builder(context, ReminderScheduler.OTP_CHANNEL_ID)
                 .setContentTitle("One-time code")
                 .setContentText("Content hidden")
@@ -182,8 +178,17 @@ object Notifier {
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .build()
             builder.setPublicVersion(publicVersion)
+        } else {
+            val small = android.widget.RemoteViews(context.packageName, R.layout.notif_otp_small)
+            small.setTextViewText(R.id.otp_code, code)
+            small.setTextViewText(R.id.otp_from, "OTP from $who")
+            views.setTextViewText(R.id.otp_code, code)
+            views.setTextViewText(R.id.otp_from, "OTP from $who")
+            builder.setCustomContentView(small)
+            builder.setCustomBigContentView(views)
+            actionCopyCode(context, builder, context, id, code, otp.expiresAt, title = "Copy")
         }
-        addMarkReadAction(context, builder, sender, id)
+        actionDeleteOtp(context, builder, context, id, sender, whenMs, body, code)
         builder.setDeleteIntent(dismissIntent(context, sender, id))
         val remaining = otp.expiresAt - System.currentTimeMillis()
         if (remaining > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -194,6 +199,40 @@ object Notifier {
             manager.notify(id, builder.build())
         } catch (_: SecurityException) {
         }
+    }
+
+    /** Delete action on the OTP card: removes that SMS and dismisses the card. */
+    private fun actionDeleteOtp(
+        context: Context,
+        builder: Notification.Builder,
+        notificationContext: Context,
+        notificationId: Int,
+        sender: String,
+        date: Long,
+        body: String,
+        code: String,
+    ) {
+        val delete = Intent(notificationContext, MessageActionReceiver::class.java).apply {
+            action = MessageActionReceiver.ACTION_DELETE_OTP
+            putExtra(MessageActionReceiver.EXTRA_SENDER, sender)
+            putExtra(MessageActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+            putExtra(MessageActionReceiver.EXTRA_DATE, date)
+            putExtra(MessageActionReceiver.EXTRA_BODY, body)
+            putExtra(MessageActionReceiver.EXTRA_CODE, code)
+        }
+        val pending = PendingIntent.getBroadcast(
+            notificationContext,
+            notificationId * 31 + 11,
+            delete,
+            PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag(),
+        )
+        builder.addAction(
+            Notification.Action.Builder(
+                Icon.createWithResource(context, R.drawable.ic_notif_delete),
+                "Delete",
+                pending,
+            ).build()
+        )
     }
 
     private fun openIntent(context: Context, sender: String, whenMs: Long, id: Int): PendingIntent {
@@ -451,6 +490,7 @@ object Notifier {
         notificationId: Int,
         code: String,
         expiresAt: Long,
+        title: String = "Copy code",
     ) {
         if (code.isBlank()) return
         val copy = Intent(notificationContext, CopyCodeActivity::class.java).apply {
@@ -467,7 +507,7 @@ object Notifier {
         builder.addAction(
             Notification.Action.Builder(
                 Icon.createWithResource(context, R.drawable.ic_notif_copy),
-                "Copy code",
+                title,
                 pending,
             ).build()
         )

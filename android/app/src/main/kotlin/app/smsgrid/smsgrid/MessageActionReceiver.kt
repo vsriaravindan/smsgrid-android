@@ -6,9 +6,13 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import android.provider.Telephony
 
 /**
- * Actions on a message notification: "Mark as read" and swipe-to-dismiss.
+ * Actions on a message notification: "Mark as read", swipe-to-dismiss, and the
+ * OTP card's explicit "Delete" (which removes that one SMS from SMSGrid and,
+ * when SMSGrid is the default SMS app, from the phone's inbox too).
  *
  * Mirrors what Fossify Messages does in its MarkAsReadReceiver: clear the
  * conversation's unread rows in SQLite and cancel the card, without booting
@@ -30,6 +34,21 @@ class MessageActionReceiver : BroadcastReceiver() {
         when (intent.action) {
             ACTION_MARK_READ -> {
                 val marked = markRead(context, sender)
+                cancelCards(context, notificationId, sender)
+                Notifier.clearThreadHistory(context, sender)
+                notifyIfChanged(context, marked > 0)
+            }
+            ACTION_DELETE_OTP -> {
+                val date = intent.getLongExtra(EXTRA_DATE, 0L)
+                val body = intent.getStringExtra(EXTRA_BODY).orEmpty()
+                val code = intent.getStringExtra(EXTRA_CODE).orEmpty()
+                val removed = deleteMessage(context, sender, date, body, code)
+                PendingSmsStore.removeMatching(context, sender, body, date)
+                cancelCards(context, notificationId, sender)
+                Notifier.clearThreadHistory(context, sender)
+                notifyIfChanged(context, removed > 0)
+            }
+            ACTION_DISMISSED -> {
                 try {
                     val manager = context.getSystemService(NotificationManager::class.java)
                     manager?.cancel(notificationId)
@@ -37,22 +56,25 @@ class MessageActionReceiver : BroadcastReceiver() {
                 } catch (_: Exception) {
                 }
                 Notifier.clearThreadHistory(context, sender)
-                if (marked > 0) {
-                    try {
-                        context.sendBroadcast(
-                            Intent(ACTION_DATA_CHANGED).setPackage(context.packageName)
-                        )
-                    } catch (_: Exception) {
-                    }
-                }
             }
-            ACTION_DISMISSED -> {
-                try {
-                    context.getSystemService(NotificationManager::class.java)?.cancel(notificationId)
-                } catch (_: Exception) {
-                }
-                Notifier.clearThreadHistory(context, sender)
-            }
+        }
+    }
+
+    private fun cancelCards(context: Context, notificationId: Int, sender: String) {
+        try {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager?.cancel(notificationId)
+            manager?.cancel(Notifier.conversationId(sender))
+            manager?.cancel(Notifier.otpConversationId(sender))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun notifyIfChanged(context: Context, changed: Boolean) {
+        if (!changed) return
+        try {
+            context.sendBroadcast(Intent(ACTION_DATA_CHANGED).setPackage(context.packageName))
+        } catch (_: Exception) {
         }
     }
 
@@ -79,10 +101,83 @@ class MessageActionReceiver : BroadcastReceiver() {
         }
     }
 
+    /**
+     * Delete one OTP SMS (sender + body within 2s of the notification's date).
+     * Local row is soft-deleted so a sync cannot resurrect it; the provider row
+     * is removed only when SMSGrid holds the default-SMS role (best-effort).
+     */
+    private fun deleteMessage(
+        context: Context,
+        sender: String,
+        date: Long,
+        body: String,
+        code: String,
+    ): Int {
+        var changed = 0
+        val file = context.getDatabasePath("smsgrid.db")
+        if (file.exists()) {
+            try {
+                val db = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE)
+                db.use { d ->
+                    try {
+                        d.execSQL("PRAGMA busy_timeout = 3000")
+                    } catch (_: Exception) {
+                    }
+                    val values = ContentValues().apply { put("deleted", 1) }
+                    if (body.isNotBlank()) {
+                        changed += d.update(
+                            "messages",
+                            values,
+                            "sender = ? AND body = ? AND ABS(received_at - ?) <= 2000",
+                            arrayOf(sender, body, date.toString()),
+                        )
+                    }
+                    if (changed == 0 && code.isNotBlank()) {
+                        changed += d.update(
+                            "messages",
+                            values,
+                            "sender = ? AND body LIKE ? AND ABS(received_at - ?) <= 5000",
+                            arrayOf(sender, "%$code%", date.toString()),
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        try {
+            if (Telephony.Sms.getDefaultSmsPackage(context) == context.packageName) {
+                val selection = if (body.isNotBlank()) {
+                    "address = ? AND body = ? AND date BETWEEN ? AND ?"
+                } else {
+                    "address = ? AND body LIKE ? AND date BETWEEN ? AND ?"
+                }
+                val args = arrayOf(
+                    sender,
+                    if (body.isNotBlank()) body else "%$code%",
+                    (date - 5000).toString(),
+                    (date + 5000).toString(),
+                )
+                val removed = context.contentResolver.delete(
+                    Uri.parse("content://sms/inbox"),
+                    selection,
+                    args,
+                )
+                if (removed > 0) changed += removed
+            }
+        } catch (_: Exception) {
+            // Not default, or provider refused: local hide still happened.
+        }
+        return changed
+    }
+
     companion object {
         const val ACTION_MARK_READ = "app.smsgrid.message.MARK_READ"
         const val ACTION_DISMISSED = "app.smsgrid.message.DISMISSED"
+        const val ACTION_DELETE_OTP = "app.smsgrid.message.DELETE_OTP"
         const val EXTRA_SENDER = "sender"
         const val EXTRA_NOTIFICATION_ID = "notification_id"
+        const val EXTRA_DATE = "date"
+        const val EXTRA_BODY = "body"
+        const val EXTRA_CODE = "code"
     }
 }
