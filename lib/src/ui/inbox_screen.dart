@@ -1450,6 +1450,29 @@ String travelCountdown(int dueMs, {required int nowMs}) {
   return 'in $days days';
 }
 
+/// Whole calendar days from [nowMs] until [dueMs], clamped at zero. A departure
+/// later today is 0 (the live timer's job); tomorrow is 1.
+int travelDaysLeft(int dueMs, {required int nowMs}) {
+  final DateTime due = DateTime.fromMillisecondsSinceEpoch(dueMs);
+  final DateTime now = DateTime.fromMillisecondsSinceEpoch(nowMs);
+  final DateTime dueDay = DateTime(due.year, due.month, due.day);
+  final DateTime today = DateTime(now.year, now.month, now.day);
+  final int days = dueDay.difference(today).inDays;
+  return days < 0 ? 0 : days;
+}
+
+/// HH:MM:SS remaining until [dueMs], rounded up to the next whole second so a
+/// timer never shows 00:00:00 while there is still time left.
+String travelTimerLabel(int dueMs, {required int nowMs}) {
+  final int left = dueMs - nowMs;
+  final int secs = left <= 0 ? 0 : (left + 999) ~/ 1000;
+  final int h = secs ~/ 3600;
+  final int m = (secs % 3600) ~/ 60;
+  final int s = secs % 60;
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${two(h)}:${two(m)}:${two(s)}';
+}
+
 /// The company running the journey, from the reminder title the extractor built.
 ///
 /// `extractReminder` titles travel as `<carrier> · PNR <pnr>` ("Train · PNR
@@ -2261,59 +2284,87 @@ class _TravelBanner extends StatelessWidget {
     );
   }
 
-  /// The ticket-stub grid: three labelled tiles per row on a softly tinted
-  /// inset, with long station names shrinking to fit instead of ellipsizing.
-  Widget _factsPanel(List<_TicketFact> facts) {
-    return LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints c) {
-        // A phone shows three tiles per row; a wide desktop rail shows four so
-        // the grid does not stretch into huge empty columns.
-        const double gap = 8;
-        const double inset = 22; // 11 left + 11 right inside the panel
-        final int cols = c.maxWidth >= 560 ? 4 : 3;
-        final double tileWidth = (c.maxWidth - inset - gap * (cols - 1)) / cols;
-        return Container(
-          width: double.infinity,
-          padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
-          decoration: BoxDecoration(
-            color: skin.warning.withValues(alpha: skin.dark ? 0.07 : 0.08),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: skin.warning.withValues(alpha: 0.18)),
-          ),
-          child: Wrap(
-            spacing: gap,
-            runSpacing: 9,
-            children: <Widget>[
-              for (final _TicketFact f in facts)
-                SizedBox(
-                  width: tileWidth,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
+  /// The ticket-stub grid: labelled tiles on the left and the time-left tile
+  /// filling the right column. A phone shows two fact tiles per row (one when
+  /// there are only a couple of facts) and a wide desktop rail shows three.
+  ///
+  /// The old grid calculated tile widths from the padded panel's outer width
+  /// and wrapped inside the padded width, so the third column overflowed by a
+  /// hair and wrapped to two columns — leaving the right third of every row
+  /// empty. Measuring inside the padding and subtracting a hair keeps the
+  /// columns exact; the reserved right tile is the countdown.
+  Widget _factsPanel(List<_TicketFact> facts, {required int dueAt}) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
+      decoration: BoxDecoration(
+        color: skin.warning.withValues(alpha: skin.dark ? 0.07 : 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: skin.warning.withValues(alpha: 0.18)),
+      ),
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints c) {
+          const double gap = 8;
+          final double inner = c.maxWidth;
+          final bool wide = inner >= 500;
+          final double countdownW = wide ? 128 : 96;
+          final double factsW = inner > countdownW + gap ? inner - countdownW - gap : 0;
+          final int cols = wide ? 3 : (facts.length <= 2 ? 1 : 2);
+          final double raw =
+              cols > 0 ? (factsW - gap * (cols - 1)) / cols : 0;
+          final double tileWidth = raw > 0.02 ? raw - 0.01 : 0;
+          return IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Expanded(
+                  child: Wrap(
+                    spacing: gap,
+                    runSpacing: 9,
                     children: <Widget>[
-                      Text(
-                        f.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Typo.label(skin.textFaint, size: 8.5),
-                      ),
-                      const SizedBox(height: 2),
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          f.value,
-                          maxLines: 1,
-                          style: Typo.num(skin.text, size: 14, weight: FontWeight.w700),
+                      for (final _TicketFact f in facts)
+                        SizedBox(
+                          width: tileWidth,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Text(
+                                f.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Typo.label(skin.textFaint, size: 8.5),
+                              ),
+                              const SizedBox(height: 2),
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  f.value,
+                                  maxLines: 1,
+                                  style: Typo.num(skin.text,
+                                      size: 14, weight: FontWeight.w700),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 ),
-            ],
-          ),
-        );
-      },
+                const SizedBox(width: gap),
+                SizedBox(
+                  width: countdownW,
+                  child: TravelRemainingTile(
+                    dueMs: dueAt,
+                    skin: skin,
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 
@@ -2435,7 +2486,7 @@ class _TravelBanner extends StatelessWidget {
                 ),
                 if (facts.isNotEmpty) ...<Widget>[
                   const SizedBox(height: 12),
-                  _factsPanel(facts),
+                  _factsPanel(facts, dueAt: dueAt),
                 ],
                 if (tripPnr != null) ...<Widget>[
                   const SizedBox(height: 10),
@@ -2624,6 +2675,128 @@ class _TicketFact {
 
   final String label;
   final String value;
+}
+
+/// The time-left tile in the travel facts panel. Days remaining when the
+/// journey is on a later calendar day; once departure day arrives it switches
+/// to a live HH:MM:SS countdown to the departure time, recalculated from the
+/// wall clock every second so it stays honest after a pause or resume.
+class TravelRemainingTile extends StatefulWidget {
+  const TravelRemainingTile({
+    super.key,
+    required this.dueMs,
+    required this.skin,
+    this.clock,
+  });
+
+  final int dueMs;
+  final Skin skin;
+
+  /// Test seam; production reads the wall clock.
+  final int Function()? clock;
+
+  @override
+  State<TravelRemainingTile> createState() => _TravelRemainingTileState();
+}
+
+class _TravelRemainingTileState extends State<TravelRemainingTile> {
+  Timer? _ticker;
+
+  int _now() =>
+      (widget.clock ?? () => DateTime.now().millisecondsSinceEpoch)();
+
+  void _syncTicker() {
+    _ticker?.cancel();
+    _ticker = null;
+    final int now = _now();
+    if (travelDaysLeft(widget.dueMs, nowMs: now) == 0 &&
+        widget.dueMs > now) {
+      _ticker = Timer.periodic(const Duration(seconds: 1), (Timer timer) {
+        if (!mounted) return;
+        setState(() {});
+        if (widget.dueMs <= _now()) {
+          timer.cancel();
+          _ticker = null;
+        }
+      });
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _syncTicker();
+  }
+
+  @override
+  void didUpdateWidget(covariant TravelRemainingTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.dueMs != widget.dueMs) {
+      _syncTicker();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Skin skin = widget.skin;
+    final int now = _now();
+    final int days = travelDaysLeft(widget.dueMs, nowMs: now);
+    final bool today = days == 0;
+    final String value = today
+        ? travelTimerLabel(widget.dueMs, nowMs: now)
+        : '$days';
+    final String top = today ? 'DEPARTS IN' : 'TIME LEFT';
+    final String bottom = today
+        ? 'LIVE'
+        : (days == 1 ? 'DAY LEFT' : 'DAYS LEFT');
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+      decoration: BoxDecoration(
+        color: skin.warning.withValues(alpha: skin.dark ? 0.13 : 0.10),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: skin.warning.withValues(alpha: 0.30)),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              top,
+              maxLines: 1,
+              style: Typo.label(skin.warning, size: 8.5),
+            ),
+          ),
+          const SizedBox(height: 3),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              maxLines: 1,
+              style: Typo.num(skin.warning,
+                  size: today ? 17 : 26, weight: FontWeight.w700),
+            ),
+          ),
+          const SizedBox(height: 2),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              bottom,
+              maxLines: 1,
+              style: Typo.label(skin.textFaint, size: 8.5),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 /// Live one-time codes, at the top of the inbox where they are needed.
