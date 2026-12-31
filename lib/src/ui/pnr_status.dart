@@ -18,14 +18,15 @@ String? pnrOfRow(Map<String, Object?> row) {
       extractPnr('${row['title'] ?? ''}');
 }
 
-/// Original booking status when printed ("WL 65"), falling back to a current
-/// waitlist/RAC status so older reminders without booking_status still say
-/// something useful.
-String? bookingStatusOf(Map<String, Object?> row) {
+/// The line shown beside the PNR Status button: the latest current status when
+/// one is known ("Current status: Confirmed"), never a stale original waitlist
+/// once the 139 reply has confirmed the seat. Falls back to the original booking
+/// status only when no current status was parsed.
+String? currentStatusText(Map<String, Object?> row) {
+  final String current = '${row['ticket_status'] ?? ''}'.trim();
+  if (current.isNotEmpty) return 'Current status: $current';
   final String booking = '${row['booking_status'] ?? ''}'.trim();
-  if (booking.isNotEmpty) return booking;
-  final String status = '${row['ticket_status'] ?? ''}'.trim();
-  if (status == 'RAC' || status.startsWith('WL ')) return status;
+  if (booking.isNotEmpty) return 'Booking status: $booking';
   return null;
 }
 

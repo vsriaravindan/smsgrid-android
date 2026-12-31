@@ -12,6 +12,7 @@ import 'package:smsgrid/src/core/extract.dart';
 import 'package:smsgrid/src/core/rules.dart';
 import 'package:smsgrid/src/data/sms_bridge.dart';
 import 'package:smsgrid/src/data/store.dart';
+import 'package:smsgrid/src/ui/pnr_status.dart';
 
 late RulesEngine engine;
 
@@ -238,6 +239,27 @@ void main() {
     final List<Map<String, Object?>> after =
         await store.upcomingTravel(nowMs: now - 3600000);
     expect(after.first['pnr_checked_at'], isNotNull);
+  });
+
+  test('status line shows current Confirmed status, not stale WL booking', () {
+    expect(
+      currentStatusText(<String, Object?>{
+        'ticket_status': 'Confirmed',
+        'booking_status': 'WL 65',
+      }),
+      'Current status: Confirmed',
+    );
+    expect(
+      currentStatusText(<String, Object?>{
+        'ticket_status': 'WL 65',
+        'booking_status': 'WL 65',
+      }),
+      'Current status: WL 65',
+    );
+    expect(
+      currentStatusText(<String, Object?>{'booking_status': 'WL 65'}),
+      'Booking status: WL 65',
+    );
   });
 
   test('markPnrChecked records when the status was requested', () async {

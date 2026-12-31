@@ -33,6 +33,14 @@ If a model is ever added it should run as an *assistant* that proposes a parse f
 messages the rules cannot handle, with the rule result shown alongside it — never
 as the thing the numbers come from.
 
+## What changed in 1.29.1
+
+- **Status line beside PNR Status now follows the latest 139 reply.** The trip card
+  and Inbox journey card showed “Booking status: WL 65” under a Confirmed/S5/47
+  header because the original booking status was printed there. It now reads
+  **“Current status: Confirmed”** (or RAC / WL n when that is what the reply says),
+  falling back to Booking status only when no current status was parsed.
+
 ## What changed in 1.29.0
 
 - **PNR Status button on train cards** (Tracker trip card and the Inbox journey

@@ -2466,9 +2466,9 @@ class _TravelBanner extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
-                            if (bookingStatusOf(t) != null)
+                            if (currentStatusText(t) != null)
                               Text(
-                                'Booking status: ${bookingStatusOf(t)}',
+                                '${currentStatusText(t)}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: Typo.body(skin.textDim, size: 10,

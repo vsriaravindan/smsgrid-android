@@ -1694,9 +1694,9 @@ class _TripCard extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      if (bookingStatusOf(row) != null)
+                      if (currentStatusText(row) != null)
                         Text(
-                          'Booking status: ${bookingStatusOf(row)}',
+                          '${currentStatusText(row)}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: Typo.body(skin.textDim, size: 10.5, height: 1.3)
